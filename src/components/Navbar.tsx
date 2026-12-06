@@ -21,7 +21,7 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-zinc-200/80 bg-[#FAFAF9]/90 backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-15 max-w-6xl items-center justify-between px-4 sm:px-6">
         <Link to="/" className="transition-opacity hover:opacity-80">
           <BrandMark tone="light" />
         </Link>

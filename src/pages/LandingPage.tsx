@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -6,12 +6,8 @@ import {
   ChevronDown,
   FileText,
   Film,
-  Gamepad2,
   Loader2,
-  Mic,
-  Play,
   Scissors,
-  SlidersHorizontal,
   Upload,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
@@ -29,8 +25,7 @@ interface DemoPreset {
   duration: string;
   clipTitle: string;
   topTitle: string;
-  subtitleLines: string[];
-  activeIdx: number;
+  words: string[];
   handle: string;
   scores: { total: number; hook: number; retention: number; share: number };
   reason: string;
@@ -44,14 +39,13 @@ const DEMO_PRESETS: DemoPreset[] = [
     category: 'Lucu',
     timecode: '01:14:22 → 01:15:04',
     duration: '42d',
-    clipTitle: 'Kaget pas pintu rahasia kebuka',
-    topTitle: 'Ketik 1 kalo lu kaget liat tempatnya',
-    subtitleLines: ['GILA', 'INI', 'SERIUSAN?'],
-    activeIdx: 2,
+    clipTitle: 'Kaget pas lorong rahasia kebuka',
+    topTitle: 'Ketik 1 kalo lu ikut kaget liat tempatnya',
+    words: ['GILA', 'INI', 'SERIUSAN', 'ADA', 'JALAN?'],
     handle: '@cobaklip.id',
     scores: { total: 96, hook: 97, retention: 95, share: 96 },
-    reason: 'Facecam streamer otomatis disusun di atas, gameplay penuh di bawah, plus Teaser Hook 3 detik di awal.',
-    caption: 'Beneran gak nyangka ada ruang rahasia di situ #gamingindo #livestream #cobaklip',
+    reason: 'Facecam streamer disusun 38% di atas, gameplay penuh di bawah, plus Teaser Hook 3.5 detik di detik 00:00.',
+    caption: 'Beneran gak nyangka ada lorong rahasia di situ #gamingindo #livestream #cobaklip',
   },
   {
     id: 'podcast',
@@ -61,11 +55,10 @@ const DEMO_PRESETS: DemoPreset[] = [
     duration: '55d',
     clipTitle: 'Kenapa bisnis sering boncos di bulan ke-3',
     topTitle: '',
-    subtitleLines: ['BANYAK YANG SALAH', 'HITUNG ARUS KAS', 'DI BULAN KETIGA'],
-    activeIdx: 1,
+    words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG', 'ARUS KAS'],
     handle: '@podcastbisnis',
-    scores: { total: 93, hook: 92, retention: 96, share: 91 },
-    reason: 'Kamera stabil tanpa zoom berlebihan, jeda diam dibuang otomatis (Magic Cut), dan subtitle bersih.',
+    scores: { total: 94, hook: 93, retention: 96, share: 92 },
+    reason: 'Framing statis bersih tanpa zoom berlebihan, jeda diam dibuang lewat Magic Cut, dan tipografi rapi.',
     caption: 'Simpan dulu sebelum buka usaha pertama kamu. Poin ketiga paling sering kejadian. #bisnis #podcastindo',
   },
   {
@@ -76,10 +69,9 @@ const DEMO_PRESETS: DemoPreset[] = [
     duration: '38d',
     clipTitle: 'Skill yang paling dicari 2 tahun ke depan',
     topTitle: 'Jangan cuma ikut tren, kuasai ini',
-    subtitleLines: ['YANG', 'MENANG', 'BUKAN'],
-    activeIdx: 1,
+    words: ['YANG', 'MENANG', 'BUKAN', 'YANG', 'TERCEPAT'],
     handle: '@kreatorpro',
-    scores: { total: 91, hook: 94, retention: 90, share: 89 },
+    scores: { total: 92, hook: 94, retention: 91, share: 90 },
     reason: 'Transkrip Groq Whisper presisi milidetik per kata, menyala real-time mengikuti suara tanpa delay.',
     caption: 'Setuju gak sama pendapat ini? Tulis di komentar #karir #edukasi #reelsindo',
   },
@@ -87,27 +79,27 @@ const DEMO_PRESETS: DemoPreset[] = [
 
 const COLOR_DEMO: Record<'natural' | 'crisp' | 'vivid' | 'cinema' | 'bw', { label: string; filter: string }> = {
   natural: { label: 'Natural', filter: 'none' },
-  crisp: { label: 'Crisp', filter: 'contrast(1.08) saturate(1.1)' },
-  vivid: { label: 'Vivid', filter: 'contrast(1.14) saturate(1.38) brightness(1.04)' },
-  cinema: { label: 'Cinema', filter: 'contrast(1.18) saturate(0.85) sepia(0.1)' },
-  bw: { label: 'B&W', filter: 'grayscale(1) contrast(1.22)' },
+  crisp: { label: 'Crisp', filter: 'contrast(1.07) saturate(1.1)' },
+  vivid: { label: 'Vivid', filter: 'contrast(1.13) saturate(1.32) brightness(1.03)' },
+  cinema: { label: 'Cinema', filter: 'contrast(1.15) saturate(0.88) sepia(0.08)' },
+  bw: { label: 'B&W', filter: 'grayscale(1) contrast(1.2)' },
 };
 
 const WORKFLOW_STEPS = [
   {
     step: '01',
     title: 'Tempel tautan atau unggah MP4',
-    desc: 'Scan seluruh video atau pilih rentang menit tertentu dari livestream 5 jam tanpa mengunduh penuh, atau unggah MP4 lokal + transkrip otomatis Whisper.',
+    desc: 'Pilih seluruh video atau rentang menit tertentu dari livestream 5 jam tanpa unduh penuh. File MP4 lokal langsung ditranskrip otomatis via Groq Whisper.',
   },
   {
     step: '02',
     title: 'Edit presisi di Dark Room Studio',
-    desc: 'Atur Gaming Facecam+Gameplay Split, Karaoke kata-per-kata, Teaser Hook 3–5d di awal, Magic Cut hapus hening, dan terapkan gaya ke semua klip dalam 1 klik.',
+    desc: 'Atur Gaming Split, Karaoke per kata, Teaser Hook 3–5d, dan Magic Cut hapus hening. Terapkan gaya yang sama ke seluruh klip hanya dalam 1 klik.',
   },
   {
     step: '03',
     title: 'Ekspor MP4, Kompilasi & .SRT',
-    desc: 'Render via FFmpeg H.264 + AAC lengkap dengan metadata author/copyright, gabungkan beberapa klip jadi kompilasi, atau unduh .SRT + terjemahan ID/EN.',
+    desc: 'Render H.264 + AAC dengan metadata Author/Copyright, gabungkan beberapa klip jadi kompilasi utuh, atau ekspor .SRT + terjemahan ID ↔ EN.',
   },
 ];
 
@@ -116,7 +108,7 @@ const USE_CASES = [
     id: 'stream',
     label: 'Livestream & Gaming',
     headline: 'Pisahkan facecam ke atas & gameplay ke bawah dalam satu klik.',
-    desc: 'Pilih rentang menit dari siaran 5 jam, atur kotak facecam streamer di pojok layar, aktifkan Teaser Hook 3 detik di depan, lalu terapkan layout yang sama ke seluruh klip sesi.',
+    desc: 'Tentukan rentang menit dari siaran 5 jam, pilih posisi pojok webcam streamer, aktifkan Teaser Hook 3.5 detik di awal, lalu terapkan ke semua klip sesi.',
     recommended: [
       ['Layout Frame', 'Gaming Split (Cam + Game)'],
       ['Retensi Awal', 'Teaser Hook 3.5 detik'],
@@ -127,12 +119,12 @@ const USE_CASES = [
   {
     id: 'podcast',
     label: 'Podcast & Talkshow',
-    headline: 'Potong argumen utuh dengan framing bersih tanpa zoom ngaco.',
-    desc: 'Default kamera statis menjaga komposisi tetap sinematik. Aktifkan Magic Cut untuk membuang jeda diam otomatis dan gunakan gaya Podcast Clean bebas tumpang tindih.',
+    headline: 'Potong argumen utuh dengan framing statis yang sinematik.',
+    desc: 'Default kamera stabil menjaga komposisi tetap nyaman ditonton. Aktifkan Magic Cut untuk membuang jeda diam otomatis dengan gaya Podcast Clean.',
     recommended: [
       ['Kamera', 'Statis Bersih / Split 2 Orang'],
       ['Tempo', 'Magic Cut Hapus Hening'],
-      ['Gaya Subtitle', 'Podcast Clean + Cinema Grade'],
+      ['Gaya Subtitle', 'Podcast Clean + Cinema'],
       ['Terjemahan', 'Auto-Translate ID ↔ EN'],
     ],
   },
@@ -140,24 +132,24 @@ const USE_CASES = [
     id: 'edukasi',
     label: 'Edukasi & Bisnis',
     headline: 'Ubah webinar & kelas panjang jadi seri micro-content padat.',
-    desc: 'Cari kata kunci langsung di Tab Transkrip, potong jadi klip 30–60 detik, tambahkan Progress Bar retensi, dan ekspor file .SRT jika butuh finishing tambahan di CapCut/Premiere.',
+    desc: 'Cari kutipan langsung di Tab Transkrip, potong jadi klip 30–60 detik, aktifkan Progress Bar retensi, dan ekspor .SRT jika butuh finishing di CapCut.',
     recommended: [
-      ['Fokus Analisa', 'Informatif / Custom Prompt'],
+      ['Fokus Analisa', 'Informatif / Topik Khusus'],
       ['Target Durasi', '30–60 detik'],
-      ['Branding', 'Brand Kit Tersimpan + @handle'],
-      ['Output', '1080p MP4 + .SRT + Caption AI'],
+      ['Branding', 'Brand Kit + @handle'],
+      ['Output', '1080p MP4 + .SRT + Caption'],
     ],
   },
   {
     id: 'agensi',
     label: 'Agensi & Clipper',
     headline: 'Produksi puluhan klip klien setiap hari dengan konsistensi penuh.',
-    desc: 'Simpan Brand Kit per channel klien, terapkan gaya ke semua klip sekaligus, isi metadata Author/Copyright unik di file MP4, dan gabungkan momen terbaik jadi video kompilasi.',
+    desc: 'Simpan Brand Kit per channel klien, terapkan gaya ke semua klip sekaligus, isi metadata Author/Copyright di MP4, dan gabungkan klip jadi video kompilasi.',
     recommended: [
-      ['Template', 'Simpan Brand Kit Multi-Klien'],
+      ['Template', 'Brand Kit Multi-Klien'],
       ['Aksi Massal', 'Terapkan ke Semua Klip'],
-      ['Metadata MP4', 'Custom Author & Copyright'],
-      ['Anti-Blokir', 'Dukungan cookies.txt & Docker'],
+      ['Metadata MP4', 'Author & Copyright Custom'],
+      ['Self-Host', 'cookies.txt & Docker Ready'],
     ],
   },
 ];
@@ -165,20 +157,29 @@ const USE_CASES = [
 const FAQS = [
   {
     q: 'Apakah video YouTube panjang (3–6 jam) harus diunduh seluruhnya dulu?',
-    a: 'Tidak. CobaKlip membaca metadata, heatmap Most-Replayed, transkrip, atau langsung menganalisa rentang menit pilihanmu. Pengunduhan segmen video hanya terjadi untuk potongan detik klip yang kamu render ke MP4.',
+    a: 'Tidak. CobaKlip membaca metadata, grafik Most-Replayed, transkrip, atau langsung menganalisa rentang menit pilihanmu. Pengunduhan segmen video hanya terjadi untuk potongan detik klip yang kamu render ke MP4.',
   },
   {
     q: 'Bagaimana cara mendapatkan subtitle paling sinkron untuk MP4 lokal maupun YouTube?',
-    a: 'CobaKlip membaca timestamp per kata (tOffsetMs) YouTube sekaligus mendukung Groq Whisper Large V3 Turbo di Pengaturan. Dengan Groq Whisper, video MP4 upload lokal maupun klip YouTube tanpa CC langsung mendapat subtitle presisi milidetik per kata lengkap dengan animasi karaoke.',
+    a: 'CobaKlip membaca timestamp per kata (tOffsetMs) YouTube sekaligus mendukung Groq Whisper Large V3 Turbo di Pengaturan. Video MP4 upload lokal maupun YouTube tanpa CC langsung mendapat subtitle akurat hingga milidetik per kata lengkap dengan animasi karaoke.',
   },
   {
-    q: 'Apakah CobaKlip bisa membuat layout Facecam di atas & Gameplay di bawah?',
-    a: 'Ya. Di tab Gaya & Frame pada Studio tersedia mode Gaming Split. Kamu cukup pilih posisi pojok facecam (atau atur slider X/Y/lebar/tinggi) dengan live preview, lalu klik "Terapkan ke Semua Klip" agar konsisten satu sesi.',
+    q: 'Apakah bisa mengatur posisi Facecam di atas dan Gameplay di bawah?',
+    a: 'Bisa. Di tab Gaya & Frame pada Studio tersedia mode Gaming Split dengan 4 preset pojok serta slider X/Y/lebar/porsi atas dan panduan visual langsung, lalu tinggal klik "Terapkan ke Semua Klip".',
   },
   {
-    q: 'Apakah bisa dipakai di server sendiri / Docker agar render MP4 100% gratis?',
-    a: 'Bisa. Repositori CobaKlip sudah dilengkapi Dockerfile & docker-compose.yml berisi Node.js, FFmpeg, dan yt-dlp sehingga kamu bisa langsung menjalankannya secara penuh di komputer lokal maupun VPS sendiri.',
+    q: 'Apakah bisa dijalankan di komputer sendiri atau VPS dengan Docker?',
+    a: 'Ya. Repositori CobaKlip sudah dilengkapi Dockerfile & docker-compose.yml berisi Node.js, FFmpeg, dan yt-dlp sehingga render MP4 penuh, Whisper, dan kompilasi bisa berjalan mandiri 100%.',
   },
+];
+
+const WHISPER_TOKENS = [
+  { t: '0.42s', word: 'Gila' },
+  { t: '0.78s', word: 'ini' },
+  { t: '1.12s', word: 'seriusan' },
+  { t: '1.68s', word: 'ada' },
+  { t: '1.96s', word: 'lorong' },
+  { t: '2.40s', word: 'rahasia?' },
 ];
 
 export function LandingPage() {
@@ -194,11 +195,23 @@ export function LandingPage() {
   const [activePresetId, setActivePresetId] = useState<DemoPreset['id']>('gaming');
   const [demoColor, setDemoColor] = useState<keyof typeof COLOR_DEMO>('crisp');
   const [demoSpeed, setDemoSpeed] = useState<number>(1.05);
+  const [demoProgressBar, setDemoProgressBar] = useState(true);
+  const [demoTeaser, setDemoTeaser] = useState(true);
+  const [karaokeTick, setKaraokeTick] = useState(0);
   const [activeUseCase, setActiveUseCase] = useState<string>('stream');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setKaraokeTick((n) => n + 1);
+    }, 680);
+    return () => window.clearInterval(id);
+  }, []);
+
   const activePreset = DEMO_PRESETS.find((p) => p.id === activePresetId) || DEMO_PRESETS[0];
   const currentUseCase = USE_CASES.find((u) => u.id === activeUseCase) || USE_CASES[0];
+  const activeWordIdx = karaokeTick % activePreset.words.length;
+  const whisperActiveIdx = karaokeTick % WHISPER_TOKENS.length;
 
   const handleHeroSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -232,155 +245,319 @@ export function LandingPage() {
     <div className="min-h-screen bg-[#FAFAF9] text-zinc-950">
       <Navbar />
 
-      {/* HERO: Clean Editorial Paper Surface + Tool-First Ingest */}
-      <section className="border-b border-zinc-200/80">
-        <div className="mx-auto max-w-5xl px-4 pb-16 pt-14 sm:px-6 sm:pb-20 sm:pt-20">
-          <div className="max-w-2xl">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] uppercase tracking-[0.14em] text-zinc-500">
-              <span className="font-semibold text-orange-600">Shorts · TikTok · Reels</span>
-              <span aria-hidden="true" className="text-zinc-300">/</span>
-              <span>YouTube &amp; MP4 Lokal</span>
+      {/* HERO: Asymmetric 12-Column Editorial Split + Real Visual Transformation */}
+      <section className="overflow-hidden border-b border-zinc-200/80">
+        <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 pb-18 pt-12 sm:px-6 lg:grid-cols-12 lg:gap-10 lg:pb-24 lg:pt-18">
+          {/* Left 6 Cols: Editorial Copy + Tool-First Ingest */}
+          <div className="lg:col-span-6">
+            <div className="flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.14em] text-zinc-500">
+              <span className="h-2 w-2 rounded-full bg-orange-600" />
+              <span className="font-semibold text-zinc-900">CobaKlip Studio</span>
+              <span className="text-zinc-300">/</span>
+              <span>Shorts · TikTok · Reels</span>
             </div>
 
-            <h1 className="mt-4 text-3xl font-semibold leading-[1.06] tracking-tight text-zinc-950 sm:text-[54px]">
-              Potong video panjang jadi klip siap unggah.
+            <h1 className="mt-5 text-[38px] font-bold leading-[1.03] tracking-tight text-zinc-950 sm:text-[54px]">
+              Satu video panjang, jadi klip{' '}
+              <span className="font-serif-editorial font-normal italic text-orange-600">siap tayang.</span>
             </h1>
 
-            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-zinc-600 sm:text-base">
-              Tempel tautan YouTube atau unggah MP4. Dapatkan momen terbaik dengan Gaming Split, subtitle Karaoke Groq Whisper presisi kata, Teaser Hook, dan Magic Cut dalam satu studio.
+            <p className="mt-5 max-w-lg text-[15px] leading-relaxed text-zinc-600 sm:text-[16px]">
+              Tempel link YouTube atau unggah MP4. Susun Gaming Facecam+Gameplay Split, karaoke Groq Whisper presisi kata, Teaser Hook 3 detik, dan Magic Cut dalam satu studio.
             </p>
-          </div>
 
-          {/* Working Ingest Bar */}
-          <form onSubmit={handleHeroSubmit} className="mt-8 max-w-3xl">
-            <div className="rounded-2xl border border-zinc-200 bg-white p-2.5 shadow-[0_8px_30px_rgba(9,9,11,0.06)]">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3.5 py-1 transition focus-within:border-zinc-900 focus-within:bg-white">
-                  <input
-                    type="url"
-                    value={heroUrl}
-                    onChange={(e) => setHeroUrl(e.target.value)}
-                    placeholder="Tempel tautan YouTube (https://www.youtube.com/watch?v=...)"
-                    className="w-full bg-transparent py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={heroBusy}
-                    className="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
+            {/* Elevated Ingest Dock */}
+            <form onSubmit={handleHeroSubmit} className="mt-8">
+              <div className="rounded-2xl border border-zinc-200/90 bg-white p-2 shadow-[0_14px_40px_rgba(9,9,11,0.07)]">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3.5 py-1 transition focus-within:border-zinc-900 focus-within:bg-white">
+                    <input
+                      type="url"
+                      value={heroUrl}
+                      onChange={(e) => setHeroUrl(e.target.value)}
+                      placeholder="Tempel tautan YouTube..."
+                      className="w-full bg-transparent py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={heroBusy}
+                      className="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
+                    >
+                      {heroBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <>
+                          Buat Klip
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <Link
+                    to={user ? '/dashboard' : '/daftar'}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs font-semibold text-zinc-800 transition hover:border-zinc-300 hover:bg-zinc-50"
                   >
-                    {heroBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <>
-                        Buat Klip
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </>
-                    )}
-                  </button>
+                    <Upload className="h-3.5 w-3.5 text-zinc-500" />
+                    MP4
+                  </Link>
                 </div>
 
-                <Link
-                  to={user ? '/dashboard' : '/daftar'}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800 transition hover:border-zinc-300 hover:bg-zinc-50"
-                >
-                  <Upload className="h-3.5 w-3.5 text-zinc-500" />
-                  Unggah MP4
-                </Link>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 px-1.5 pt-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { id: 'auto', label: 'Otomatis' },
+                      { id: 'funny', label: 'Lucu' },
+                      { id: 'informative', label: 'Informatif' },
+                      { id: 'debate', label: 'Opini' },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setClipFocus(item.id as any)}
+                        className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                          clipFocus === item.id
+                            ? 'bg-zinc-950 text-white'
+                            : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
+                    {[
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'short', label: '<30d' },
+                      { id: 'medium', label: '30-60d' },
+                      { id: 'long', label: '60-90d' },
+                    ].map((len) => (
+                      <button
+                        key={len.id}
+                        type="button"
+                        onClick={() => setClipLength(len.id as any)}
+                        className={`rounded-md px-2 py-1 transition ${
+                          clipLength === len.id
+                            ? 'bg-zinc-950 font-semibold text-white'
+                            : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                        }`}
+                      >
+                        {len.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-zinc-100 px-1 pt-2.5">
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] font-medium text-zinc-500">Fokus:</span>
-                  {[
-                    { id: 'auto', label: 'Otomatis' },
-                    { id: 'funny', label: 'Lucu' },
-                    { id: 'informative', label: 'Informatif' },
-                    { id: 'debate', label: 'Opini' },
-                  ].map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setClipFocus(item.id as any)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] transition ${
-                        clipFocus === item.id
-                          ? 'bg-zinc-950 font-medium text-white'
-                          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+              {heroErr && <p className="mt-3 text-xs font-medium text-rose-600">{heroErr}</p>}
+              {heroBusy && (
+                <p className="mt-3 font-mono text-xs text-zinc-600">
+                  Membaca metadata, transkrip, dan memilih momen terbaik...
+                </p>
+              )}
+            </form>
+
+            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-500">
+              <span className="inline-flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 text-orange-600" />
+                30 menit kredit gratis
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 text-orange-600" />
+                Tanpa unduh livestream penuh
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 text-orange-600" />
+                Export MP4 + .SRT
+              </span>
+            </div>
+          </div>
+
+          {/* Right 6 Cols: Real Visual Transformation Showcase (16:9 Source -> 2 Crisp 9:16 Finished Clips) */}
+          <div className="relative lg:col-span-6">
+            <div className="rounded-3xl border border-zinc-200/90 bg-white p-4 shadow-[0_24px_60px_rgba(9,9,11,0.09)] sm:p-5">
+              {/* Top: 16:9 Long Video Source with Authentic Heatmap */}
+              <div className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-950">
+                <img
+                  src="/showcase/podcast.jpg"
+                  alt="Video panjang 16:9"
+                  className="aspect-[16/8.2] w-full object-cover brightness-95"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+
+                <div className="absolute left-3 top-3 flex items-center gap-2">
+                  <span className="rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10px] font-medium text-white backdrop-blur-xs">
+                    SUMBER 16:9
+                  </span>
+                  <span className="rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-xs">
+                    01:42:18
+                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] font-medium text-zinc-500">Durasi:</span>
-                  {[
-                    { id: 'auto', label: 'Auto' },
-                    { id: 'short', label: '< 30d' },
-                    { id: 'medium', label: '30–60d' },
-                    { id: 'long', label: '60–90d' },
-                    { id: 'xl', label: '90–180d' },
-                  ].map((len) => (
-                    <button
-                      key={len.id}
-                      type="button"
-                      onClick={() => setClipLength(len.id as any)}
-                      className={`rounded-md px-2 py-1 font-mono text-[11px] transition ${
-                        clipLength === len.id
-                          ? 'bg-zinc-950 font-medium text-white'
-                          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
-                      }`}
-                    >
-                      {len.label}
-                    </button>
-                  ))}
+                {/* YouTube Most-Replayed Heatmap Overlay */}
+                <div className="absolute inset-x-3 bottom-2.5">
+                  <div className="mb-1 flex items-center justify-between font-mono text-[9.5px] text-zinc-300">
+                    <span>Grafik Most-Replayed &amp; Transkrip AI</span>
+                    <span className="text-orange-400">3 puncak terdeteksi</span>
+                  </div>
+                  <div className="relative h-7 w-full overflow-hidden rounded-md bg-black/55 backdrop-blur-xs">
+                    <svg viewBox="0 0 300 32" preserveAspectRatio="none" className="h-full w-full">
+                      <path
+                        d="M0,30 L18,26 L36,24 L54,10 L70,22 L95,25 L125,24 L148,5 L168,21 L195,26 L225,22 L248,8 L266,23 L300,29 L300,32 L0,32 Z"
+                        fill="rgba(234,88,12,0.38)"
+                      />
+                      <path
+                        d="M0,30 L18,26 L36,24 L54,10 L70,22 L95,25 L125,24 L148,5 L168,21 L195,26 L225,22 L248,8 L266,23 L300,29"
+                        fill="none"
+                        stroke="#F97316"
+                        strokeWidth="1.8"
+                      />
+                    </svg>
+                    <div className="absolute bottom-0 left-[17%] top-0 w-px bg-orange-400/90" />
+                    <div className="absolute bottom-0 left-[49%] top-0 w-px bg-orange-400/90" />
+                    <div className="absolute bottom-0 left-[82%] top-0 w-px bg-orange-400/90" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Subtle Connector Label */}
+              <div className="my-3 flex items-center justify-center gap-2 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                <span className="h-px flex-1 bg-zinc-200" />
+                <span className="text-zinc-600">Otomatis dipotong &amp; diformat 9:16</span>
+                <span className="h-px flex-1 bg-zinc-200" />
+              </div>
+
+              {/* Bottom: 2 Realistic Finished 9:16 Clips */}
+              <div className="grid grid-cols-2 gap-3.5">
+                {/* Clip 1: Gaming Split (Facecam + Gameplay + Live Karaoke) */}
+                <div className="group relative overflow-hidden rounded-2xl border border-zinc-900 bg-zinc-950 shadow-lg">
+                  <div className="relative aspect-[9/14.5] w-full overflow-hidden">
+                    {/* Top Facecam 38% */}
+                    <div className="relative h-[38%] w-full overflow-hidden border-b-2 border-black">
+                      <img
+                        src="/showcase/facecam.jpg"
+                        alt="Facecam streamer"
+                        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      />
+                    </div>
+                    {/* Bottom Gameplay 62% */}
+                    <div className="relative h-[62%] w-full overflow-hidden">
+                      <img
+                        src="/showcase/gameplay.jpg"
+                        alt="Gameplay"
+                        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                    </div>
+
+                    {/* Top Progress Bar */}
+                    <div className="absolute inset-x-0 top-0 h-1 bg-white/20">
+                      <div className="h-full w-[62%] bg-orange-500" />
+                    </div>
+
+                    {/* Score Badge */}
+                    <div className="absolute right-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-orange-400">
+                      96/100
+                    </div>
+
+                    {/* Handle */}
+                    <div className="pointer-events-none absolute inset-x-0 top-[40.5%] text-center font-mono text-[8.5px] text-white/80 drop-shadow">
+                      @cobaklip.id
+                    </div>
+
+                    {/* Live Animated Karaoke Subtitle */}
+                    <div className="pointer-events-none absolute inset-x-2 bottom-[14%] text-center">
+                      <div className="inline-flex flex-wrap justify-center gap-1">
+                        {['GILA', 'INI', 'SERIUSAN?'].map((w, i) => (
+                          <span
+                            key={w}
+                            className={`text-[13px] font-black uppercase leading-none transition-transform duration-150 ${
+                              i === karaokeTick % 3 ? 'scale-110 text-[#FFE600]' : 'text-white'
+                            }`}
+                            style={{
+                              textShadow:
+                                '0 2px 0 #000, -1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000',
+                            }}
+                          >
+                            {w}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between bg-zinc-950 px-2.5 py-2 font-mono text-[9.5px] text-zinc-400">
+                    <span className="truncate text-zinc-200">Gaming Split</span>
+                    <span>42d • 9:16</span>
+                  </div>
+                </div>
+
+                {/* Clip 2: Podcast Clean (Static Crisp Framing) */}
+                <div className="group relative overflow-hidden rounded-2xl border border-zinc-900 bg-zinc-950 shadow-lg">
+                  <div className="relative aspect-[9/14.5] w-full overflow-hidden">
+                    <img
+                      src="/showcase/podcast.jpg"
+                      alt="Klip podcast vertikal"
+                      className="h-full w-full object-cover object-[24%_50%] transition duration-500 group-hover:scale-105"
+                      style={{ filter: 'contrast(1.08) saturate(0.95)' }}
+                    />
+                    <div
+                      className="pointer-events-none absolute inset-0"
+                      style={{ background: 'radial-gradient(circle, transparent 42%, rgba(0,0,0,0.65) 100%)' }}
+                    />
+
+                    <div className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[8.5px] font-medium text-zinc-200">
+                      STATIS • MAGIC CUT
+                    </div>
+                    <div className="absolute right-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-400">
+                      94/100
+                    </div>
+
+                    {/* Clean Podcast Subtitle */}
+                    <div className="pointer-events-none absolute inset-x-3 bottom-[14%] text-center">
+                      <p
+                        className="text-balance text-[12px] font-black uppercase leading-tight tracking-tight text-white"
+                        style={{
+                          textShadow:
+                            '0 2px 6px rgba(0,0,0,0.95), -1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000',
+                        }}
+                      >
+                        BANYAK YANG SALAH HITUNG ARUS KAS
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between bg-zinc-950 px-2.5 py-2 font-mono text-[9.5px] text-zinc-400">
+                    <span className="truncate text-zinc-200">Podcast Clean</span>
+                    <span>55d • 9:16</span>
+                  </div>
                 </div>
               </div>
             </div>
-
-            {heroErr && <p className="mt-3 text-xs font-medium text-rose-600">{heroErr}</p>}
-            {heroBusy && (
-              <p className="mt-3 font-mono text-xs text-zinc-600">
-                Membaca metadata, transkrip, dan memilih momen terbaik...
-              </p>
-            )}
-          </form>
-
-          {/* Technical Spec Strip */}
-          <div className="mt-12 grid grid-cols-2 gap-6 border-t border-zinc-200 pt-7 sm:grid-cols-4">
-            {[
-              ['Layout Pro', 'Gaming Split, Blur BG & Crop'],
-              ['Transkrip Presisi', 'Groq Whisper + Karaoke Kata'],
-              ['Retensi Otomatis', 'Teaser Hook 3–5d & Magic Cut'],
-              ['Output Lengkap', 'MP4, Kompilasi & Export .SRT'],
-            ].map(([k, v]) => (
-              <div key={k}>
-                <div className="text-[11px] font-medium text-zinc-500">{k}</div>
-                <div className="mt-1 text-[13px] font-semibold text-zinc-900">{v}</div>
-              </div>
-            ))}
           </div>
         </div>
       </section>
 
-      {/* INTERACTIVE DARK-ROOM STUDIO PREVIEW (Nested Dark Stage inside Light Page) */}
-      <section id="preview" className="border-b border-zinc-200/80 py-16 sm:py-20">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-            <div>
-              <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Preview Interaktif</span>
-              <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
-                Ruang edit gelap yang fokus pada akurasi warna &amp; subtitle
+      {/* FULL-BLEED OBSIDIAN STUDIO SANDBOX (High-Contrast Dark Cinema Band) */}
+      <section id="preview" className="bg-[#0B0B0D] py-20 text-zinc-100 sm:py-24">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="mb-10 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+            <div className="max-w-xl">
+              <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-500">
+                Dark Grading Room
+              </div>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+                Coba langsung tampilan &amp; color grading di CobaKlip Studio.
               </h2>
             </div>
-            <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-xs shadow-2xs">
+
+            <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950 p-1 text-xs">
               {DEMO_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => setActivePresetId(preset.id)}
-                  className={`rounded-md px-3 py-1.5 font-medium transition ${
-                    activePresetId === preset.id ? 'bg-zinc-950 text-white' : 'text-zinc-500 hover:text-zinc-950'
+                  className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+                    activePresetId === preset.id ? 'bg-orange-600 text-white' : 'text-zinc-400 hover:text-white'
                   }`}
                 >
                   {preset.label}
@@ -389,16 +566,16 @@ export function LandingPage() {
             </div>
           </div>
 
-          {/* Dark Pro Grading Room Window */}
-          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#0C0C0E] text-zinc-100 shadow-[0_24px_60px_rgba(9,9,11,0.18)]">
+          {/* Realistic Studio Frame */}
+          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#101013] shadow-[0_32px_90px_rgba(0,0,0,0.65)]">
             <div className="flex items-center justify-between border-b border-zinc-800/90 bg-zinc-950 px-4 py-2.5">
               <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
-                <span className="ml-2 font-mono text-[11px] text-zinc-400">studio.cobaklip.id</span>
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
+                <span className="ml-2 font-mono text-[11px] text-zinc-500">studio.cobaklip.id / workspace</span>
               </div>
-              <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-400">
+              <div className="flex items-center gap-2 font-mono text-[10.5px] text-zinc-400">
                 <span className="hidden sm:inline">{activePreset.timecode}</span>
                 <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-200">
                   9:16 • {demoSpeed}x
@@ -408,12 +585,12 @@ export function LandingPage() {
 
             <div className="grid lg:grid-cols-12">
               {/* Left: Clip Queue */}
-              <div className="border-b border-zinc-800/80 bg-[#0B0B0D] p-3.5 lg:col-span-4 lg:border-b-0 lg:border-r">
-                <div className="mb-2.5 flex items-center justify-between text-[11px] text-zinc-500">
-                  <span>Momen Terpilih AI</span>
+              <div className="border-b border-zinc-800/80 bg-[#0C0C0F] p-4 lg:col-span-4 lg:border-b-0 lg:border-r">
+                <div className="mb-3 flex items-center justify-between text-[11px] text-zinc-500">
+                  <span>Momen Terpilih AI Director</span>
                   <span className="font-mono">3 klip</span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {DEMO_PRESETS.map((item, idx) => {
                     const selected = item.id === activePresetId;
                     return (
@@ -421,17 +598,19 @@ export function LandingPage() {
                         key={item.id}
                         type="button"
                         onClick={() => setActivePresetId(item.id)}
-                        className={`w-full rounded-lg border p-3 text-left transition ${
+                        className={`w-full rounded-xl border p-3 text-left transition ${
                           selected
-                            ? 'border-orange-500/60 bg-zinc-900 text-white'
-                            : 'border-zinc-800/70 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                            ? 'border-orange-500/70 bg-zinc-900/90 text-white'
+                            : 'border-zinc-800/80 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="line-clamp-1 text-xs font-medium">
+                          <span className="line-clamp-1 text-xs font-semibold">
                             {idx + 1}. {item.clipTitle}
                           </span>
-                          <span className="font-mono text-[11px] text-orange-400">{item.scores.total}</span>
+                          <span className="font-mono text-[11px] font-semibold text-orange-400">
+                            {item.scores.total}
+                          </span>
                         </div>
                         <div className="mt-1.5 flex items-center gap-2 font-mono text-[10px] text-zinc-500">
                           <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300">
@@ -445,12 +624,12 @@ export function LandingPage() {
                   })}
                 </div>
 
-                <div className="mt-3.5 rounded-lg border border-zinc-800/90 bg-zinc-950 p-3">
+                <div className="mt-4 rounded-xl border border-zinc-800/90 bg-zinc-950 p-3.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-400">Analisa Momen</span>
-                    <span className="font-mono font-medium text-white">{activePreset.scores.total}/100</span>
+                    <span className="font-medium text-zinc-300">Skor Momen</span>
+                    <span className="font-mono font-semibold text-white">{activePreset.scores.total}/100</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
+                  <div className="mt-2.5 grid grid-cols-3 gap-2.5">
                     {[
                       ['Hook', activePreset.scores.hook],
                       ['Retensi', activePreset.scores.retention],
@@ -467,61 +646,71 @@ export function LandingPage() {
                       </div>
                     ))}
                   </div>
-                  <p className="mt-2.5 border-t border-zinc-800/80 pt-2 text-[11px] leading-relaxed text-zinc-400">
+                  <p className="mt-3 border-t border-zinc-800/80 pt-2.5 text-[11px] leading-relaxed text-zinc-400">
                     {activePreset.reason}
                   </p>
                 </div>
               </div>
 
-              {/* Center: Interactive 9:16 Viewport */}
-              <div className="flex flex-col items-center justify-center bg-[#070709] p-6 lg:col-span-4">
-                <div className="relative aspect-[9/16] w-full max-w-[230px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl">
+              {/* Center: Live Graded 9:16 Viewport with REAL Photography */}
+              <div className="flex flex-col items-center justify-center bg-[#070709] p-6 sm:p-8 lg:col-span-4">
+                <div className="relative aspect-[9/16] w-full max-w-[248px] overflow-hidden rounded-2xl border border-zinc-800 bg-black shadow-2xl">
                   <div
                     className="absolute inset-0 transition-all duration-300"
                     style={{ filter: COLOR_DEMO[demoColor].filter }}
                   >
                     {activePreset.id === 'gaming' ? (
                       <div className="flex h-full flex-col">
-                        <div className="relative flex h-[38%] flex-col justify-between border-b-2 border-black bg-[linear-gradient(135deg,#2a1f1d_0%,#18181b_100%)] p-2.5">
-                          <div className="flex items-center justify-between font-mono text-[8px] text-orange-400">
-                            <span>FACECAM • 38%</span>
-                            <span>1080p</span>
-                          </div>
-                          <div className="mx-auto flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-black/40 text-white/80">
-                            <Gamepad2 className="h-3.5 w-3.5" />
-                          </div>
-                          <div />
+                        <div className="relative h-[38%] w-full overflow-hidden border-b-2 border-black">
+                          <img src="/showcase/facecam.jpg" alt="Facecam" className="h-full w-full object-cover" />
                         </div>
-                        <div className="relative flex flex-1 flex-col justify-between bg-[linear-gradient(180deg,#16202a_0%,#0c0e14_100%)] p-3">
-                          <div className="font-mono text-[8px] text-zinc-400">GAMEPLAY • 62%</div>
-                          <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/40 text-white/80">
-                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
-                          </div>
-                          <div />
+                        <div className="relative flex-1 overflow-hidden">
+                          <img src="/showcase/gameplay.jpg" alt="Gameplay" className="h-full w-full object-cover" />
                         </div>
                       </div>
                     ) : (
-                      <div className="flex h-full flex-col justify-between bg-[linear-gradient(180deg,#1d1e24_0%,#111216_50%,#09090b_100%)] p-4">
-                        <div className="flex items-center justify-between font-mono text-[8px] text-zinc-400">
-                          <span>STATIS • 9:16</span>
-                          <span>{activePreset.duration}</span>
-                        </div>
-                        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/35 text-white/75">
-                          <Play className="ml-0.5 h-4 w-4 fill-current" />
-                        </div>
-                        <div />
-                      </div>
+                      <img
+                        src="/showcase/podcast.jpg"
+                        alt="Podcast frame"
+                        className={`h-full w-full object-cover ${
+                          activePreset.id === 'podcast' ? 'object-[24%_50%]' : 'object-[76%_50%]'
+                        }`}
+                      />
                     )}
                   </div>
+
+                  {/* Subtle cinematic bottom readability vignette */}
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.05) 35%, rgba(0,0,0,0.12) 68%, rgba(0,0,0,0.68) 100%)',
+                    }}
+                  />
+
+                  {demoProgressBar && (
+                    <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-1 bg-white/20">
+                      <div
+                        className="h-full bg-orange-500 transition-all duration-500"
+                        style={{ width: `${20 + ((karaokeTick * 14) % 78)}%` }}
+                      />
+                    </div>
+                  )}
+
+                  {demoTeaser && (
+                    <div className="pointer-events-none absolute left-2.5 top-2.5 z-20 rounded bg-orange-600 px-1.5 py-0.5 font-mono text-[8.5px] font-bold tracking-wider text-white shadow">
+                      CUPLIKAN 3.5d
+                    </div>
+                  )}
 
                   {activePreset.topTitle && (
                     <div
                       className={`pointer-events-none absolute inset-x-4 z-10 text-center ${
-                        activePreset.id === 'gaming' ? 'top-[9%]' : 'top-[13%]'
+                        activePreset.id === 'gaming' ? 'top-[12%]' : 'top-[14%]'
                       }`}
                     >
                       <p
-                        className="text-balance text-[12px] font-bold leading-snug text-white"
+                        className="text-balance text-[12.5px] font-bold leading-snug text-white"
                         style={{
                           textShadow:
                             '0 2px 8px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
@@ -533,44 +722,45 @@ export function LandingPage() {
                   )}
 
                   <div
-                    className={`pointer-events-none absolute inset-x-0 z-10 text-center font-mono text-[9px] text-white/75 ${
+                    className={`pointer-events-none absolute inset-x-0 z-10 text-center font-mono text-[9px] text-white/80 ${
                       activePreset.id === 'gaming' ? 'top-[40%]' : 'top-3'
                     }`}
+                    style={{ textShadow: '0 1px 4px rgba(0,0,0,0.9)' }}
                   >
                     {activePreset.handle}
                   </div>
 
-                  <div className="pointer-events-none absolute inset-x-3 bottom-[18%] z-10 text-center">
+                  {/* Live Animated Subtitle */}
+                  <div className="pointer-events-none absolute inset-x-3 bottom-[14%] z-10 text-center">
                     {activePreset.id === 'podcast' ? (
-                      <div className="flex flex-col items-center leading-[1.08]">
-                        {activePreset.subtitleLines.map((ln, idx) => (
-                          <span
-                            key={ln}
-                            className={`text-[14px] font-black uppercase tracking-tight ${
-                              idx === activePreset.activeIdx ? 'scale-105 text-white' : 'text-zinc-400/60'
-                            }`}
-                            style={{ textShadow: '0 3px 10px rgba(0,0,0,0.95)' }}
-                          >
-                            {ln}
-                          </span>
-                        ))}
-                      </div>
+                      <p
+                        className="text-balance text-[13.5px] font-black uppercase leading-tight tracking-tight text-white"
+                        style={{
+                          textShadow:
+                            '0 2px 6px rgba(0,0,0,0.95), -1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000',
+                        }}
+                      >
+                        {activePreset.words.join(' ')}
+                      </p>
                     ) : (
-                      <div className="inline-flex flex-wrap justify-center gap-1.5">
-                        {activePreset.subtitleLines.map((w, idx) => (
-                          <span
-                            key={w}
-                            className={`text-[16px] font-black uppercase leading-none ${
-                              idx === activePreset.activeIdx ? 'scale-110 text-[#FFE600]' : 'text-white'
-                            }`}
-                            style={{
-                              textShadow:
-                                '0 3px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000',
-                            }}
-                          >
-                            {w}
-                          </span>
-                        ))}
+                      <div className="inline-flex flex-wrap justify-center gap-x-1.5 gap-y-0.5">
+                        {activePreset.words.slice(0, 3).map((w, idx) => {
+                          const isLit = idx === activeWordIdx % 3;
+                          return (
+                            <span
+                              key={w}
+                              className={`text-[17px] font-black uppercase leading-none transition-transform duration-150 ${
+                                isLit ? 'scale-110 text-[#FFE600]' : 'text-white'
+                              }`}
+                              style={{
+                                textShadow:
+                                  '0 3px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000',
+                              }}
+                            >
+                              {w}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -578,12 +768,12 @@ export function LandingPage() {
               </div>
 
               {/* Right: Live Controls */}
-              <div className="flex flex-col justify-between border-t border-zinc-800/80 bg-[#0B0B0D] p-4 lg:col-span-4 lg:border-l lg:border-t-0">
+              <div className="flex flex-col justify-between border-t border-zinc-800/80 bg-[#0C0C0F] p-5 lg:col-span-4 lg:border-l lg:border-t-0">
                 <div className="space-y-4">
                   <div>
                     <div className="mb-2 flex items-center justify-between text-[11px]">
-                      <span className="text-zinc-400">Color Grading Preset</span>
-                      <span className="font-mono text-zinc-500">{COLOR_DEMO[demoColor].label}</span>
+                      <span className="font-medium text-zinc-300">Color Grading (Live)</span>
+                      <span className="font-mono text-orange-400">{COLOR_DEMO[demoColor].label}</span>
                     </div>
                     <div className="grid grid-cols-5 gap-1">
                       {(Object.keys(COLOR_DEMO) as (keyof typeof COLOR_DEMO)[]).map((key) => (
@@ -605,7 +795,7 @@ export function LandingPage() {
 
                   <div>
                     <div className="mb-2 flex items-center justify-between text-[11px]">
-                      <span className="text-zinc-400">Kecepatan Klip</span>
+                      <span className="font-medium text-zinc-300">Kecepatan Klip</span>
                       <span className="font-mono text-zinc-500">Subtitle ikut sinkron</span>
                     </div>
                     <div className="grid grid-cols-4 gap-1">
@@ -626,7 +816,32 @@ export function LandingPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-zinc-800/90 bg-zinc-950 p-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDemoTeaser((v) => !v)}
+                      className={`rounded-lg border px-2.5 py-2 text-left text-[11px] font-medium transition ${
+                        demoTeaser
+                          ? 'border-orange-500/60 bg-orange-600/15 text-orange-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      Teaser Hook: {demoTeaser ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDemoProgressBar((v) => !v)}
+                      className={`rounded-lg border px-2.5 py-2 text-left text-[11px] font-medium transition ${
+                        demoProgressBar
+                          ? 'border-orange-500/60 bg-orange-600/15 text-orange-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      Progress Bar: {demoProgressBar ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-zinc-800/90 bg-zinc-950 p-3.5">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-medium text-zinc-300">Caption AI Siap Posting</span>
                       <span className="font-mono text-[10px] text-orange-400">Otomatis</span>
@@ -638,12 +853,12 @@ export function LandingPage() {
                 <div className="mt-5 flex items-center gap-2 border-t border-zinc-800/80 pt-4">
                   <Link
                     to={user ? '/dashboard' : '/daftar'}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-orange-600 py-2 text-xs font-medium text-white transition hover:bg-orange-500"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-orange-600 py-2.5 text-xs font-semibold text-white transition hover:bg-orange-500"
                   >
-                    Buka di Studio
+                    Buka Studio Penuh
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
-                  <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-[10px] text-zinc-400">
+                  <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2.5 font-mono text-[10px] text-zinc-400">
                     MP4 + .SRT
                   </span>
                 </div>
@@ -653,14 +868,199 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* 3-STEP WORKFLOW */}
-      <section className="border-b border-zinc-200/80 py-16">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="grid gap-4 md:grid-cols-3">
+      {/* VISUAL FEATURE SHOWCASE (Asymmetric 12-Col Product-UI Cards, ZERO boring icon boxes) */}
+      <section id="kemampuan" className="border-b border-zinc-200/80 py-22">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="max-w-2xl">
+            <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">
+              Dirancang untuk Clipper Harian
+            </span>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">
+              Setiap detail edit dibangun supaya tidak perlu bolak-balik aplikasi.
+            </h2>
+          </div>
+
+          <div className="mt-12 grid gap-5 lg:grid-cols-12">
+            {/* Card 1 (7 Cols): Gaming Split Visual Before -> After */}
+            <div className="flex flex-col justify-between overflow-hidden rounded-3xl border border-zinc-200 bg-white p-6 shadow-2xs lg:col-span-7">
+              <div>
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-orange-600">01 · Gaming Mode</div>
+                <h3 className="mt-1.5 text-lg font-bold text-zinc-950">Facecam Atas + Gameplay Bawah, Presisi 1 Klik</h3>
+                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-zinc-600">
+                  Pilih posisi pojok webcam streamer dengan panduan visual langsung, susun otomatis ke bagian atas 9:16 tanpa memotong aksi utama, lalu terapkan ke semua klip sesi.
+                </p>
+              </div>
+
+              <div className="mt-6 grid grid-cols-12 items-center gap-3 rounded-2xl border border-zinc-200/80 bg-[#FAFAF9] p-3.5">
+                {/* Source 16:9 with Orange Crop Box */}
+                <div className="relative col-span-7 overflow-hidden rounded-xl border border-zinc-300 bg-zinc-950">
+                  <img src="/showcase/gameplay.jpg" alt="Gameplay source" className="aspect-video w-full object-cover" />
+                  <div className="absolute bottom-2 right-2 h-[38%] w-[34%] overflow-hidden rounded-md border-2 border-dashed border-orange-500 shadow-lg">
+                    <img src="/showcase/facecam.jpg" alt="Facecam box" className="h-full w-full object-cover" />
+                    <span className="absolute left-1 top-0.5 rounded bg-orange-600 px-1 font-mono text-[7px] font-bold text-white">
+                      CAM
+                    </span>
+                  </div>
+                </div>
+
+                <div className="col-span-1 flex justify-center text-zinc-400">
+                  <ArrowRight className="h-4 w-4" />
+                </div>
+
+                {/* Output 9:16 Split */}
+                <div className="col-span-4 flex justify-center">
+                  <div className="flex aspect-[9/15] w-24 flex-col overflow-hidden rounded-xl border-2 border-zinc-900 bg-black shadow-md">
+                    <div className="h-[38%] border-b border-black">
+                      <img src="/showcase/facecam.jpg" alt="Top cam" className="h-full w-full object-cover" />
+                    </div>
+                    <div className="flex-1">
+                      <img src="/showcase/gameplay.jpg" alt="Bottom game" className="h-full w-full object-cover" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 2 (5 Cols): Groq Whisper Word-Level Timeline */}
+            <div className="flex flex-col justify-between rounded-3xl border border-zinc-200 bg-white p-6 shadow-2xs lg:col-span-5">
+              <div>
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-orange-600">02 · Speech-to-Text</div>
+                <h3 className="mt-1.5 text-lg font-bold text-zinc-950">Groq Whisper &amp; Karaoke per Kata</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Transkripsi audio langsung menghasilkan timestamp milidetik per kata untuk upload MP4 lokal maupun YouTube tanpa CC, plus terjemahan 1 klik ID ↔ EN.
+                </p>
+              </div>
+
+              <div className="mt-6 space-y-3 rounded-2xl border border-zinc-200/80 bg-[#FAFAF9] p-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {WHISPER_TOKENS.map((tk, i) => {
+                    const active = i === whisperActiveIdx;
+                    return (
+                      <div
+                        key={tk.t}
+                        className={`rounded-lg border px-2.5 py-1.5 transition ${
+                          active
+                            ? 'border-orange-500 bg-orange-600 text-white shadow-sm'
+                            : 'border-zinc-200 bg-white text-zinc-800'
+                        }`}
+                      >
+                        <div className={`font-mono text-[8.5px] ${active ? 'text-orange-100' : 'text-zinc-400'}`}>
+                          {tk.t}
+                        </div>
+                        <div className="text-xs font-bold">{tk.word}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between border-t border-zinc-200 pt-2.5 font-mono text-[10px] text-zinc-500">
+                  <span>whisper-large-v3-turbo</span>
+                  <span className="font-semibold text-zinc-900">ID ↔ EN · ±0.1d</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 3 (5 Cols): Magic Cut & Teaser Hook Waveform */}
+            <div className="flex flex-col justify-between rounded-3xl border border-zinc-200 bg-white p-6 shadow-2xs lg:col-span-5">
+              <div>
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-orange-600">03 · Retensi Otomatis</div>
+                <h3 className="mt-1.5 text-lg font-bold text-zinc-950">Teaser Hook 3.5d &amp; Magic Cut</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Sambungkan cuplikan puncak di detik 00:00 dan buang jeda diam otomatis via FFmpeg — semua subtitle ikut bergeser presisi tanpa delay.
+                </p>
+              </div>
+
+              <div className="mt-6 space-y-2.5 rounded-2xl border border-zinc-200/80 bg-[#FAFAF9] p-4">
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded-md bg-orange-600 px-2 py-1 font-mono text-[9.5px] font-bold text-white">
+                    TEASER 3.5d
+                  </span>
+                  <span className="flex-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[9.5px] text-zinc-600">
+                    KLIP UTAMA (JEDA HENING DIBUANG)
+                  </span>
+                </div>
+                <div className="flex h-12 items-end gap-[3px] rounded-xl border border-zinc-200 bg-white px-3 py-2">
+                  {[42, 78, 65, 92, 12, 10, 8, 70, 88, 55, 84, 62, 10, 9, 76, 95, 68, 82, 54, 72].map((h, i) => {
+                    const isSilent = h <= 15;
+                    return (
+                      <div
+                        key={i}
+                        className={`flex-1 rounded-full ${
+                          i < 4 ? 'bg-orange-500' : isSilent ? 'bg-rose-200' : 'bg-zinc-900'
+                        }`}
+                        style={{ height: `${h}%` }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                  <span className="inline-flex items-center gap-1 text-rose-600">
+                    <Scissors className="h-3 w-3" />2 jeda diam terpotong
+                  </span>
+                  <span>Subtitle 100% sinkron</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 4 (7 Cols): Brand Kit, Batch Render & Multi-Clip Compilation */}
+            <div className="flex flex-col justify-between rounded-3xl border border-zinc-200 bg-white p-6 shadow-2xs lg:col-span-7">
+              <div>
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-orange-600">04 · Skala Produksi</div>
+                <h3 className="mt-1.5 text-lg font-bold text-zinc-950">Brand Kit, Render Massal &amp; Kompilasi MP4</h3>
+                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-zinc-600">
+                  Simpan identitas visual tiap channel, terapkan gaya ke semua klip sekaligus, gabungkan beberapa klip jadi satu video kompilasi utuh, atau unduh .SRT + Caption AI.
+                </p>
+              </div>
+
+              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-zinc-200/80 bg-[#FAFAF9] p-3.5">
+                  <div className="font-mono text-[10px] uppercase text-zinc-400">Brand Kit Tersimpan</div>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {['@podcastbisnis', '@windahclips', '@edukasitech'].map((kit, i) => (
+                      <span
+                        key={kit}
+                        className={`rounded-lg px-2.5 py-1.5 font-mono text-[10.5px] font-medium ${
+                          i === 0 ? 'bg-zinc-950 text-white' : 'border border-zinc-200 bg-white text-zinc-700'
+                        }`}
+                      >
+                        {kit}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-zinc-200/80 bg-[#FAFAF9] p-3.5">
+                  <div className="font-mono text-[10px] uppercase text-zinc-400">Output Siap Unggah</div>
+                  <div className="mt-2.5 space-y-1.5 font-mono text-[10.5px]">
+                    <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-zinc-800">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Film className="h-3 w-3 text-orange-600" />
+                        kompilasi-3klip.mp4
+                      </span>
+                      <span className="text-emerald-700">1080p</span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-zinc-800">
+                      <span className="inline-flex items-center gap-1.5">
+                        <FileText className="h-3 w-3 text-orange-600" />
+                        subtitle-sinkron.srt
+                      </span>
+                      <span className="text-zinc-400">CapCut</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* CLEAN EDITORIAL 3-STEP WORKFLOW */}
+      <section className="border-b border-zinc-200/80 bg-white py-20">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="grid gap-10 md:grid-cols-3 md:gap-8">
             {WORKFLOW_STEPS.map((s) => (
-              <div key={s.step} className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
-                <span className="font-mono text-xs font-semibold text-orange-600">{s.step}</span>
-                <h3 className="mt-3 text-[15px] font-semibold text-zinc-950">{s.title}</h3>
+              <div key={s.step} className="border-t-2 border-zinc-950 pt-5">
+                <span className="font-mono text-xs font-bold text-orange-600">{s.step}</span>
+                <h3 className="mt-3 text-base font-bold text-zinc-950">{s.title}</h3>
                 <p className="mt-2 text-xs leading-relaxed text-zinc-600">{s.desc}</p>
               </div>
             ))}
@@ -668,150 +1068,54 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* BENTO CAPABILITIES */}
-      <section id="kemampuan" className="border-b border-zinc-200/80 py-20">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="max-w-xl">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Fitur Studio Pro</span>
-            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
-              Dibuat khusus untuk alur kerja clipper Indonesia
-            </h2>
-          </div>
-
-          <div className="mt-10 grid gap-4 md:grid-cols-2">
-            {/* Bento 1: Gaming Split */}
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
-              <div>
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
-                  <Gamepad2 className="h-4 w-4" />
-                </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Gaming Mode: Facecam Atas + Gameplay Bawah</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
-                  Atur kotak posisi webcam streamer di pojok layar dengan live preview, susun otomatis ke bagian atas 9:16 sementara gameplay penuh di bawah, lalu klik <strong>Terapkan ke Semua Klip</strong>.
-                </p>
-              </div>
-              <div className="mt-5 flex flex-wrap gap-1.5">
-                {['Preset 4 Pojok', 'Slider X/Y/W/H', 'Porsi Cam 30–45%', 'Terapkan Massal'].map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1 font-mono text-[10.5px] text-zinc-700"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Bento 2: Groq Whisper + Karaoke */}
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
-              <div>
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
-                  <Mic className="h-4 w-4" />
-                </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Groq Whisper STT &amp; Karaoke Kata-per-Kata</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
-                  Transkripsi audio langsung pakai Groq Whisper Large V3 menghasilkan timestamp per kata akurat untuk upload MP4 lokal maupun YouTube tanpa CC, lengkap dengan sorotan karaoke &amp; terjemahan ID ↔ EN.
-                </p>
-              </div>
-              <div className="mt-5 flex items-center justify-between rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3.5 py-2.5 font-mono text-[11px] text-zinc-600">
-                <span>whisper-large-v3-turbo</span>
-                <span className="font-semibold text-emerald-700">Word-level sync</span>
-              </div>
-            </div>
-
-            {/* Bento 3: Teaser Hook & Magic Cut */}
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
-              <div>
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
-                  <Scissors className="h-4 w-4" />
-                </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Teaser Hook 3–5d &amp; Magic Cut Hapus Hening</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
-                  Tarik perhatian penonton sejak detik 00:00 dengan cuplikan klimaks di awal klip, lalu aktifkan Magic Cut agar jeda diam terpotong otomatis sementara subtitle tetap sinkron.
-                </p>
-              </div>
-              <div className="mt-5 flex flex-wrap gap-1.5">
-                {['Teaser Hook 3–5d', 'Magic Cut Hening', 'Kamera Statis Bersih', 'Fine-tune ±0.1d'].map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1 font-mono text-[10.5px] text-zinc-700"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Bento 4: Brand Kit, Kompilasi & Export */}
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
-              <div>
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
-                  <SlidersHorizontal className="h-4 w-4" />
-                </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Brand Kit, Kompilasi Multi-Klip &amp; Export .SRT</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
-                  Simpan preset channel sendiri, gabungkan beberapa klip hasil render jadi 1 video kompilasi utuh, tambahkan metadata Author/Copyright, atau ekspor <code className="text-zinc-900">.SRT</code> + Caption AI.
-                </p>
-              </div>
-              <div className="mt-5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1.5 text-zinc-700">
-                  <Film className="h-3 w-3 text-orange-600" />
-                  kompilasi-final.mp4
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1.5 text-zinc-700">
-                  <FileText className="h-3 w-3 text-orange-600" />
-                  subtitle.srt
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* USE CASES */}
-      <section className="border-b border-zinc-200/80 py-20">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="mb-8">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Untuk Setiap Kreator</span>
-            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
-              Preset yang menyesuaikan jenis kontenmu
-            </h2>
+      <section className="border-b border-zinc-200/80 py-22">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div>
+              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">
+                Untuk Setiap Format
+              </span>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">
+                Preset yang menyesuaikan jenis kontenmu.
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {USE_CASES.map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => setActiveUseCase(u.id)}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                    activeUseCase === u.id
+                      ? 'bg-zinc-950 text-white'
+                      : 'border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-950'
+                  }`}
+                >
+                  {u.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-2 border-b border-zinc-200 pb-4">
-            {USE_CASES.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => setActiveUseCase(u.id)}
-                className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-                  activeUseCase === u.id
-                    ? 'bg-zinc-950 text-white'
-                    : 'border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-950'
-                }`}
-              >
-                {u.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-6 grid gap-6 rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs md:grid-cols-12">
+          <div className="grid gap-8 rounded-3xl border border-zinc-200 bg-white p-7 shadow-2xs md:grid-cols-12 md:p-9">
             <div className="md:col-span-7">
-              <h3 className="text-lg font-semibold text-zinc-950">{currentUseCase.headline}</h3>
-              <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">{currentUseCase.desc}</p>
+              <h3 className="text-xl font-bold tracking-tight text-zinc-950">{currentUseCase.headline}</h3>
+              <p className="mt-3 text-sm leading-relaxed text-zinc-600">{currentUseCase.desc}</p>
               <Link
                 to={user ? '/dashboard' : '/daftar'}
-                className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-orange-700"
+                className="mt-6 inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-orange-700"
               >
                 Coba preset ini
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>
-            <div className="grid grid-cols-2 gap-2.5 md:col-span-5">
+            <div className="grid grid-cols-2 gap-3 md:col-span-5">
               {currentUseCase.recommended.map(([k, v]) => (
-                <div key={k} className="rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3">
+                <div key={k} className="rounded-2xl border border-zinc-200 bg-[#FAFAF9] p-3.5">
                   <div className="text-[10px] font-medium text-zinc-500">{k}</div>
-                  <div className="mt-1 text-xs font-semibold text-zinc-900">{v}</div>
+                  <div className="mt-1 text-xs font-bold text-zinc-950">{v}</div>
                 </div>
               ))}
             </div>
@@ -820,13 +1124,14 @@ export function LandingPage() {
       </section>
 
       {/* PRICING */}
-      <section id="harga" className="border-b border-zinc-200/80 py-20">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
+      <section id="harga" className="border-b border-zinc-200/80 py-22">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div className="mb-10 max-w-xl">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Paket &amp; Kredit</span>
-            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">Harga transparan</h2>
-            <p className="mt-2 text-sm text-zinc-600">
-              Mulai gratis dengan 30 menit kredit. Gunakan kode <code className="font-semibold text-zinc-900">COBA20</code> untuk diskon 20% lewat QRIS atau Virtual Account.
+            <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">Paket &amp; Kredit</span>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">Harga transparan.</h2>
+            <p className="mt-2.5 text-sm text-zinc-600">
+              Mulai gratis dengan 30 menit kredit. Gunakan kode{' '}
+              <code className="rounded bg-zinc-200/70 px-1.5 py-0.5 font-semibold text-zinc-950">COBA20</code> untuk diskon 20% lewat QRIS atau Virtual Account.
             </p>
           </div>
           <PricingCards />
@@ -834,11 +1139,12 @@ export function LandingPage() {
       </section>
 
       {/* FAQ */}
-      <section id="faq" className="border-b border-zinc-200/80 py-20">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
+      <section id="faq" className="py-22">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div className="grid gap-10 md:grid-cols-12">
             <div className="md:col-span-4">
-              <h2 className="text-xl font-semibold tracking-tight text-zinc-950">Pertanyaan umum</h2>
+              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">FAQ</span>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-zinc-950">Pertanyaan umum</h2>
               <p className="mt-2 text-xs leading-relaxed text-zinc-500">
                 Hal yang paling sering ditanyakan sebelum mulai memotong klip di CobaKlip.
               </p>
@@ -851,14 +1157,14 @@ export function LandingPage() {
                     <button
                       type="button"
                       onClick={() => setOpenFaq(isOpen ? null : idx)}
-                      className="flex w-full items-center justify-between py-4 text-left text-sm font-medium text-zinc-900 hover:text-orange-600"
+                      className="flex w-full items-center justify-between py-4.5 text-left text-sm font-semibold text-zinc-900 hover:text-orange-600"
                     >
                       <span className="pr-4">{item.q}</span>
                       <ChevronDown
                         className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                       />
                     </button>
-                    {isOpen && <p className="pb-4 text-sm leading-relaxed text-zinc-600">{item.a}</p>}
+                    {isOpen && <p className="pb-4.5 text-sm leading-relaxed text-zinc-600">{item.a}</p>}
                   </div>
                 );
               })}
@@ -867,40 +1173,41 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* FINAL CTA */}
-      <section className="border-b border-zinc-200/80 bg-white py-16">
-        <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-6 px-4 sm:flex-row sm:items-center sm:px-6">
-          <div>
-            <h2 className="text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
-              Siap buat klip pertamamu di CobaKlip?
+      {/* DARK OBSIDIAN CLOSING BANNER */}
+      <section className="px-4 pb-16 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-3xl bg-zinc-950 px-7 py-12 text-white sm:px-12 md:flex-row md:items-center">
+          <div className="max-w-lg">
+            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
+              Ubah arsip video panjang jadi klip{' '}
+              <span className="font-serif-editorial font-normal italic text-orange-400">hari ini.</span>
             </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-600">
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-orange-600" />
+                <Check className="h-3.5 w-3.5 text-orange-500" />
                 30 menit kredit gratis
               </span>
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-orange-600" />
+                <Check className="h-3.5 w-3.5 text-orange-500" />
                 Tanpa kartu kredit
               </span>
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-orange-600" />
-                Bisa langsung akun demo
+                <Check className="h-3.5 w-3.5 text-orange-500" />
+                Langsung bisa akun demo
               </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               to={user ? '/dashboard' : '/daftar'}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-5 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-6 py-3 text-xs font-semibold text-white transition hover:bg-orange-500"
             >
               {user ? 'Buka Dashboard' : 'Mulai Gratis'}
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <Link
               to="/harga"
-              className="rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50"
+              className="rounded-xl border border-zinc-800 bg-zinc-900 px-5 py-3 text-xs font-semibold text-zinc-200 transition hover:border-zinc-700 hover:text-white"
             >
               Lihat Paket
             </Link>
@@ -909,12 +1216,12 @@ export function LandingPage() {
       </section>
 
       {/* STRUCTURED FOOTER */}
-      <footer className="py-12">
-        <div className="mx-auto grid max-w-5xl gap-8 px-4 text-xs text-zinc-500 sm:grid-cols-4 sm:px-6">
+      <footer className="border-t border-zinc-200/80 py-12">
+        <div className="mx-auto grid max-w-6xl gap-8 px-4 text-xs text-zinc-500 sm:grid-cols-4 sm:px-6">
           <div className="sm:col-span-2">
             <BrandMark tone="light" />
             <p className="mt-3 max-w-xs leading-relaxed text-zinc-500">
-              Studio pemotong video panjang menjadi klip pendek siap unggah untuk TikTok, Reels, dan YouTube Shorts.
+              Studio pemotong video panjang menjadi klip vertikal siap unggah untuk TikTok, Reels, dan YouTube Shorts.
             </p>
             <p className="mt-4 font-mono text-[11px] text-zinc-400">© {new Date().getFullYear()} CobaKlip</p>
           </div>
