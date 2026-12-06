@@ -66,10 +66,70 @@ export function YoutubePreviewPlayer({
   const readyRef = useRef(false);
   const boundsRef = useRef({ startSec, endSec });
   boundsRef.current = { startSec, endSec };
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  onTimeUpdateRef.current = onTimeUpdate;
+  const onPlayStateRef = useRef(onPlayStateChange);
+  onPlayStateRef.current = onPlayStateChange;
+
+  // High-precision clock interpolation: YouTube IFrame API getCurrentTime() hanya update ~3x/detik (staircase lag ~300ms).
+  // Dengan anchor + extrapolasi requestAnimationFrame (~30fps), subtitle & karaoke bergerak real-time tanpa delay!
+  const clockRef = useRef({
+    anchorYtTime: startSec,
+    anchorPerfMs: 0,
+    lastRawYtTime: -1,
+    lastEmitMs: 0,
+    isPlaying: false,
+  });
 
   useEffect(() => {
     let disposed = false;
-    let pollTimer: number | null = null;
+    let rafId: number | null = null;
+
+    const tick = (nowMs: number) => {
+      if (disposed) return;
+      const p = playerRef.current;
+      if (readyRef.current && p?.getCurrentTime) {
+        const rawT = Number(p.getCurrentTime()) || 0;
+        const state = p.getPlayerState?.();
+        const isPlay = state === 1;
+        const clk = clockRef.current;
+
+        if (!isPlay) {
+          clk.isPlaying = false;
+          clk.anchorYtTime = rawT;
+          clk.anchorPerfMs = nowMs;
+          clk.lastRawYtTime = rawT;
+          if (nowMs - clk.lastEmitMs >= 80) {
+            clk.lastEmitMs = nowMs;
+            onTimeUpdateRef.current(rawT);
+          }
+        } else {
+          // Re-anchor tepat saat YouTube iframe mengirim timestamp baru atau baru mulai play
+          if (!clk.isPlaying || Math.abs(rawT - clk.lastRawYtTime) > 0.001) {
+            clk.isPlaying = true;
+            clk.lastRawYtTime = rawT;
+            clk.anchorYtTime = rawT;
+            clk.anchorPerfMs = nowMs;
+          }
+          const elapsedSec = Math.max(0, (nowMs - clk.anchorPerfMs) / 1000) * (speedRef.current || 1);
+          const smoothT = clk.anchorYtTime + Math.min(0.55, elapsedSec);
+
+          if (nowMs - clk.lastEmitMs >= 33) {
+            clk.lastEmitMs = nowMs;
+            onTimeUpdateRef.current(smoothT);
+          }
+          if (smoothT >= boundsRef.current.endSec) {
+            p.seekTo(boundsRef.current.startSec, true);
+            clk.anchorYtTime = boundsRef.current.startSec;
+            clk.lastRawYtTime = boundsRef.current.startSec;
+            clk.anchorPerfMs = nowMs;
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
 
     loadYoutubeApi().then(() => {
       if (disposed || !containerRef.current) return;
@@ -96,24 +156,30 @@ export function YoutubePreviewPlayer({
             readyRef.current = true;
             if (muted) e.target.mute();
             try {
-              e.target.setPlaybackRate?.(speed);
+              e.target.setPlaybackRate?.(speedRef.current);
             } catch {
               // ignore
             }
             e.target.seekTo(boundsRef.current.startSec, true);
-            pollTimer = window.setInterval(() => {
-              if (!playerRef.current?.getCurrentTime) return;
-              const t = Number(playerRef.current.getCurrentTime()) || 0;
-              onTimeUpdate(t);
-              if (t >= boundsRef.current.endSec && playerRef.current.getPlayerState?.() === 1) {
-                playerRef.current.seekTo(boundsRef.current.startSec, true);
-              }
-            }, 60);
+            clockRef.current = {
+              anchorYtTime: boundsRef.current.startSec,
+              anchorPerfMs: performance.now(),
+              lastRawYtTime: boundsRef.current.startSec,
+              lastEmitMs: 0,
+              isPlaying: false,
+            };
+            rafId = window.requestAnimationFrame(tick);
           },
           onStateChange: (e: any) => {
-            if (!onPlayStateChange) return;
-            if (e.data === 1) onPlayStateChange(true);
-            else if (e.data === 2 || e.data === 0) onPlayStateChange(false);
+            const p = playerRef.current;
+            const curT = Number(p?.getCurrentTime?.()) || boundsRef.current.startSec;
+            clockRef.current.anchorYtTime = curT;
+            clockRef.current.lastRawYtTime = curT;
+            clockRef.current.anchorPerfMs = performance.now();
+            clockRef.current.isPlaying = e.data === 1;
+            if (!onPlayStateRef.current) return;
+            if (e.data === 1) onPlayStateRef.current(true);
+            else if (e.data === 2 || e.data === 0) onPlayStateRef.current(false);
           },
         },
       });
@@ -122,7 +188,7 @@ export function YoutubePreviewPlayer({
     return () => {
       disposed = true;
       readyRef.current = false;
-      if (pollTimer) clearInterval(pollTimer);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       try {
         playerRef.current?.destroy?.();
       } catch {
@@ -172,6 +238,9 @@ export function YoutubePreviewPlayer({
     if (!seekTrigger || !readyRef.current || !playerRef.current) return;
     try {
       playerRef.current.seekTo(seekTrigger.sec, true);
+      clockRef.current.anchorYtTime = seekTrigger.sec;
+      clockRef.current.lastRawYtTime = seekTrigger.sec;
+      clockRef.current.anchorPerfMs = performance.now();
     } catch {
       // ignore
     }

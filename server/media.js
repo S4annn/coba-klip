@@ -144,11 +144,11 @@ export function normalizeTimelineCues(rawCues) {
     if (cur.end - cur.start > 4.5) {
       cur.end = Math.round((cur.start + 4.5) * 100) / 100;
     }
-    if (cur.end > cur.start + 0.12) {
+    if (cur.end > cur.start + 0.08) {
       clean.push({
         ...cur,
-        start: Math.round(cur.start * 10) / 10,
-        end: Math.round(cur.end * 10) / 10,
+        start: Math.round(cur.start * 100) / 100,
+        end: Math.round(cur.end * 100) / 100,
       });
     }
   }
@@ -783,6 +783,201 @@ export async function transcribeWithGroqWhisper({
   }
 }
 
+function parseFlexibleTimestamp(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
+  const str = String(val || '').trim();
+  if (!str) return NaN;
+  if (/^\d+(\.\d+)?$/.test(str)) return Number(str);
+  const parts = str.split(':').map((p) => Number(p.replace(',', '.')));
+  if (parts.some((n) => !Number.isFinite(n))) return NaN;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return NaN;
+}
+
+/**
+ * Memecah baris subtitle AI menjadi potongan real-time 2–4 kata berbobot panjang huruf
+ * beserta timestamp per-kata (untuk Karaoke halus), auto-koreksi timestamp absolut -> relatif,
+ * dan kompensasi lead visual halus (~0.12d) agar teks muncul TEPAT saat suara keluar (tidak delay).
+ */
+function refineAiSubtitlesForRealtime(rawLines, { clipDuration = 60, clipStartAbs = 0, idPrefix = 'gm', leadSec = 0.12 } = {}) {
+  if (!Array.isArray(rawLines) || rawLines.length === 0) return [];
+  const parsed = rawLines
+    .map((l) => {
+      const s = parseFlexibleTimestamp(l?.start);
+      const e = parseFlexibleTimestamp(l?.end);
+      const text = cleanSubtitleDisplayText(l?.text || '');
+      if (!text || !Number.isFinite(s)) return null;
+      const safeEnd = Number.isFinite(e) && e > s + 0.1 ? e : s + Math.max(0.8, Math.min(3.0, text.split(/\s+/).length * 0.42));
+      return { start: s, end: safeEnd, text };
+    })
+    .filter(Boolean);
+  if (parsed.length === 0) return [];
+
+  // Auto-deteksi jika Gemini mengembalikan waktu absolut video (misal 100.2s) alih-alih relatif klip (0.2s)
+  let baseShift = 0;
+  if (clipStartAbs >= 8 && parsed[0].start >= clipStartAbs - 2.5 && parsed[0].start > clipDuration * 0.65) {
+    baseShift = clipStartAbs;
+  }
+
+  const normalized = normalizeTimelineCues(
+    parsed.map((item) => {
+      const s = Math.max(0, item.start - baseShift - leadSec);
+      const e = Math.min(clipDuration, Math.max(s + 0.25, item.end - baseShift - leadSec * 0.5));
+      return { start: s, end: e, text: item.text };
+    })
+  );
+
+  // Pecah baris panjang (>4 kata) secara proporsional berdasarkan panjang huruf tiap kata agar update real-time!
+  const out = [];
+  let seq = 1;
+  for (const cue of normalized) {
+    const words = cue.text.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const totalDur = Math.max(0.25, cue.end - cue.start);
+    const weights = words.map((w) => Math.max(2, w.replace(/[^a-zA-Z0-9]/g, '').length + 1));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+    // Hitung timestamp per kata berdasarkan bobot suku kata/huruf
+    const timedWords = [];
+    let cursor = cue.start;
+    for (let i = 0; i < words.length; i++) {
+      const wDur = (totalDur * weights[i]) / totalWeight;
+      const wStart = Math.round(cursor * 100) / 100;
+      const wEnd = i === words.length - 1 ? Math.round(cue.end * 100) / 100 : Math.round((cursor + wDur) * 100) / 100;
+      timedWords.push({ word: words[i], start: wStart, end: Math.max(wStart + 0.05, wEnd) });
+      cursor += wDur;
+    }
+
+    const maxPerLine = 4;
+    if (timedWords.length <= maxPerLine) {
+      out.push({
+        id: `${idPrefix}_${seq++}`,
+        start: timedWords[0].start,
+        end: timedWords[timedWords.length - 1].end,
+        text: words.join(' '),
+        words: timedWords,
+      });
+      continue;
+    }
+
+    const chunkSize = timedWords.length <= 6 ? 3 : 3;
+    for (let i = 0; i < timedWords.length; i += chunkSize) {
+      const grp = timedWords.slice(i, i + chunkSize);
+      if (grp.length === 0) continue;
+      out.push({
+        id: `${idPrefix}_${seq++}`,
+        start: grp[0].start,
+        end: grp[grp.length - 1].end,
+        text: grp.map((g) => g.word).join(' '),
+        words: grp,
+      });
+    }
+  }
+
+  return normalizeTimelineCues(out).slice(0, 260);
+}
+
+/**
+ * Transkrip Klip YouTube Langsung via Gemini Multimodal (100% SERVERLESS — TANPA FFMPEG / TANPA YT-DLP!):
+ * Bekerja langsung di Vercel maupun lokal dengan membaca segmen tepat startOffset..endOffset (4–7 detik!).
+ */
+export async function transcribeYoutubeClipWithGemini({
+  videoUrl,
+  apiKey,
+  startSec = 0,
+  endSec = 30,
+  language = 'id',
+}) {
+  const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!key || key.startsWith('gsk_') || key.startsWith('sk-')) {
+    throw new Error('Transkrip YouTube tanpa FFmpeg membutuhkan API Key Google Gemini di Pengaturan.');
+  }
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const safeEnd = Math.max(safeStart + 2, Number(endSec) || safeStart + 30);
+  const clipDur = Math.max(2, safeEnd - safeStart);
+  const floorStart = Math.floor(safeStart);
+  const ceilEnd = Math.ceil(safeEnd);
+  const windowDur = Math.max(2, ceilEnd - floorStart);
+  const subShift = safeStart - floorStart;
+
+  const langHint = language === 'en' ? 'Bahasa Inggris' : 'Bahasa Indonesia / bahasa asli pembicara';
+  const prompt = `Kamu adalah mesin Speech-to-Text real-time super presisi.
+DENGARKAN potongan video/audio berdurasi ${windowDur} detik ini (00:00.0 sampai ${formatAssTime(windowDur).slice(2, 9)}) dan transkrip SELURUH ucapannya dalam ${langHint}.
+
+ATURAN WAJIB ANTI-DELAY:
+1. Timestamp "start" & "end" HARUS format MM:SS.s (contoh "00:00.3", "00:02.1") RELATIF dari awal potongan ini (00:00.0 = detik pertama potongan ini, maks ${windowDur}.0 detik).
+2. Mulai "start" TEPAT saat kata pertama mulai diucapkan (JANGAN masukkan jeda diam ke awal baris!).
+3. Pecah ucapan menjadi baris sangat pendek 2–4 kata (durasi 0.9–2.2 detik per baris) agar tampil real-time seperti subtitle CapCut/TikTok.
+4. Ejaan natural dan akurat tanpa emoji.
+
+Balas HANYA JSON valid:
+{"lines":[{"start":"00:00.3","end":"00:01.8","text":"Contoh kalimat singkat"}]}`;
+
+  // gemini-3.1-flash-lite jauh paling cepat (~4.5d) untuk fileUri YouTube di Vercel Serverless!
+  const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    fileData: { fileUri: videoUrl, mimeType: 'video/mp4' },
+                    videoMetadata: { startOffset: `${floorStart}s`, endOffset: `${ceilEnd}s`, fps: 0.1 },
+                  },
+                  { text: prompt },
+                ],
+              },
+            ],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.05 },
+          }),
+          signal: AbortSignal.timeout(18000),
+        }
+      );
+      if (!resp.ok) {
+        lastErr = new Error(`${model} (${resp.status}): ${(await resp.text()).slice(0, 160)}`);
+        continue;
+      }
+      const data = await resp.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const parsed = safeParseJsonAny(rawText);
+      const rawLines = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.lines)
+          ? parsed.lines
+          : Array.isArray(parsed?.subtitles)
+            ? parsed.subtitles
+            : [];
+
+      const lines = refineAiSubtitlesForRealtime(rawLines, {
+        clipDuration: clipDur,
+        clipStartAbs: floorStart,
+        idPrefix: 'gy',
+        leadSec: 0.12 + subShift,
+      });
+
+      if (lines.length > 0) {
+        return {
+          lines,
+          fullText: lines.map((l) => l.text).join(' '),
+          modelUsed: `Gemini Direct STT (${model})`,
+        };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Gagal mentranskrip klip YouTube lewat Gemini.');
+}
+
 /**
  * Gemini Inline Audio STT (gemini-flash-latest):
  * Mengekstrak audio 16kHz mono MP3 (~30-200KB per klip) dan mentranskrip langsung via Gemini multimodal!
@@ -820,14 +1015,14 @@ export async function transcribeWithGeminiAudio({
 
     const b64 = fs.readFileSync(audioOut).toString('base64');
     const durHint = durationSec > 0 ? Math.round(durationSec) : 30;
-    const prompt = `Transkrip SELURUH ucapan audio ini (durasi sekitar ${durHint} detik) secara akurat ke Bahasa Indonesia / bahasa asli pembicara.
-ATURAN WAJIB:
-1. Pecah menjadi baris pendek 2–5 kata per baris (setiap 1.5–2.8 detik) yang mencakup seluruh ucapan dari awal sampai akhir.
-2. Timestamp start dan end HARUS dalam detik relatif mulai dari 0.0, ketat berurutan, dan tidak tumpang tindih.
+    const prompt = `Transkrip SELURUH ucapan audio ini (durasi sekitar ${durHint} detik) secara presisi ke Bahasa Indonesia / bahasa asli pembicara.
+ATURAN WAJIB ANTI-DELAY:
+1. Timestamp start dan end HARUS format MM:SS.s (contoh "00:00.3", "00:01.9") RELATIF dari 00:00.0, tepat saat kata pertama mulai diucapkan (jangan ada delay!).
+2. Pecah menjadi baris sangat pendek 2–4 kata per baris (durasi 1.0–2.2 detik) agar terasa real-time.
 3. Ejaan natural dan rapi tanpa emoji.
 
 Balas HANYA JSON valid:
-{"lines":[{"start":0.2,"end":2.1,"text":"Teks ucapan di sini"}]}`;
+{"lines":[{"start":"00:00.2","end":"00:01.8","text":"Teks ucapan di sini"}]}`;
 
     const candidates = ['gemini-flash-latest', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
     let lastErr = null;
@@ -845,7 +1040,7 @@ Balas HANYA JSON valid:
                   parts: [{ inlineData: { mimeType: 'audio/mp3', data: b64 } }, { text: prompt }],
                 },
               ],
-              generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+              generationConfig: { responseMimeType: 'application/json', temperature: 0.05 },
             }),
             signal: AbortSignal.timeout(35000),
           }
@@ -856,16 +1051,20 @@ Balas HANYA JSON valid:
         }
         const data = await resp.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = safeParseJsonObject(rawText);
-        const rawLines = Array.isArray(parsed?.lines) ? parsed.lines : Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
-        const lines = normalizeTimelineCues(
-          rawLines.map((l, idx) => ({
-            id: `gm_${idx + 1}`,
-            start: Math.max(0, Number(l.start) || 0),
-            end: Math.max((Number(l.start) || 0) + 0.35, Number(l.end) || (Number(l.start) || 0) + 1.8),
-            text: cleanSubtitleDisplayText(l.text),
-          }))
-        );
+        const parsed = safeParseJsonAny(rawText);
+        const rawLines = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.lines)
+            ? parsed.lines
+            : Array.isArray(parsed?.subtitles)
+              ? parsed.subtitles
+              : [];
+        const lines = refineAiSubtitlesForRealtime(rawLines, {
+          clipDuration: durationSec > 0 ? durationSec : 180,
+          clipStartAbs: 0,
+          idPrefix: 'gm',
+          leadSec: 0.12,
+        });
         if (lines.length > 0) {
           return {
             lines,
@@ -1022,12 +1221,16 @@ export async function generateSampleVideo(outPath) {
 
 // ======================= UNIVERSAL LLM CALLER (Vertex AI AQ. / AI Studio AIza / Groq / OpenAI) =======================
 
-function safeParseJsonObject(rawText) {
+function safeParseJsonAny(rawText) {
   const cleaned = String(rawText || '')
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  const parsed = JSON.parse(cleaned);
+  return JSON.parse(cleaned);
+}
+
+function safeParseJsonObject(rawText) {
+  const parsed = safeParseJsonAny(rawText);
   return Array.isArray(parsed) ? parsed[0] || {} : parsed;
 }
 
@@ -1164,10 +1367,11 @@ export async function callGeminiYoutubeVideoJson({
   }
 
   const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
+  // Urutkan gemini-3.1-flash-lite paling depan: jauh lebih cepat (~4-8d) untuk fileUri YouTube agar tidak timeout di Vercel!
   const endpoints = [
-    { url: `${studioBase}/gemini-flash-latest:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video Flash' },
     { url: `${studioBase}/gemini-3.1-flash-lite:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.1 Lite' },
     { url: `${studioBase}/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Lite' },
+    { url: `${studioBase}/gemini-flash-latest:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video Flash' },
     { url: `${studioBase}/gemini-3.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Flash' },
   ];
 
@@ -1987,15 +2191,12 @@ Balas HANYA JSON valid:
       const preset = getPresetEditConfig(presetKey);
       const topTitle = stripEmoji(String(item.top_title || item.title || '').trim()).slice(0, 62);
       const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
-      const rawSubs = Array.isArray(item.subtitles)
-        ? item.subtitles.map((sub, idx) => ({
-            id: `gem_sub_${idx + 1}`,
-            start: Math.max(0, Number(sub.start) || 0),
-            end: Math.min(e - s, Math.max((Number(sub.start) || 0) + 0.5, Number(sub.end) || (Number(sub.start) || 0) + 2)),
-            text: cleanSubtitleDisplayText(sub.text),
-          }))
-        : [];
-      const cleanSubs = normalizeTimelineCues(rawSubs).map((sub, idx) => ({ ...sub, id: `gem_sub_${idx + 1}` }));
+      const cleanSubs = refineAiSubtitlesForRealtime(Array.isArray(item.subtitles) ? item.subtitles : [], {
+        clipDuration: Math.max(2, e - s),
+        clipStartAbs: s,
+        idPrefix: 'gem_sub',
+        leadSec: 0.14,
+      });
 
       return {
         title: stripEmoji(String(item.title || 'Momen Pilihan AI')).slice(0, 72),

@@ -32,6 +32,7 @@ import {
   downloadYoutubeSlice,
   transcribeWithGroqWhisper,
   transcribeWithGeminiAudio,
+  transcribeYoutubeClipWithGemini,
   buildYoutubeClipsPlan,
   sliceTranscriptForClip,
   polishSubtitlesWithAI,
@@ -1674,11 +1675,6 @@ app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
 });
 
 app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
-  if (IS_VERCEL) {
-    return res.status(501).json({
-      error: 'Transkrip audio AI butuh FFmpeg di server (jalankan lokal npm start atau deploy Docker).',
-    });
-  }
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
 
@@ -1694,50 +1690,108 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
     process.env.GEMINI_API_KEY ||
     '';
 
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  // Mode Cloud / Vercel (TANPA FFmpeg!): Transkrip langsung segmen YouTube via Gemini Direct STT (~4-7 detik)!
+  if (IS_VERCEL) {
+    if (project.source_type === 'youtube' && project.source_url) {
+      if (!geminiKey) {
+        return res.status(400).json({
+          error: 'Transkrip Audio AI di server cloud (Vercel) menggunakan Gemini Direct STT. Masukkan API Key Google Gemini di Pengaturan.',
+        });
+      }
+      try {
+        const sttRes = await transcribeYoutubeClipWithGemini({
+          videoUrl: project.source_url,
+          apiKey: geminiKey,
+          startSec: clip.start_sec,
+          endSec: clip.end_sec,
+          language: req.body?.language || 'id',
+        });
+        let currentEditCfg = {};
+        try {
+          currentEditCfg = JSON.parse(clip.edit_config_json || '{}');
+        } catch {
+          currentEditCfg = {};
+        }
+        const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0 };
+        await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
+          JSON.stringify(sttRes.lines),
+          JSON.stringify(nextEditCfg),
+          clip.id,
+        ]);
+        const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+        return res.json({ clip: parseClipRow(updated), modelUsed: sttRes.modelUsed, wordCount: sttRes.lines.length });
+      } catch (err) {
+        return res.status(400).json({ error: err.message || 'Gagal mentranskrip klip YouTube lewat Gemini.' });
+      }
+    }
+    return res.status(501).json({
+      error: 'Transkrip video unggahan lokal butuh FFmpeg (jalankan lokal npm start atau deploy Docker). Untuk link YouTube sudah berjalan otomatis dengan API Key Gemini!',
+    });
+  }
+
   if (!groqKey && !geminiKey) {
     return res.status(400).json({
       error: 'Masukkan API Key Gemini atau Groq di menu Pengaturan untuk transkripsi audio AI.',
     });
   }
 
-  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
-  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
-
   let tempSlicePath = null;
   try {
     let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
     let alreadySliced = false;
+    let sttRes = null;
 
     if (!inputPath && project.source_type === 'youtube' && project.source_url) {
-      tempSlicePath = path.join(UPLOADS_DIR, `wh_slice_${clip.id}_${Date.now()}.mp4`);
-      const sliced = await downloadYoutubeSlice(
-        project.source_url,
-        tempSlicePath,
-        clip.start_sec,
-        clip.end_sec,
-        req.user.yt_cookies || ''
-      );
-      inputPath = sliced.outPath;
-      alreadySliced = sliced.alreadySliced;
-    }
-    if (!inputPath || !fs.existsSync(inputPath)) {
-      throw new Error('Video sumber tidak tersedia untuk diekstrak audionya.');
+      try {
+        tempSlicePath = path.join(UPLOADS_DIR, `wh_slice_${clip.id}_${Date.now()}.mp4`);
+        const sliced = await downloadYoutubeSlice(
+          project.source_url,
+          tempSlicePath,
+          clip.start_sec,
+          clip.end_sec,
+          req.user.yt_cookies || ''
+        );
+        inputPath = sliced.outPath;
+        alreadySliced = sliced.alreadySliced;
+      } catch (dlErr) {
+        // Jika yt-dlp dibatasi YouTube di lokal namun Gemini key tersedia, langsung pakai Gemini Direct YouTube STT!
+        if (geminiKey) {
+          sttRes = await transcribeYoutubeClipWithGemini({
+            videoUrl: project.source_url,
+            apiKey: geminiKey,
+            startSec: clip.start_sec,
+            endSec: clip.end_sec,
+            language: req.body?.language || 'id',
+          });
+        } else {
+          throw dlErr;
+        }
+      }
     }
 
-    const sttRes = groqKey
-      ? await transcribeWithGroqWhisper({
-          inputPath,
-          groqApiKey: groqKey,
-          startSec: alreadySliced ? 0 : clip.start_sec,
-          durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-          language: req.body?.language || 'id',
-        })
-      : await transcribeWithGeminiAudio({
-          inputPath,
-          apiKey: geminiKey,
-          startSec: alreadySliced ? 0 : clip.start_sec,
-          durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-        });
+    if (!sttRes) {
+      if (!inputPath || !fs.existsSync(inputPath)) {
+        throw new Error('Video sumber tidak tersedia untuk diekstrak audionya.');
+      }
+
+      sttRes = groqKey
+        ? await transcribeWithGroqWhisper({
+            inputPath,
+            groqApiKey: groqKey,
+            startSec: alreadySliced ? 0 : clip.start_sec,
+            durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+            language: req.body?.language || 'id',
+          })
+        : await transcribeWithGeminiAudio({
+            inputPath,
+            apiKey: geminiKey,
+            startSec: alreadySliced ? 0 : clip.start_sec,
+            durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+          });
+    }
 
     if (sttRes.lines.length === 0) {
       throw new Error('Tidak ada ucapan yang terdeteksi pada rentang detik klip ini.');

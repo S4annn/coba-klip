@@ -301,6 +301,30 @@ export function StudioPage() {
     }
   }, [editCfg.speed, selectedClipId, viewMode]);
 
+  // High-precision 30fps clock loop untuk HTML5 <video> lokal (onTimeUpdate bawaan browser hanya ~3-4x/detik!)
+  useEffect(() => {
+    if (!playing || isYoutubeStream || viewMode !== 'edit') return;
+    let rafId = 0;
+    let lastEmit = 0;
+    const step = (now: number) => {
+      const v = videoRef.current;
+      if (v && !v.paused && draft) {
+        const t = v.currentTime;
+        if (t >= draft.end_sec) {
+          v.currentTime = draft.start_sec;
+          setCurrentTime(draft.start_sec);
+          lastEmit = now;
+        } else if (now - lastEmit >= 33) {
+          setCurrentTime(t);
+          lastEmit = now;
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing, isYoutubeStream, viewMode, draft?.start_sec, draft?.end_sec]);
+
   const sortedClips = useMemo(() => {
     const list = [...clips];
     if (sortBy === 'virality') list.sort((a, b) => b.viral_score - a.viral_score);
@@ -608,9 +632,9 @@ export function StudioPage() {
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
       setDraft(res.clip);
       setDirty(false);
-      showToast(`Transkrip per kata selesai (${res.modelUsed || 'Groq Whisper'}).`);
+      showToast(`Transkrip selesai (${res.modelUsed || 'Audio AI'}).`);
     } catch (err: any) {
-      setError(err.message || 'Gagal menjalankan transkrip Groq Whisper.');
+      setError(err.message || 'Gagal menjalankan transkrip Audio AI.');
     } finally {
       setWhispering(false);
     }
@@ -2700,21 +2724,34 @@ export function StudioPage() {
                   </label>
                 </div>
 
-                {/* Sinkronisasi Timing Subtitle (Atasi delay ±0.1d instan) */}
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                {/* Sinkronisasi Timing Subtitle (Atasi delay ±0.05d real-time saat preview!) */}
+                <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-400">Sinkronisasi timing subtitle</span>
-                    <span className="font-mono text-zinc-200">
+                    <span className="text-zinc-300">Sinkronisasi timing subtitle</span>
+                    <span className="font-mono text-orange-400">
                       {(editCfg.subOffsetSec || 0) > 0 ? '+' : ''}
-                      {(editCfg.subOffsetSec || 0).toFixed(1)} dtk
+                      {(editCfg.subOffsetSec || 0).toFixed(2)} dtk
                     </span>
                   </div>
-                  <div className="mt-2 grid grid-cols-5 gap-1 font-mono text-[10px]">
+                  <input
+                    type="range"
+                    min={-2.5}
+                    max={2.5}
+                    step={0.05}
+                    value={editCfg.subOffsetSec || 0}
+                    onChange={(e) => updateEditConfig({ subOffsetSec: Math.round(Number(e.target.value) * 100) / 100 })}
+                    className="w-full accent-orange-500"
+                  />
+                  <div className="flex items-center justify-between text-[9.5px] text-zinc-500">
+                    <span>← Teks telat? Geser kiri (-)</span>
+                    <span>Teks terlalu cepat? Kanan (+) →</span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 font-mono text-[10px]">
                     {[
                       { label: '-0.5d', delta: -0.5 },
-                      { label: '-0.2d', delta: -0.2 },
+                      { label: '-0.1d', delta: -0.1 },
                       { label: 'Reset', delta: null },
-                      { label: '+0.2d', delta: 0.2 },
+                      { label: '+0.1d', delta: 0.1 },
                       { label: '+0.5d', delta: 0.5 },
                     ].map((btn) => (
                       <button
@@ -2724,7 +2761,7 @@ export function StudioPage() {
                           if (btn.delta === null) {
                             updateEditConfig({ subOffsetSec: 0 });
                           } else {
-                            const next = Math.max(-5, Math.min(5, Math.round(((editCfg.subOffsetSec || 0) + btn.delta) * 10) / 10));
+                            const next = Math.max(-5, Math.min(5, Math.round(((editCfg.subOffsetSec || 0) + btn.delta) * 100) / 100));
                             updateEditConfig({ subOffsetSec: next });
                           }
                         }}
