@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: cobaklip
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: CobaKlip <no-reply@sandyytp-portofolio.my.id>

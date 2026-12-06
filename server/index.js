@@ -41,6 +41,7 @@ import {
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
+app.set('trust proxy', 1);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
@@ -82,9 +83,15 @@ function getSessionToken(req) {
 }
 
 function setSessionCookie(res, token) {
+  const req = res.req;
+  const origin = req?.headers?.origin || '';
+  const host = req?.headers?.host || '';
+  const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https');
+  const isCrossOrigin = Boolean(origin && host && !origin.includes(host));
   res.cookie('kk_session', token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isCrossOrigin && isHttps ? 'none' : 'lax',
+    secure: isHttps,
     path: '/',
     maxAge: 1000 * 60 * 60 * 24 * 14,
   });
