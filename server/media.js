@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR, SUBS_DIR } from './db.js';
 
@@ -124,15 +125,33 @@ export function normalizeTimelineCues(rawCues) {
     if (prev && Math.abs(cue.start - prev.start) < 0.15) {
       if (cue.text && !prev.text.toLowerCase().includes(cue.text.toLowerCase())) {
         prev.text = `${prev.text} ${cue.text}`.trim();
+        // Sinkronkan juga words[] saat teks digabung agar karaoke tidak pernah mismatch dengan teks!
+        if (Array.isArray(prev.words) && Array.isArray(cue.words) && prev.words.length > 0 && cue.words.length > 0) {
+          prev.words = [...prev.words, ...cue.words].sort((a, b) => a.start - b.start);
+        } else {
+          delete prev.words;
+        }
       }
       prev.end = Math.max(prev.end, cue.end);
       prev.hasReaction = Boolean(prev.hasReaction || cue.hasReaction);
     } else if (prev && cue.text && prev.text.toLowerCase() === cue.text.toLowerCase() && cue.start < prev.end + 0.5) {
       prev.end = Math.max(prev.end, cue.end);
     } else {
-      deduped.push({ ...cue });
+      deduped.push({ ...cue, words: Array.isArray(cue.words) ? cue.words.map((w) => ({ ...w })) : undefined });
     }
   }
+
+  const clampWordsToCue = (cueObj) => {
+    if (!Array.isArray(cueObj.words) || cueObj.words.length === 0) return cueObj;
+    const clamped = cueObj.words
+      .map((w) => {
+        const ws = Math.max(cueObj.start, Math.min(cueObj.end - 0.04, Math.round(Number(w.start) * 100) / 100));
+        const we = Math.max(ws + 0.04, Math.min(cueObj.end, Math.round(Number(w.end) * 100) / 100));
+        return { word: String(w.word || '').trim(), start: ws, end: we };
+      })
+      .filter((w) => w.word && w.start < cueObj.end);
+    return { ...cueObj, words: clamped.length > 0 ? clamped : undefined };
+  };
 
   // Potong end setiap cue tepat sebelum cue berikutnya mulai (ZERO overlap!)
   const clean = [];
@@ -150,18 +169,21 @@ export function normalizeTimelineCues(rawCues) {
       cur.end = Math.round((cur.start + 4.5) * 100) / 100;
     }
     if (cur.end > cur.start + 0.08) {
-      clean.push({
-        ...cur,
-        start: Math.round(cur.start * 100) / 100,
-        end: Math.round(cur.end * 100) / 100,
-      });
+      clean.push(
+        clampWordsToCue({
+          ...cur,
+          start: Math.round(cur.start * 100) / 100,
+          end: Math.round(cur.end * 100) / 100,
+        })
+      );
     }
   }
 
-  // Final pass monotonic guard
+  // Final pass monotonic guard (ikut potong words[] agar selalu sinkron dengan end baris!)
   for (let i = 1; i < clean.length; i++) {
     if (clean[i].start < clean[i - 1].end) {
       clean[i - 1].end = Math.max(clean[i - 1].start + 0.1, clean[i].start);
+      clean[i - 1] = clampWordsToCue(clean[i - 1]);
     }
   }
   return clean;
@@ -1085,12 +1107,13 @@ export async function transcribeYoutubeClipWithGemini({
   const clipDur = Math.max(2, safeEnd - safeStart);
   const langHint = language === 'en' ? 'Bahasa Inggris' : 'Bahasa Indonesia / bahasa asli pembicara';
 
-  // Jendela mikro 6 detik (atau 8 detik untuk klip >90s agar tetap cepat di Vercel)
+  // Jendela mikro 6 detik (atau 8 detik untuk klip >90s) dengan batas integer KETAT TANPA TUMPANG-TINDIH (zero overlap!)
   const chunkSec = clipDur <= 10 ? Math.ceil(clipDur) : clipDur > 90 ? 8 : 6;
+  const baseFloor = Math.floor(safeStart);
+  const endCeil = Math.ceil(safeEnd);
   const windows = [];
-  for (let offset = 0; offset < clipDur - 0.35; offset += chunkSec) {
-    const absS = Math.floor(safeStart + offset);
-    const absE = Math.min(Math.ceil(safeEnd), Math.ceil(safeStart + offset + chunkSec));
+  for (let absS = baseFloor; absS < endCeil; absS += chunkSec) {
+    const absE = Math.min(endCeil, absS + chunkSec);
     if (absE - absS >= 1) {
       windows.push({
         relBase: absS - safeStart,
@@ -4082,7 +4105,12 @@ export async function renderClipVideo({
     }
     if (hasAudio) args.push('-map', '0:a?');
 
-    args.push('-r', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p');
+    // Pada container cloud hemat RAM (<=2GB seperti Koyeb/Render Free 512MB), batasi thread libx264 agar tidak OOM!
+    const lowMemContainer = os.totalmem() < 2.2 * 1024 * 1024 * 1024;
+    if (lowMemContainer || process.env.FFMPEG_THREADS) {
+      args.push('-threads', String(Number(process.env.FFMPEG_THREADS) || 2));
+    }
+    args.push('-r', '30', '-c:v', 'libx264', '-preset', lowMemContainer ? 'ultrafast' : 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p');
 
     if (hasAudio) {
       const afParts = [];

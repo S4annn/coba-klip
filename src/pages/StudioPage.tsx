@@ -354,7 +354,7 @@ export function StudioPage() {
     setDirty(true);
   };
 
-  // Saat titik awal klip digeser, otomatis geser timing subtitle agar tidak langsung delay!
+  // Saat titik awal klip digeser, otomatis geser timing subtitle + words[] karaoke agar tidak pernah delay/lompat!
   const updateClipStartSynced = (nextStartRaw: number) => {
     if (!draft) return;
     const nextStart = Math.max(0, Math.min(draft.end_sec - 1, Math.round(nextStartRaw * 10) / 10));
@@ -363,11 +363,25 @@ export function StudioPage() {
     const shiftedSubs =
       Math.abs(delta) > 0.01
         ? draft.subtitles
-            .map((s) => ({
-              ...s,
-              start: Math.max(0, Math.round((s.start - delta) * 100) / 100),
-              end: Math.min(newDur, Math.round((s.end - delta) * 100) / 100),
-            }))
+            .map((s) => {
+              const nextS = Math.max(0, Math.round((s.start - delta) * 100) / 100);
+              const nextE = Math.min(newDur, Math.round((s.end - delta) * 100) / 100);
+              const shiftedWords = Array.isArray(s.words)
+                ? s.words
+                    .map((w) => {
+                      const ws = Math.max(nextS, Math.round((w.start - delta) * 100) / 100);
+                      const we = Math.min(nextE, Math.round((w.end - delta) * 100) / 100);
+                      return { ...w, start: ws, end: Math.max(ws + 0.04, we) };
+                    })
+                    .filter((w) => w.word && w.start < nextE)
+                : undefined;
+              return {
+                ...s,
+                start: nextS,
+                end: nextE,
+                words: shiftedWords && shiftedWords.length > 0 ? shiftedWords : undefined,
+              };
+            })
             .filter((s) => s.end > s.start + 0.1 && s.start < newDur)
         : draft.subtitles;
     updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
@@ -378,12 +392,26 @@ export function StudioPage() {
     const dur = Math.max(1, draft.end_sec - draft.start_sec);
     const sliced = project.transcript
       .filter((c) => c.end > draft.start_sec && c.start < draft.end_sec && c.text?.trim())
-      .map((c, idx) => ({
-        id: `tr_${idx + 1}`,
-        start: Math.max(0, Math.round((c.start - draft.start_sec) * 100) / 100),
-        end: Math.min(dur, Math.round((c.end - draft.start_sec) * 100) / 100),
-        text: c.text.trim(),
-      }))
+      .map((c, idx) => {
+        const relS = Math.max(0, Math.round((c.start - draft.start_sec) * 100) / 100);
+        const relE = Math.min(dur, Math.round((c.end - draft.start_sec) * 100) / 100);
+        const relWords = Array.isArray(c.words)
+          ? c.words
+              .map((w) => {
+                const ws = Math.max(relS, Math.round((w.start - draft.start_sec) * 100) / 100);
+                const we = Math.min(relE, Math.round((w.end - draft.start_sec) * 100) / 100);
+                return { word: w.word, start: ws, end: Math.max(ws + 0.04, we) };
+              })
+              .filter((w) => w.word && w.start < relE)
+          : undefined;
+        return {
+          id: `tr_${idx + 1}`,
+          start: relS,
+          end: relE,
+          text: c.text.trim(),
+          words: relWords && relWords.length > 0 ? relWords : undefined,
+        };
+      })
       .filter((c) => c.end > c.start + 0.1);
     if (sliced.length === 0) {
       showToast('Tidak ada baris transkrip pada rentang detik ini.');
