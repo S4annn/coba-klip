@@ -264,6 +264,118 @@ async function fetchTranscriptFromYtDlpInfo(info) {
   return [];
 }
 
+async function fetchYoutubeViaInnerTube(videoId) {
+  let title = '';
+  let durationSec = 0;
+  let thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  let transcript = [];
+  let heatmap = [];
+  let chapters = [];
+
+  const playerClients = [
+    {
+      context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'id', gl: 'ID' } },
+      ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14)',
+    },
+    {
+      context: { client: { clientName: 'IOS', clientVersion: '20.10.4', deviceModel: 'iPhone16,2', hl: 'id', gl: 'ID' } },
+      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
+    },
+  ];
+
+  for (const c of playerClients) {
+    try {
+      const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': c.ua,
+          Origin: 'https://www.youtube.com',
+        },
+        body: JSON.stringify({ context: c.context, videoId }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const vd = data?.videoDetails;
+      if (vd?.title && !title) title = vd.title;
+      const parsedDur = Number(vd?.lengthSeconds || 0);
+      if (parsedDur > 5 && !durationSec) durationSec = parsedDur;
+      const thumbs = vd?.thumbnail?.thumbnails;
+      if (Array.isArray(thumbs) && thumbs.length > 0) {
+        thumbnailUrl = thumbs[thumbs.length - 1].url || thumbnailUrl;
+      }
+
+      const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+      if (tracks.length > 0 && transcript.length === 0) {
+        const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
+        const sorted = [...tracks].sort((a, b) => {
+          const ai = langOrder.indexOf(a.languageCode || '');
+          const bi = langOrder.indexOf(b.languageCode || '');
+          return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+        });
+        for (const tr of sorted.slice(0, 3)) {
+          if (!tr?.baseUrl) continue;
+          const json3Url = tr.baseUrl.includes('fmt=')
+            ? tr.baseUrl.replace(/fmt=[^&]+/, 'fmt=json3')
+            : `${tr.baseUrl}&fmt=json3`;
+          try {
+            const cResp = await fetch(json3Url, {
+              headers: { 'User-Agent': c.ua },
+              signal: AbortSignal.timeout(9000),
+            });
+            if (cResp.ok) {
+              const parsed = parseJson3Captions(await cResp.json());
+              if (parsed.length > 0) {
+                transcript = parsed;
+                break;
+              }
+            }
+          } catch {
+            // lanjut track berikutnya
+          }
+        }
+      }
+      if (durationSec > 0 && transcript.length > 0) break;
+    } catch {
+      // coba client berikutnya
+    }
+  }
+
+  // Ambil Most-Replayed Heatmap + Chapters dari /youtubei/v1/next
+  try {
+    const nextResp = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB', clientVersion: '2.20250501.00.00', hl: 'id', gl: 'ID' } },
+        videoId,
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+    if (nextResp.ok) {
+      const nextText = await nextResp.text();
+      const heatMatches = [
+        ...nextText.matchAll(/"startMillis":"?(\d+)"?,"durationMillis":"?(\d+)"?,"intensityScoreNormalized":([\d.]+)/g),
+      ];
+      if (heatMatches.length > 0) {
+        heatmap = heatMatches.map((m) => {
+          const s = Number(m[1]) / 1000;
+          const d = Number(m[2]) / 1000;
+          return { start_time: s, end_time: s + d, value: Number(m[3]) };
+        });
+      }
+    }
+  } catch {
+    // ignore heatmap failure
+  }
+
+  return { title, durationSec, thumbnailUrl, transcript, heatmap, chapters };
+}
+
 export async function inspectYoutubeInstant(url) {
   const videoId = extractYoutubeId(url);
   if (!videoId) {
@@ -272,7 +384,7 @@ export async function inspectYoutubeInstant(url) {
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const defaultThumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
-  const runner = await detectYtDlpRunner();
+  const runner = process.env.VERCEL ? null : await detectYtDlpRunner();
   if (runner) {
     try {
       const { stdout } = await runProcess(
@@ -307,101 +419,58 @@ export async function inspectYoutubeInstant(url) {
         transcript,
       };
     } catch {
-      // Fallback ke oEmbed
+      // Lanjut ke InnerTube API
     }
   }
 
-  let title = `Video YouTube (${videoId})`;
-  let thumbnailUrl = defaultThumb;
-  let durationSec = 180;
+  // Fallback utama untuk Vercel / Serverless (tanpa yt-dlp): YouTube InnerTube ANDROID/IOS + Heatmap!
+  const it = await fetchYoutubeViaInnerTube(videoId);
+  let title = it.title || `Video YouTube (${videoId})`;
+  let thumbnailUrl = it.thumbnailUrl || defaultThumb;
+  let durationSec = it.durationSec || 0;
 
-  try {
-    const oembedResp = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
-      { signal: AbortSignal.timeout(8000) }
-    );
-    if (oembedResp.ok) {
-      const oembed = await oembedResp.json();
-      if (oembed.title) title = oembed.title;
-      if (oembed.thumbnail_url) thumbnailUrl = oembed.thumbnail_url;
+  if (!it.title) {
+    try {
+      const oembedResp = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      if (oembedResp.ok) {
+        const oembed = await oembedResp.json();
+        if (oembed.title) title = oembed.title;
+        if (oembed.thumbnail_url) thumbnailUrl = oembed.thumbnail_url;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
-  let transcript = [];
-  let chapters = [];
-
-  try {
-    const pageResp = await fetch(canonicalUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (pageResp.ok) {
-      const html = await pageResp.text();
-      const durMatch = html.match(/"lengthSeconds":"(\d+)"/);
-      if (durMatch) {
-        const parsed = parseInt(durMatch[1], 10);
-        if (parsed > 5) durationSec = parsed;
-      }
-
-      // Ekstrak captionTracks langsung dari ytInitialPlayerResponse (jalan di Vercel tanpa yt-dlp!)
-      const captionMatch = html.match(/"captionTracks":(\[.*?\])(?:,"audioTracks"|,"translationLanguages"|,"defaultAudioTrackIndex")/);
-      if (captionMatch) {
-        try {
-          const tracks = JSON.parse(captionMatch[1]);
-          const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
-          const sorted = [...tracks].sort((a, b) => {
-            const ai = langOrder.indexOf(a.languageCode || '');
-            const bi = langOrder.indexOf(b.languageCode || '');
-            return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-          });
-          for (const tr of sorted.slice(0, 3)) {
-            if (!tr?.baseUrl) continue;
-            const json3Url = tr.baseUrl.includes('fmt=')
-              ? tr.baseUrl.replace(/fmt=[^&]+/, 'fmt=json3')
-              : `${tr.baseUrl}&fmt=json3`;
-            try {
-              const cResp = await fetch(json3Url, { signal: AbortSignal.timeout(8000) });
-              if (cResp.ok) {
-                const parsed = parseYoutubeJson3(await cResp.json());
-                if (parsed.length > 0) {
-                  transcript = parsed;
-                  break;
-                }
-              }
-            } catch {
-              // lanjut track berikutnya
-            }
-          }
-        } catch {
-          // ignore caption parse failure
-        }
-      }
+  if (!durationSec) {
+    if (it.heatmap.length > 0) {
+      durationSec = Math.round(it.heatmap[it.heatmap.length - 1].end_time);
+    } else if (it.transcript.length > 0) {
+      durationSec = Math.round(it.transcript[it.transcript.length - 1].end + 5);
+    } else {
+      durationSec = 180;
     }
-  } catch {
-    // ignore
   }
 
   return {
     videoId,
     canonicalUrl,
     title,
-    durationSec,
+    durationSec: Math.max(10, durationSec),
     width: 1280,
     height: 720,
     thumbnailUrl,
-    chapters,
-    heatmap: [],
-    transcript,
+    chapters: it.chapters,
+    heatmap: it.heatmap,
+    transcript: it.transcript,
   };
 }
 
 export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
-  const runner = await detectYtDlpRunner();
+  const runner = process.env.VERCEL ? null : await detectYtDlpRunner();
   if (!runner) {
     throw new Error('Engine yt-dlp tidak ditemukan di server. Upload file MP4 langsung untuk merender.');
   }
@@ -718,15 +787,19 @@ function findDistinctHeatmapPeaks(heatmap, minSeparationSec = 30) {
     const val = Number(heatmap[i].value || 0);
     const prev = i > 0 ? Number(heatmap[i - 1].value || 0) : 0;
     const next = i < heatmap.length - 1 ? Number(heatmap[i + 1].value || 0) : 0;
-    if (val >= 0.4 && val >= prev && val >= next) {
+    const start = Number(heatmap[i].start_time || 0);
+    // Hindari spike artifisial di 0:00 (awal video) kecuali tidak ada puncak lain
+    const effectiveVal = start < 5 ? val * 0.45 : val;
+    if (effectiveVal >= 0.14 && val >= prev && val >= next) {
       locals.push({
-        start: Number(heatmap[i].start_time || 0),
+        start,
         end: Number(heatmap[i].end_time || 0),
         value: val,
+        effectiveVal,
       });
     }
   }
-  locals.sort((a, b) => b.value - a.value);
+  locals.sort((a, b) => b.effectiveVal - a.effectiveVal);
   const distinct = [];
   for (const p of locals) {
     if (!distinct.some((d) => Math.abs(d.start - p.start) < minSeparationSec)) {
@@ -1184,15 +1257,23 @@ export async function buildYoutubeClipsPlan({
   }
 
   if (picked.length === 0) {
-    picked.push({
-      start: 0,
-      end: Math.min(total, 25),
-      subs: [],
-      category: 'Sorotan',
-      score: 78,
-      reason: 'Tidak ditemukan transkrip publik — atur titik potong manual di timeline.',
-      title: 'Sorotan #1',
-    });
+    const fallbackCount = total >= 180 ? 4 : total >= 70 ? 3 : 2;
+    const step = total / (fallbackCount + 1);
+    for (let i = 1; i <= fallbackCount; i++) {
+      const s = Math.max(0, Math.round((step * i - lenRange.targetSec * 0.3) * 10) / 10);
+      const e = Math.min(total, Math.round((s + lenRange.targetSec) * 10) / 10);
+      if (e - s >= 8) {
+        picked.push({
+          start: s,
+          end: e,
+          subs: sliceTranscriptForClip(transcript, s, e),
+          category: 'Sorotan',
+          score: Math.max(74, 84 - i * 2),
+          reason: 'Segmen awal otomatis — tambahkan API Key AI di Pengaturan atau geser titik potong di timeline.',
+          title: `Sorotan #${i} (${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')})`,
+        });
+      }
+    }
   }
 
   return {

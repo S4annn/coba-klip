@@ -925,7 +925,7 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       clipFocus,
       clipLength,
       customPrompt,
-      aiApiKey: req.user.ai_api_key || '',
+      aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
     const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
@@ -980,7 +980,7 @@ app.post('/api/projects/sample', requireAuth, async (req, res) => {
         transcript: info.transcript,
         clipFocus: 'auto',
         clipLength: 'short',
-        aiApiKey: req.user.ai_api_key || '',
+        aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
         aiProvider: req.user.ai_provider || 'gemini',
       });
       const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
@@ -1172,7 +1172,7 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
       clipFocus,
       clipLength,
       customPrompt,
-      aiApiKey: req.user.ai_api_key || '',
+      aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
     drafts = planResult.clips;
