@@ -329,10 +329,16 @@ export async function inspectYoutubeInstant(url) {
     // ignore
   }
 
+  let transcript = [];
+  let chapters = [];
+
   try {
     const pageResp = await fetch(canonicalUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      signal: AbortSignal.timeout(8000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+      },
+      signal: AbortSignal.timeout(10000),
     });
     if (pageResp.ok) {
       const html = await pageResp.text();
@@ -340,6 +346,40 @@ export async function inspectYoutubeInstant(url) {
       if (durMatch) {
         const parsed = parseInt(durMatch[1], 10);
         if (parsed > 5) durationSec = parsed;
+      }
+
+      // Ekstrak captionTracks langsung dari ytInitialPlayerResponse (jalan di Vercel tanpa yt-dlp!)
+      const captionMatch = html.match(/"captionTracks":(\[.*?\])(?:,"audioTracks"|,"translationLanguages"|,"defaultAudioTrackIndex")/);
+      if (captionMatch) {
+        try {
+          const tracks = JSON.parse(captionMatch[1]);
+          const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
+          const sorted = [...tracks].sort((a, b) => {
+            const ai = langOrder.indexOf(a.languageCode || '');
+            const bi = langOrder.indexOf(b.languageCode || '');
+            return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+          });
+          for (const tr of sorted.slice(0, 3)) {
+            if (!tr?.baseUrl) continue;
+            const json3Url = tr.baseUrl.includes('fmt=')
+              ? tr.baseUrl.replace(/fmt=[^&]+/, 'fmt=json3')
+              : `${tr.baseUrl}&fmt=json3`;
+            try {
+              const cResp = await fetch(json3Url, { signal: AbortSignal.timeout(8000) });
+              if (cResp.ok) {
+                const parsed = parseYoutubeJson3(await cResp.json());
+                if (parsed.length > 0) {
+                  transcript = parsed;
+                  break;
+                }
+              }
+            } catch {
+              // lanjut track berikutnya
+            }
+          }
+        } catch {
+          // ignore caption parse failure
+        }
       }
     }
   } catch {
@@ -354,9 +394,9 @@ export async function inspectYoutubeInstant(url) {
     width: 1280,
     height: 720,
     thumbnailUrl,
-    chapters: [],
+    chapters,
     heatmap: [],
-    transcript: [],
+    transcript,
   };
 }
 

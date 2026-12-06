@@ -6,12 +6,17 @@ import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  db,
+  IS_VERCEL,
+  DB_MODE,
   ROOT_DIR,
   UPLOADS_DIR,
   THUMBS_DIR,
   RENDERS_DIR,
   SUBS_DIR,
+  ensureDbReady,
+  dbGet,
+  dbAll,
+  dbRun,
   hashPassword,
   verifyPassword,
   generateId,
@@ -46,12 +51,18 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
+// Pastikan schema DB & seed demo siap sebelum route API dijalankan (termasuk cold start Vercel)
+app.use('/api', async (_req, _res, next) => {
+  await ensureDbReady();
+  next();
+});
+
 // Media static serving dengan dukungan Range Request (HTTP 206) untuk scrubbing video
 app.use('/media/uploads', express.static(UPLOADS_DIR, { dotfiles: 'allow' }));
 app.use('/media/thumbnails', express.static(THUMBS_DIR, { dotfiles: 'allow' }));
 app.use('/media/renders', express.static(RENDERS_DIR, { dotfiles: 'allow' }));
 
-// Multer storage untuk upload video lokal (hingga 500MB)
+// Multer storage untuk upload video lokal (hingga 500MB di lokal)
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
@@ -86,7 +97,7 @@ function setSessionCookie(res, token) {
   const req = res.req;
   const origin = req?.headers?.origin || '';
   const host = req?.headers?.host || '';
-  const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https');
+  const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https' || IS_VERCEL);
   const isCrossOrigin = Boolean(origin && host && !origin.includes(host));
   res.cookie('kk_session', token, {
     httpOnly: true,
@@ -97,9 +108,9 @@ function setSessionCookie(res, token) {
   });
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const token = getSessionToken(req);
-  const user = getUserBySessionToken(token);
+  const user = await getUserBySessionToken(token);
   if (!user) {
     return res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir. Silakan masuk kembali.' });
   }
@@ -108,12 +119,13 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function formatUserResponse(user) {
+async function formatUserResponse(user) {
   const planDetails = getPlan(user.plan);
-  const projectCount = db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE user_id = ?').get(user.id)?.cnt || 0;
-  const clipCount = db.prepare('SELECT COUNT(*) AS cnt FROM clips WHERE user_id = ?').get(user.id)?.cnt || 0;
-  const renderedCount =
-    db.prepare("SELECT COUNT(*) AS cnt FROM clips WHERE user_id = ? AND status = 'rendered'").get(user.id)?.cnt || 0;
+  const projectCount = Number((await dbGet('SELECT COUNT(*) AS cnt FROM projects WHERE user_id = ?', [user.id]))?.cnt || 0);
+  const clipCount = Number((await dbGet('SELECT COUNT(*) AS cnt FROM clips WHERE user_id = ?', [user.id]))?.cnt || 0);
+  const renderedCount = Number(
+    (await dbGet("SELECT COUNT(*) AS cnt FROM clips WHERE user_id = ? AND status = 'rendered'", [user.id]))?.cnt || 0
+  );
 
   const { ai_api_key, ...safeUser } = user;
 
@@ -200,38 +212,38 @@ function formatProjectRow(row, includeTranscript = false) {
   };
 }
 
-function insertClipsForProject(projectId, userId, clipDrafts) {
-  const stmt = db.prepare(
-    `INSERT INTO clips (
-      id, project_id, user_id, title, hook_text, category, start_sec, end_sec,
-      aspect_ratio, crop_mode, subtitle_style, enable_zoom, edit_config_json,
-      social_caption, score_breakdown_json, subtitles_json, viral_score, viral_reason, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`
-  );
+async function insertClipsForProject(projectId, userId, clipDrafts) {
   const created = [];
   for (const c of clipDrafts) {
     const id = generateId('clp_');
-    stmt.run(
-      id,
-      projectId,
-      userId,
-      c.title,
-      c.hook_text || '',
-      c.category || 'Sorotan',
-      c.start_sec,
-      c.end_sec,
-      c.aspect_ratio || '9:16',
-      c.crop_mode || 'fit',
-      c.subtitle_style || 'pov',
-      c.enable_zoom ? 1 : 0,
-      JSON.stringify(c.edit_config || {}),
-      c.social_caption || '',
-      JSON.stringify(c.score_breakdown || {}),
-      JSON.stringify(c.subtitles || []),
-      c.viral_score || 85,
-      c.viral_reason || ''
+    await dbRun(
+      `INSERT INTO clips (
+        id, project_id, user_id, title, hook_text, category, start_sec, end_sec,
+        aspect_ratio, crop_mode, subtitle_style, enable_zoom, edit_config_json,
+        social_caption, score_breakdown_json, subtitles_json, viral_score, viral_reason, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+      [
+        id,
+        projectId,
+        userId,
+        c.title,
+        c.hook_text || '',
+        c.category || 'Sorotan',
+        c.start_sec,
+        c.end_sec,
+        c.aspect_ratio || '9:16',
+        c.crop_mode || 'fit',
+        c.subtitle_style || 'pov',
+        c.enable_zoom ? 1 : 0,
+        JSON.stringify(c.edit_config || {}),
+        c.social_caption || '',
+        JSON.stringify(c.score_breakdown || {}),
+        JSON.stringify(c.subtitles || []),
+        c.viral_score || 85,
+        c.viral_reason || '',
+      ]
     );
-    const inserted = db.prepare('SELECT * FROM clips WHERE id = ?').get(id);
+    const inserted = await dbGet('SELECT * FROM clips WHERE id = ?', [id]);
     created.push(parseClipRow(inserted));
   }
   return created;
@@ -240,7 +252,15 @@ function insertClipsForProject(projectId, userId, clipDrafts) {
 // ======================= HEALTH & PLANS =======================
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'CobaKlip API', time: new Date().toISOString() });
+  res.json({
+    ok: true,
+    service: 'CobaKlip API',
+    runtime: IS_VERCEL ? 'vercel-serverless' : 'node-server',
+    dbMode: DB_MODE,
+    email: getEmailConfigStatus(),
+    nativeRender: !IS_VERCEL,
+    time: new Date().toISOString(),
+  });
 });
 
 app.get('/api/plans', (_req, res) => {
@@ -268,18 +288,17 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
     return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = await dbGet('SELECT id FROM users WHERE email = ?', [email]);
   if (existing) {
     return res.status(409).json({ error: 'Email tersebut sudah terdaftar. Silakan masuk.' });
   }
 
-  const recent = db
-    .prepare(
-      `SELECT resend_available_at FROM pending_verifications
-       WHERE email = ? AND purpose = 'register'
-       ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(email);
+  const recent = await dbGet(
+    `SELECT resend_available_at FROM pending_verifications
+     WHERE email = ? AND purpose = 'register'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
 
   if (recent) {
     const waitMs = new Date(recent.resend_available_at).getTime() - Date.now();
@@ -305,11 +324,12 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
       expiresMinutes: 10,
     });
 
-    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
-    db.prepare(
+    await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'", [email]);
+    await dbRun(
       `INSERT INTO pending_verifications (id, email, purpose, name, password_hash, code_hash, attempts, expires_at, resend_available_at)
-       VALUES (?, ?, 'register', ?, ?, ?, 0, ?, ?)`
-    ).run(generateId('otp_'), email, name, hashPassword(password), hashPassword(code), expiresAt, resendAt);
+       VALUES (?, ?, 'register', ?, ?, ?, 0, ?, ?)`,
+      [generateId('otp_'), email, name, hashPassword(password), hashPassword(code), expiresAt, resendAt]
+    );
 
     res.json({
       ok: true,
@@ -322,20 +342,19 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
   } catch (err) {
     console.error('[CobaKlip Mailer Error]', err);
     res.status(502).json({
-      error: `Gagal mengirim email verifikasi (${err.message}). Periksa koneksi internet atau konfigurasi SMTP di .env.`,
+      error: `Gagal mengirim email verifikasi (${err.message}). Periksa konfigurasi RESEND_API_KEY / SMTP.`,
     });
   }
 });
 
 app.post('/api/auth/register/resend-otp', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
-  const pending = db
-    .prepare(
-      `SELECT * FROM pending_verifications
-       WHERE email = ? AND purpose = 'register'
-       ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(email);
+  const pending = await dbGet(
+    `SELECT * FROM pending_verifications
+     WHERE email = ? AND purpose = 'register'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
 
   if (!pending) {
     return res.status(404).json({ error: 'Sesi pendaftaran tidak ditemukan. Silakan isi formulir kembali.' });
@@ -363,11 +382,12 @@ app.post('/api/auth/register/resend-otp', async (req, res) => {
       expiresMinutes: 10,
     });
 
-    db.prepare(
+    await dbRun(
       `UPDATE pending_verifications
        SET code_hash = ?, attempts = 0, expires_at = ?, resend_available_at = ?
-       WHERE id = ?`
-    ).run(hashPassword(code), expiresAt, resendAt, pending.id);
+       WHERE id = ?`,
+      [hashPassword(code), expiresAt, resendAt, pending.id]
+    );
 
     res.json({
       ok: true,
@@ -383,7 +403,7 @@ app.post('/api/auth/register/resend-otp', async (req, res) => {
   }
 });
 
-app.post('/api/auth/register/verify-otp', (req, res) => {
+app.post('/api/auth/register/verify-otp', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
 
@@ -391,13 +411,12 @@ app.post('/api/auth/register/verify-otp', (req, res) => {
     return res.status(400).json({ error: 'Masukkan 6 digit kode verifikasi dengan benar.' });
   }
 
-  const pending = db
-    .prepare(
-      `SELECT * FROM pending_verifications
-       WHERE email = ? AND purpose = 'register'
-       ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(email);
+  const pending = await dbGet(
+    `SELECT * FROM pending_verifications
+     WHERE email = ? AND purpose = 'register'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
 
   if (!pending) {
     return res.status(404).json({ error: 'Kode verifikasi tidak ditemukan. Silakan daftar ulang.' });
@@ -413,16 +432,16 @@ app.post('/api/auth/register/verify-otp', (req, res) => {
 
   if (!verifyPassword(code, pending.code_hash)) {
     const nextAttempts = pending.attempts + 1;
-    db.prepare('UPDATE pending_verifications SET attempts = ? WHERE id = ?').run(nextAttempts, pending.id);
+    await dbRun('UPDATE pending_verifications SET attempts = ? WHERE id = ?', [nextAttempts, pending.id]);
     const left = Math.max(0, 5 - nextAttempts);
     return res.status(400).json({
       error: left > 0 ? `Kode verifikasi salah. Sisa percobaan: ${left}.` : 'Kode salah 5 kali. Silakan kirim ulang kode baru.',
     });
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = await dbGet('SELECT id FROM users WHERE email = ?', [email]);
   if (existing) {
-    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
+    await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'", [email]);
     return res.status(409).json({ error: 'Email tersebut sudah terdaftar. Silakan masuk.' });
   }
 
@@ -430,18 +449,19 @@ app.post('/api/auth/register/verify-otp', (req, res) => {
   const avatarColor = palette[Math.floor(Math.random() * palette.length)];
   const userId = generateId('usr_');
 
-  db.prepare(
+  await dbRun(
     `INSERT INTO users (id, name, email, email_verified, password_hash, plan, billing_cycle, credits_minutes, credits_used, avatar_color)
-     VALUES (?, ?, ?, 1, ?, 'gratis', 'monthly', 30, 0, ?)`
-  ).run(userId, pending.name, email, pending.password_hash, avatarColor);
+     VALUES (?, ?, ?, 1, ?, 'gratis', 'monthly', 30, 0, ?)`,
+    [userId, pending.name, email, pending.password_hash, avatarColor]
+  );
 
-  db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
+  await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'", [email]);
 
-  const { token } = createSession(userId);
+  const { token } = await createSession(userId);
   setSessionCookie(res, token);
 
-  const user = getUserBySessionToken(token);
-  res.status(201).json({ user: formatUserResponse(user) });
+  const user = await getUserBySessionToken(token);
+  res.status(201).json({ user: await formatUserResponse(user) });
 });
 
 app.post('/api/auth/register', (_req, res) => {
@@ -456,18 +476,17 @@ app.post('/api/auth/forgot-password/request-otp', async (req, res) => {
     return res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
   }
 
-  const userRow = db.prepare('SELECT id, name FROM users WHERE email = ?').get(email);
+  const userRow = await dbGet('SELECT id, name FROM users WHERE email = ?', [email]);
   if (!userRow) {
     return res.status(404).json({ error: 'Email tersebut belum terdaftar di CobaKlip.' });
   }
 
-  const recent = db
-    .prepare(
-      `SELECT resend_available_at FROM pending_verifications
-       WHERE email = ? AND purpose = 'reset_password'
-       ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(email);
+  const recent = await dbGet(
+    `SELECT resend_available_at FROM pending_verifications
+     WHERE email = ? AND purpose = 'reset_password'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
 
   if (recent) {
     const waitMs = new Date(recent.resend_available_at).getTime() - Date.now();
@@ -493,11 +512,12 @@ app.post('/api/auth/forgot-password/request-otp', async (req, res) => {
       expiresMinutes: 10,
     });
 
-    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'").run(email);
-    db.prepare(
+    await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'", [email]);
+    await dbRun(
       `INSERT INTO pending_verifications (id, email, purpose, name, password_hash, code_hash, attempts, expires_at, resend_available_at)
-       VALUES (?, ?, 'reset_password', ?, '', ?, 0, ?, ?)`
-    ).run(generateId('otp_'), email, userRow.name, hashPassword(code), expiresAt, resendAt);
+       VALUES (?, ?, 'reset_password', ?, '', ?, 0, ?, ?)`,
+      [generateId('otp_'), email, userRow.name, hashPassword(code), expiresAt, resendAt]
+    );
 
     res.json({
       ok: true,
@@ -513,7 +533,7 @@ app.post('/api/auth/forgot-password/request-otp', async (req, res) => {
   }
 });
 
-app.post('/api/auth/forgot-password/reset', (req, res) => {
+app.post('/api/auth/forgot-password/reset', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
   const newPassword = String(req.body?.newPassword || '');
@@ -525,13 +545,12 @@ app.post('/api/auth/forgot-password/reset', (req, res) => {
     return res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
   }
 
-  const pending = db
-    .prepare(
-      `SELECT * FROM pending_verifications
-       WHERE email = ? AND purpose = 'reset_password'
-       ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(email);
+  const pending = await dbGet(
+    `SELECT * FROM pending_verifications
+     WHERE email = ? AND purpose = 'reset_password'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
 
   if (!pending) {
     return res.status(404).json({ error: 'Permintaan reset tidak ditemukan. Minta kode baru.' });
@@ -543,76 +562,76 @@ app.post('/api/auth/forgot-password/reset', (req, res) => {
     return res.status(429).json({ error: 'Terlalu banyak percobaan salah. Minta kode reset baru.' });
   }
   if (!verifyPassword(code, pending.code_hash)) {
-    db.prepare('UPDATE pending_verifications SET attempts = attempts + 1 WHERE id = ?').run(pending.id);
+    await dbRun('UPDATE pending_verifications SET attempts = attempts + 1 WHERE id = ?', [pending.id]);
     return res.status(400).json({ error: 'Kode verifikasi salah.' });
   }
 
-  const userRow = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const userRow = await dbGet('SELECT id FROM users WHERE email = ?', [email]);
   if (!userRow) {
     return res.status(404).json({ error: 'Akun tidak ditemukan.' });
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), userRow.id);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userRow.id);
-  db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'").run(email);
+  await dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), userRow.id]);
+  await dbRun('DELETE FROM sessions WHERE user_id = ?', [userRow.id]);
+  await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'", [email]);
 
   res.json({ ok: true, message: 'Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru.' });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
 
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const row = await dbGet('SELECT * FROM users WHERE email = ?', [email]);
   if (!row || !verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ error: 'Email atau kata sandi salah.' });
   }
 
-  const { token } = createSession(row.id);
+  const { token } = await createSession(row.id);
   setSessionCookie(res, token);
 
-  const user = getUserBySessionToken(token);
-  res.json({ user: formatUserResponse(user) });
+  const user = await getUserBySessionToken(token);
+  res.json({ user: await formatUserResponse(user) });
 });
 
-app.post('/api/auth/demo', (_req, res) => {
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get('demo@klipkilat.id');
+app.post('/api/auth/demo', async (_req, res) => {
+  const row = await dbGet('SELECT * FROM users WHERE email = ?', ['demo@klipkilat.id']);
   if (!row) {
     return res.status(404).json({ error: 'Akun demo belum tersedia.' });
   }
-  const { token } = createSession(row.id);
+  const { token } = await createSession(row.id);
   setSessionCookie(res, token);
-  const user = getUserBySessionToken(token);
-  res.json({ user: formatUserResponse(user) });
+  const user = await getUserBySessionToken(token);
+  res.json({ user: await formatUserResponse(user) });
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   const token = getSessionToken(req);
   if (token) {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    await dbRun('DELETE FROM sessions WHERE token = ?', [token]);
   }
   res.clearCookie('kk_session', { path: '/' });
   res.json({ ok: true });
 });
 
-app.post('/api/auth/logout-all', requireAuth, (req, res) => {
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+app.post('/api/auth/logout-all', requireAuth, async (req, res) => {
+  await dbRun('DELETE FROM sessions WHERE user_id = ?', [req.user.id]);
   res.clearCookie('kk_session', { path: '/' });
   res.json({ ok: true, message: 'Semua sesi perangkat telah dikeluarkan.' });
 });
 
-app.get('/api/account/sessions', requireAuth, (req, res) => {
-  const count = db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE user_id = ?').get(req.user.id)?.cnt || 1;
+app.get('/api/account/sessions', requireAuth, async (req, res) => {
+  const count = Number((await dbGet('SELECT COUNT(*) AS cnt FROM sessions WHERE user_id = ?', [req.user.id]))?.cnt || 1);
   res.json({ activeSessions: count });
 });
 
-app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: formatUserResponse(req.user) });
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  res.json({ user: await formatUserResponse(req.user) });
 });
 
 // ======================= ACCOUNT SETTINGS =======================
 
-app.patch('/api/account/profile', requireAuth, (req, res) => {
+app.patch('/api/account/profile', requireAuth, async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const avatarColor = String(req.body?.avatar_color || req.user.avatar_color).trim();
 
@@ -620,12 +639,12 @@ app.patch('/api/account/profile', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Nama minimal 2 karakter.' });
   }
 
-  db.prepare('UPDATE users SET name = ?, avatar_color = ? WHERE id = ?').run(name, avatarColor, req.user.id);
-  const updated = getUserBySessionToken(req.sessionToken);
-  res.json({ user: formatUserResponse(updated) });
+  await dbRun('UPDATE users SET name = ?, avatar_color = ? WHERE id = ?', [name, avatarColor, req.user.id]);
+  const updated = await getUserBySessionToken(req.sessionToken);
+  res.json({ user: await formatUserResponse(updated) });
 });
 
-app.patch('/api/account/password', requireAuth, (req, res) => {
+app.patch('/api/account/password', requireAuth, async (req, res) => {
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
 
@@ -633,24 +652,24 @@ app.patch('/api/account/password', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
   }
 
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+  const row = await dbGet('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
   if (!verifyPassword(currentPassword, row.password_hash)) {
     return res.status(400).json({ error: 'Kata sandi saat ini tidak sesuai.' });
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), req.user.id);
+  await dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), req.user.id]);
   res.json({ ok: true, message: 'Kata sandi berhasil diperbarui.' });
 });
 
-app.patch('/api/account/ai', requireAuth, (req, res) => {
+app.patch('/api/account/ai', requireAuth, async (req, res) => {
   const provider = req.body?.ai_provider === 'openai' ? 'openai' : 'gemini';
   const apiKey = String(req.body?.ai_api_key || '').trim();
-  db.prepare('UPDATE users SET ai_provider = ?, ai_api_key = ? WHERE id = ?').run(provider, apiKey, req.user.id);
-  const updated = getUserBySessionToken(req.sessionToken);
+  await dbRun('UPDATE users SET ai_provider = ?, ai_api_key = ? WHERE id = ?', [provider, apiKey, req.user.id]);
+  const updated = await getUserBySessionToken(req.sessionToken);
   res.json({
-    user: formatUserResponse(updated),
+    user: await formatUserResponse(updated),
     message: apiKey
-      ? 'API Key tersimpan. Klik "Tes Koneksi AI" untuk memastikan endpoint aktif.'
+      ? 'API Key tersimpan. Klik "Tes Koneksi" untuk memastikan endpoint aktif.'
       : 'API Key dihapus. Kembali ke mode analisa lokal.',
   });
 });
@@ -686,7 +705,7 @@ app.post('/api/billing/validate-promo', requireAuth, (req, res) => {
   res.json({ promo });
 });
 
-app.post('/api/billing/checkout', requireAuth, (req, res) => {
+app.post('/api/billing/checkout', requireAuth, async (req, res) => {
   const planId = String(req.body?.planId || '');
   const billingCycle = req.body?.billingCycle === 'yearly' ? 'yearly' : 'monthly';
   const paymentMethod = String(req.body?.paymentMethod || 'QRIS').trim();
@@ -708,80 +727,85 @@ app.post('/api/billing/checkout', requireAuth, (req, res) => {
   }
   const total = Math.max(0, subtotal - discount);
 
-  const invCount = db.prepare('SELECT COUNT(*) AS cnt FROM invoices').get()?.cnt || 0;
+  const invCount = Number((await dbGet('SELECT COUNT(*) AS cnt FROM invoices'))?.cnt || 0);
   const invoiceNumber = `INV-CK-${new Date().getFullYear()}-${String(invCount + 1).padStart(4, '0')}`;
   const invoiceId = generateId('inv_');
 
-  db.prepare(
+  await dbRun(
     `INSERT INTO invoices (
       id, invoice_number, user_id, plan_id, plan_name, billing_cycle,
       subtotal_idr, discount_idr, promo_code, total_idr, payment_method, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')`
-  ).run(
-    invoiceId,
-    invoiceNumber,
-    req.user.id,
-    plan.id,
-    plan.name,
-    billingCycle,
-    subtotal,
-    discount,
-    appliedPromo,
-    total,
-    paymentMethod
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')`,
+    [
+      invoiceId,
+      invoiceNumber,
+      req.user.id,
+      plan.id,
+      plan.name,
+      billingCycle,
+      subtotal,
+      discount,
+      appliedPromo,
+      total,
+      paymentMethod,
+    ]
   );
 
-  // Perbarui paket user & isi penuh kuota kredit sesuai paket baru
-  db.prepare(
+  await dbRun(
     `UPDATE users
      SET plan = ?, billing_cycle = ?, credits_minutes = ?, credits_used = 0
-     WHERE id = ?`
-  ).run(plan.id, billingCycle, plan.creditsMinutes, req.user.id);
+     WHERE id = ?`,
+    [plan.id, billingCycle, plan.creditsMinutes, req.user.id]
+  );
 
-  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
-  const updatedUser = getUserBySessionToken(req.sessionToken);
+  const invoice = await dbGet('SELECT * FROM invoices WHERE id = ?', [invoiceId]);
+  const updatedUser = await getUserBySessionToken(req.sessionToken);
 
   res.status(201).json({
     invoice,
-    user: formatUserResponse(updatedUser),
+    user: await formatUserResponse(updatedUser),
   });
 });
 
-app.get('/api/billing/invoices', requireAuth, (req, res) => {
-  const invoices = db
-    .prepare('SELECT * FROM invoices WHERE user_id = ? ORDER BY created_at DESC')
-    .all(req.user.id);
+app.get('/api/billing/invoices', requireAuth, async (req, res) => {
+  const invoices = await dbAll('SELECT * FROM invoices WHERE user_id = ? ORDER BY created_at DESC', [req.user.id]);
   res.json({ invoices });
 });
 
 // ======================= PROJECTS =======================
 
-app.get('/api/projects', requireAuth, (req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT p.*,
-        (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id) AS clip_count,
-        (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id AND c.status = 'rendered') AS rendered_count
-       FROM projects p
-       WHERE p.user_id = ?
-       ORDER BY p.created_at DESC`
-    )
-    .all(req.user.id);
+app.get('/api/projects', requireAuth, async (req, res) => {
+  const rows = await dbAll(
+    `SELECT p.*,
+      (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id) AS clip_count,
+      (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id AND c.status = 'rendered') AS rendered_count
+     FROM projects p
+     WHERE p.user_id = ?
+     ORDER BY p.created_at DESC`,
+    [req.user.id]
+  );
 
-  res.json({ projects: rows.map(formatProjectRow) });
+  res.json({ projects: rows.map((r) => formatProjectRow(r, false)) });
 });
 
-function checkProjectLimit(user) {
+async function checkProjectLimit(user) {
   const plan = getPlan(user.plan);
-  const count = db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE user_id = ?').get(user.id)?.cnt || 0;
+  const count = Number((await dbGet('SELECT COUNT(*) AS cnt FROM projects WHERE user_id = ?', [user.id]))?.cnt || 0);
   if (count >= plan.maxProjects) {
     return `Batas proyek paket ${plan.name} (${plan.maxProjects} proyek) sudah tercapai. Hapus proyek lama atau upgrade paket.`;
   }
   return null;
 }
 
-app.post('/api/projects/upload', requireAuth, (req, res) => {
-  const limitErr = checkProjectLimit(req.user);
+app.post('/api/projects/upload', requireAuth, async (req, res) => {
+  if (IS_VERCEL) {
+    return res.status(400).json({
+      error:
+        'Unggah file besar belum didukung pada hosting Vercel Serverless (batas 4,5 MB). Gunakan impor tautan YouTube instan di atas, atau jalankan server lokal (npm start) untuk unggah MP4 hingga 500MB.',
+    });
+  }
+
+  const limitErr = await checkProjectLimit(req.user);
   if (limitErr) return res.status(403).json({ error: limitErr });
 
   upload.single('video')(req, res, async (err) => {
@@ -810,29 +834,30 @@ app.post('/api/projects/upload', requireAuth, (req, res) => {
         // lanjut tanpa thumbnail jika gagal
       }
 
-      db.prepare(
+      await dbRun(
         `INSERT INTO projects (
           id, user_id, title, source_type, video_filename, thumbnail_filename,
           duration_sec, width, height, file_size_bytes, status
-        ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`
-      ).run(
-        projectId,
-        req.user.id,
-        title,
-        videoFilename,
-        fs.existsSync(thumbPath) ? thumbFilename : null,
-        meta.durationSec,
-        meta.width,
-        meta.height,
-        meta.fileSizeBytes
+        ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`,
+        [
+          projectId,
+          req.user.id,
+          title,
+          videoFilename,
+          fs.existsSync(thumbPath) ? thumbFilename : null,
+          meta.durationSec,
+          meta.width,
+          meta.height,
+          meta.fileSizeBytes,
+        ]
       );
 
       const clipLength = ['auto', 'short', 'medium', 'long', 'xl'].includes(req.body?.clipLength)
         ? req.body.clipLength
         : 'auto';
       const drafts = await analyzeVideoForClips(videoPath, meta.durationSec, clipLength);
-      const clips = insertClipsForProject(projectId, req.user.id, drafts);
-      const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+      const clips = await insertClipsForProject(projectId, req.user.id, drafts);
+      const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
       res.status(201).json({
         project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
@@ -850,7 +875,7 @@ app.post('/api/projects/upload', requireAuth, (req, res) => {
 });
 
 app.post('/api/projects/youtube', requireAuth, async (req, res) => {
-  const limitErr = checkProjectLimit(req.user);
+  const limitErr = await checkProjectLimit(req.user);
   if (limitErr) return res.status(403).json({ error: limitErr });
 
   const url = String(req.body?.url || '').trim();
@@ -873,21 +898,22 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
     const info = await inspectYoutubeInstant(url);
     const title = customTitle || info.title || 'Import YouTube';
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO projects (
         id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
         duration_sec, width, height, file_size_bytes, transcript_json, status
-      ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, 'ready')`
-    ).run(
-      projectId,
-      req.user.id,
-      title,
-      info.canonicalUrl,
-      info.thumbnailUrl,
-      info.durationSec,
-      info.width,
-      info.height,
-      JSON.stringify((info.transcript || []).slice(0, 4000))
+      ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, 'ready')`,
+      [
+        projectId,
+        req.user.id,
+        title,
+        info.canonicalUrl,
+        info.thumbnailUrl,
+        info.durationSec,
+        info.width,
+        info.height,
+        JSON.stringify((info.transcript || []).slice(0, 4000)),
+      ]
     );
 
     const planResult = await buildYoutubeClipsPlan({
@@ -902,8 +928,8 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       aiApiKey: req.user.ai_api_key || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
-    const clips = insertClipsForProject(projectId, req.user.id, planResult.clips);
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+    const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
+    const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
     res.status(201).json({
       project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
@@ -919,10 +945,55 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
 });
 
 app.post('/api/projects/sample', requireAuth, async (req, res) => {
-  const limitErr = checkProjectLimit(req.user);
+  const limitErr = await checkProjectLimit(req.user);
   if (limitErr) return res.status(403).json({ error: limitErr });
 
   const projectId = generateId('prj_');
+
+  // Di Vercel Serverless (tanpa FFmpeg), buat proyek sampel berbasis YouTube publik agar tetap bisa langsung dicoba!
+  if (IS_VERCEL) {
+    const sampleUrl = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ';
+    try {
+      const info = await inspectYoutubeInstant(sampleUrl);
+      await dbRun(
+        `INSERT INTO projects (
+          id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
+          duration_sec, width, height, file_size_bytes, transcript_json, status
+        ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, 'ready')`,
+        [
+          projectId,
+          req.user.id,
+          'Sampel CobaKlip — Demo Studio Interaktif',
+          info.canonicalUrl,
+          info.thumbnailUrl,
+          info.durationSec,
+          info.width,
+          info.height,
+          JSON.stringify((info.transcript || []).slice(0, 4000)),
+        ]
+      );
+      const planResult = await buildYoutubeClipsPlan({
+        videoTitle: 'Sampel CobaKlip — Demo Studio Interaktif',
+        durationSec: info.durationSec,
+        chapters: info.chapters,
+        heatmap: info.heatmap,
+        transcript: info.transcript,
+        clipFocus: 'auto',
+        clipLength: 'short',
+        aiApiKey: req.user.ai_api_key || '',
+        aiProvider: req.user.ai_provider || 'gemini',
+      });
+      const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
+      const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
+      return res.status(201).json({
+        project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
+        clips,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: `Gagal membuat proyek sampel: ${err.message}` });
+    }
+  }
+
   const videoFilename = `${generateId('sample_')}.mp4`;
   const videoPath = path.join(UPLOADS_DIR, videoFilename);
   const thumbFilename = `${projectId}.jpg`;
@@ -933,26 +1004,27 @@ app.post('/api/projects/sample', requireAuth, async (req, res) => {
     const meta = await probeVideo(videoPath);
     await generateThumbnail(videoPath, thumbPath, 2);
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO projects (
         id, user_id, title, source_type, video_filename, thumbnail_filename,
         duration_sec, width, height, file_size_bytes, status
-      ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`
-    ).run(
-      projectId,
-      req.user.id,
-      'Podcast Demo — Strategi Konten Viral 2026',
-      videoFilename,
-      fs.existsSync(thumbPath) ? thumbFilename : null,
-      meta.durationSec,
-      meta.width,
-      meta.height,
-      meta.fileSizeBytes
+      ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`,
+      [
+        projectId,
+        req.user.id,
+        'Podcast Demo — Strategi Konten Viral 2026',
+        videoFilename,
+        fs.existsSync(thumbPath) ? thumbFilename : null,
+        meta.durationSec,
+        meta.width,
+        meta.height,
+        meta.fileSizeBytes,
+      ]
     );
 
     const drafts = await analyzeVideoForClips(videoPath, meta.durationSec);
-    const clips = insertClipsForProject(projectId, req.user.id, drafts);
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+    const clips = await insertClipsForProject(projectId, req.user.id, drafts);
+    const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
     res.status(201).json({
       project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
@@ -963,48 +1035,42 @@ app.post('/api/projects/sample', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/projects/:id', requireAuth, (req, res) => {
-  const project = db
-    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, req.user.id);
+app.get('/api/projects/:id', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project) {
     return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
   }
 
-  const clips = db
-    .prepare('SELECT * FROM clips WHERE project_id = ? ORDER BY start_sec ASC, created_at ASC')
-    .all(project.id)
-    .map(parseClipRow);
+  const rows = await dbAll('SELECT * FROM clips WHERE project_id = ? ORDER BY start_sec ASC, created_at ASC', [
+    project.id,
+  ]);
+  const clips = rows.map(parseClipRow);
 
   res.json({ project: formatProjectRow(project, true), clips });
 });
 
 app.post('/api/projects/:id/fetch-transcript', requireAuth, async (req, res) => {
-  const project = db
-    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, req.user.id);
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project || project.source_type !== 'youtube' || !project.source_url) {
     return res.status(400).json({ error: 'Transkrip otomatis hanya tersedia untuk proyek YouTube.' });
   }
   try {
     const info = await inspectYoutubeInstant(project.source_url);
     const trimmed = (info.transcript || []).slice(0, 4000);
-    db.prepare('UPDATE projects SET transcript_json = ? WHERE id = ?').run(JSON.stringify(trimmed), project.id);
+    await dbRun('UPDATE projects SET transcript_json = ? WHERE id = ?', [JSON.stringify(trimmed), project.id]);
     res.json({ transcript: trimmed });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Gagal mengambil transkrip.' });
   }
 });
 
-app.delete('/api/projects/:id', requireAuth, (req, res) => {
-  const project = db
-    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, req.user.id);
+app.delete('/api/projects/:id', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project) {
     return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
   }
 
-  const clips = db.prepare('SELECT id, output_filename FROM clips WHERE project_id = ?').all(project.id);
+  const clips = await dbAll('SELECT id, output_filename FROM clips WHERE project_id = ?', [project.id]);
   for (const c of clips) {
     if (c.output_filename) {
       const rp = path.join(RENDERS_DIR, c.output_filename);
@@ -1023,16 +1089,14 @@ app.delete('/api/projects/:id', requireAuth, (req, res) => {
     if (fs.existsSync(tp)) fs.unlinkSync(tp);
   }
 
-  db.prepare('DELETE FROM projects WHERE id = ?').run(project.id);
+  await dbRun('DELETE FROM projects WHERE id = ?', [project.id]);
   res.json({ ok: true });
 });
 
 // ======================= CLIPS & RENDERING =======================
 
-app.post('/api/projects/:id/clips', requireAuth, (req, res) => {
-  const project = db
-    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, req.user.id);
+app.post('/api/projects/:id/clips', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project) {
     return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
   }
@@ -1051,7 +1115,7 @@ app.post('/api/projects/:id/clips', requireAuth, (req, res) => {
     autoSubs = [];
   }
 
-  const created = insertClipsForProject(project.id, req.user.id, [
+  const created = await insertClipsForProject(project.id, req.user.id, [
     {
       title: String(req.body?.title || 'Klip Manual Baru').trim(),
       hook_text: String(req.body?.hook_text || '').trim(),
@@ -1072,9 +1136,7 @@ app.post('/api/projects/:id/clips', requireAuth, (req, res) => {
 });
 
 app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
-  const project = db
-    .prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
-    .get(req.params.id, req.user.id);
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project) {
     return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
   }
@@ -1090,16 +1152,16 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   let drafts = [];
   let engine = 'Lokal';
   let aiError = null;
-  if (project.video_filename) {
+  if (project.video_filename && !IS_VERCEL) {
     const videoPath = path.join(UPLOADS_DIR, project.video_filename);
     drafts = await analyzeVideoForClips(videoPath, project.duration_sec, clipLength);
   } else if (project.source_type === 'youtube' && project.source_url) {
     const info = await inspectYoutubeInstant(project.source_url);
     if (info.transcript?.length) {
-      db.prepare('UPDATE projects SET transcript_json = ? WHERE id = ?').run(
+      await dbRun('UPDATE projects SET transcript_json = ? WHERE id = ?', [
         JSON.stringify(info.transcript.slice(0, 4000)),
-        project.id
-      );
+        project.id,
+      ]);
     }
     const planResult = await buildYoutubeClipsPlan({
       videoTitle: project.title,
@@ -1127,22 +1189,20 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   }
 
   if (replaceExisting) {
-    db.prepare("DELETE FROM clips WHERE project_id = ? AND status != 'rendered'").run(project.id);
+    await dbRun("DELETE FROM clips WHERE project_id = ? AND status != 'rendered'", [project.id]);
   }
 
-  const clips = insertClipsForProject(project.id, req.user.id, drafts);
+  const clips = await insertClipsForProject(project.id, req.user.id, drafts);
   res.status(201).json({ clips, engine, aiError });
 });
 
-app.patch('/api/clips/:clipId', requireAuth, (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) {
     return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   }
 
-  const project = db.prepare('SELECT duration_sec FROM projects WHERE id = ?').get(clip.project_id);
+  const project = await dbGet('SELECT duration_sec FROM projects WHERE id = ?', [clip.project_id]);
   const maxDur = project?.duration_sec || 3600;
 
   const title = req.body?.title !== undefined ? String(req.body.title).trim() : clip.title;
@@ -1176,39 +1236,38 @@ app.patch('/api/clips/:clipId', requireAuth, (req, res) => {
     ? JSON.stringify(req.body.subtitles)
     : clip.subtitles_json;
 
-  db.prepare(
+  await dbRun(
     `UPDATE clips
      SET title = ?, hook_text = ?, category = ?, enable_zoom = ?, edit_config_json = ?,
          social_caption = ?, start_sec = ?, end_sec = ?, aspect_ratio = ?, crop_mode = ?,
          subtitle_style = ?, subtitles_json = ?
-     WHERE id = ?`
-  ).run(
-    title || clip.title,
-    hookText,
-    category || 'Sorotan',
-    enableZoom,
-    editConfigJson,
-    socialCaption,
-    Math.round(startSec * 10) / 10,
-    Math.round(endSec * 10) / 10,
-    aspectRatio,
-    cropMode,
-    subtitleStyle,
-    subtitlesJson,
-    clip.id
+     WHERE id = ?`,
+    [
+      title || clip.title,
+      hookText,
+      category || 'Sorotan',
+      enableZoom,
+      editConfigJson,
+      socialCaption,
+      Math.round(startSec * 10) / 10,
+      Math.round(endSec * 10) / 10,
+      aspectRatio,
+      cropMode,
+      subtitleStyle,
+      subtitlesJson,
+      clip.id,
+    ]
   );
 
-  const updated = db.prepare('SELECT * FROM clips WHERE id = ?').get(clip.id);
+  const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
   res.json({ clip: parseClipRow(updated) });
 });
 
-app.post('/api/clips/:clipId/duplicate', requireAuth, (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+app.post('/api/clips/:clipId/duplicate', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   const parsed = parseClipRow(clip);
-  const created = insertClipsForProject(clip.project_id, req.user.id, [
+  const created = await insertClipsForProject(clip.project_id, req.user.id, [
     {
       ...parsed,
       title: `${parsed.title} (Salinan)`,
@@ -1218,11 +1277,9 @@ app.post('/api/clips/:clipId/duplicate', requireAuth, (req, res) => {
 });
 
 app.post('/api/clips/:clipId/generate-caption', requireAuth, async (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
-  const project = db.prepare('SELECT title FROM projects WHERE id = ?').get(clip.project_id);
+  const project = await dbGet('SELECT title FROM projects WHERE id = ?', [clip.project_id]);
   const parsed = parseClipRow(clip);
   const caption = await generateSocialCaptionWithAI({
     videoTitle: project?.title || '',
@@ -1231,15 +1288,13 @@ app.post('/api/clips/:clipId/generate-caption', requireAuth, async (req, res) =>
     apiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
     provider: req.user.ai_provider || 'gemini',
   });
-  db.prepare('UPDATE clips SET social_caption = ? WHERE id = ?').run(caption, clip.id);
-  const updated = db.prepare('SELECT * FROM clips WHERE id = ?').get(clip.id);
+  await dbRun('UPDATE clips SET social_caption = ? WHERE id = ?', [caption, clip.id]);
+  const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
   res.json({ clip: parseClipRow(updated) });
 });
 
-app.get('/api/clips/:clipId/srt', requireAuth, (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+app.get('/api/clips/:clipId/srt', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   const parsed = parseClipRow(clip);
   const srt = buildSrtContent(parsed.subtitles, parsed.edit_config.speed || 1);
@@ -1249,10 +1304,8 @@ app.get('/api/clips/:clipId/srt', requireAuth, (req, res) => {
   res.send(srt);
 });
 
-app.delete('/api/clips/:clipId', requireAuth, (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+app.delete('/api/clips/:clipId', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) {
     return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   }
@@ -1263,18 +1316,16 @@ app.delete('/api/clips/:clipId', requireAuth, (req, res) => {
   const sp = path.join(SUBS_DIR, `${clip.id}.ass`);
   if (fs.existsSync(sp)) fs.unlinkSync(sp);
 
-  db.prepare('DELETE FROM clips WHERE id = ?').run(clip.id);
+  await dbRun('DELETE FROM clips WHERE id = ?', [clip.id]);
   res.json({ ok: true });
 });
 
 app.post('/api/clips/:clipId/polish-subtitles', requireAuth, async (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) {
     return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   }
-  const project = db.prepare('SELECT title FROM projects WHERE id = ?').get(clip.project_id);
+  const project = await dbGet('SELECT title FROM projects WHERE id = ?', [clip.project_id]);
   let subtitles = Array.isArray(req.body?.subtitles) ? req.body.subtitles : [];
   if (subtitles.length === 0) {
     try {
@@ -1291,20 +1342,25 @@ app.post('/api/clips/:clipId/polish-subtitles', requireAuth, async (req, res) =>
     apiKey: effectiveKey,
     provider: req.user.ai_provider || 'gemini',
   });
-  db.prepare('UPDATE clips SET subtitles_json = ? WHERE id = ?').run(JSON.stringify(polished), clip.id);
-  const updated = db.prepare('SELECT * FROM clips WHERE id = ?').get(clip.id);
+  await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(polished), clip.id]);
+  const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
   res.json({ clip: parseClipRow(updated) });
 });
 
 app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+  if (IS_VERCEL) {
+    return res.status(501).json({
+      error:
+        'Render MP4 FFmpeg di server tidak tersedia di Vercel Serverless gratis. Kamu bisa langsung Unduh .SRT + Salin Caption AI untuk CapCut/Premiere, atau jalankan server lokal (npm start) untuk export MP4 penuh.',
+    });
+  }
+
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) {
     return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   }
 
-  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(clip.project_id);
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
   if (!project) {
     return res.status(404).json({ error: 'Video sumber proyek tidak ditemukan.' });
   }
@@ -1323,14 +1379,13 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
   const outputFilename = `${clip.id}_${Date.now()}.mp4`;
   const outputPath = path.join(RENDERS_DIR, outputFilename);
 
-  db.prepare("UPDATE clips SET status = 'rendering', error_message = NULL WHERE id = ?").run(clip.id);
+  await dbRun("UPDATE clips SET status = 'rendering', error_message = NULL WHERE id = ?", [clip.id]);
 
   let tempSlicePath = null;
   try {
     let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
     let alreadySliced = false;
 
-    // Jika proyek YouTube instan (belum diunduh penuh), unduh HANYA potongan [start_sec, end_sec]
     if (!inputPath && project.source_type === 'youtube' && project.source_url) {
       tempSlicePath = path.join(UPLOADS_DIR, `slice_${clip.id}_${Date.now()}.mp4`);
       const sliced = await downloadYoutubeSlice(project.source_url, tempSlicePath, clip.start_sec, clip.end_sec);
@@ -1381,27 +1436,26 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       }
     }
 
-    // Hapus file render sebelumnya jika ada
     if (clip.output_filename && clip.output_filename !== outputFilename) {
       const oldPath = path.join(RENDERS_DIR, clip.output_filename);
       if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
     }
 
-    db.prepare("UPDATE clips SET status = 'rendered', output_filename = ?, error_message = NULL WHERE id = ?").run(
+    await dbRun("UPDATE clips SET status = 'rendered', output_filename = ?, error_message = NULL WHERE id = ?", [
       outputFilename,
-      clip.id
-    );
-    db.prepare('UPDATE users SET credits_used = ROUND(credits_used + ?, 2) WHERE id = ?').run(
+      clip.id,
+    ]);
+    await dbRun('UPDATE users SET credits_used = ROUND(credits_used + ?, 2) WHERE id = ?', [
       creditCostMinutes,
-      req.user.id
-    );
+      req.user.id,
+    ]);
 
-    const updatedClip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clip.id);
-    const updatedUser = getUserBySessionToken(req.sessionToken);
+    const updatedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+    const updatedUser = await getUserBySessionToken(req.sessionToken);
 
     res.json({
       clip: parseClipRow(updatedClip),
-      user: formatUserResponse(updatedUser),
+      user: await formatUserResponse(updatedUser),
       creditCostMinutes,
     });
   } catch (err) {
@@ -1412,18 +1466,16 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         // ignore
       }
     }
-    db.prepare("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?").run(
+    await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
       String(err.message || 'Render gagal').slice(0, 300),
-      clip.id
-    );
+      clip.id,
+    ]);
     res.status(500).json({ error: `Gagal merender klip: ${err.message}` });
   }
 });
 
-app.get('/api/clips/:clipId/download', requireAuth, (req, res) => {
-  const clip = db
-    .prepare('SELECT * FROM clips WHERE id = ? AND user_id = ?')
-    .get(req.params.clipId, req.user.id);
+app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip || !clip.output_filename) {
     return res.status(404).json({ error: 'File klip hasil render belum tersedia.' });
   }
@@ -1437,17 +1489,19 @@ app.get('/api/clips/:clipId/download', requireAuth, (req, res) => {
   res.sendFile(clip.output_filename, { root: RENDERS_DIR, dotfiles: 'allow' });
 });
 
-// ======================= SPA STATIC SERVING =======================
+// ======================= SPA STATIC SERVING (Lokal / Docker) =======================
 
-const DIST_DIR = path.join(ROOT_DIR, 'dist');
-if (fs.existsSync(DIST_DIR)) {
-  app.use(express.static(DIST_DIR, { dotfiles: 'allow' }));
-  app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api/') && !req.path.startsWith('/media/')) {
-      return res.sendFile('index.html', { root: DIST_DIR, dotfiles: 'allow' });
-    }
-    next();
-  });
+if (!IS_VERCEL) {
+  const DIST_DIR = path.join(ROOT_DIR, 'dist');
+  if (fs.existsSync(DIST_DIR)) {
+    app.use(express.static(DIST_DIR, { dotfiles: 'allow' }));
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && !req.path.startsWith('/api/') && !req.path.startsWith('/media/')) {
+        return res.sendFile('index.html', { root: DIST_DIR, dotfiles: 'allow' });
+      }
+      next();
+    });
+  }
 }
 
 app.use((err, _req, res, _next) => {
@@ -1455,6 +1509,17 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: err.message || 'Terjadi kesalahan internal server.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`[CobaKlip] Server berjalan di http://localhost:${PORT}`);
-});
+export default app;
+
+if (!IS_VERCEL) {
+  ensureDbReady()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`[CobaKlip] Server berjalan di http://localhost:${PORT} (DB: ${DB_MODE})`);
+      });
+    })
+    .catch((err) => {
+      console.error('[CobaKlip] Gagal inisialisasi database:', err);
+      process.exit(1);
+    });
+}
