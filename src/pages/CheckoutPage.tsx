@@ -152,7 +152,7 @@ export function CheckoutPage() {
 
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="rounded-xl border border-zinc-800 bg-[#0D0D10] p-6 lg:col-span-7">
-            <h1 className="text-lg font-semibold text-white">Checkout — Paket {plan.name}</h1>
+            <h1 className="text-lg font-semibold text-white">Checkout Paket {plan.name}</h1>
 
             <div className="mt-5">
               <label className="mb-2 block text-xs text-zinc-400">Siklus penagihan</label>

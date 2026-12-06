@@ -243,9 +243,10 @@ export function LandingPage() {
 
         <div className="relative mx-auto max-w-5xl px-4 pb-16 pt-14 sm:px-6 sm:pb-20 sm:pt-20">
           <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-950/90 px-3 py-1 text-[11px] text-zinc-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span>CobaKlip Studio — AI Video Clipper Bahasa Indonesia</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] uppercase tracking-[0.14em] text-zinc-500">
+              <span className="text-zinc-300">Shorts · TikTok · Reels</span>
+              <span aria-hidden="true" className="text-zinc-700">/</span>
+              <span>YouTube &amp; MP4 Lokal</span>
             </div>
 
             <h1 className="mt-5 text-3xl font-semibold leading-[1.08] tracking-tight text-white sm:text-[52px]">
@@ -706,11 +707,11 @@ export function LandingPage() {
               </div>
               <div className="mt-5 space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950 p-3 font-mono text-[11px]">
                 <div className="flex items-center justify-between text-zinc-400">
-                  <span>01:14:22 — &ldquo;...seriusan ada ruang rahasia?&rdquo;</span>
+                  <span>01:14:22 · &ldquo;...seriusan ada ruang rahasia?&rdquo;</span>
                   <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-zinc-950">+ Klip</span>
                 </div>
                 <div className="flex items-center justify-between text-zinc-500">
-                  <span>02:03:11 — &ldquo;...nah ini rahasia terbesarnya&rdquo;</span>
+                  <span>02:03:11 · &ldquo;...nah ini rahasia terbesarnya&rdquo;</span>
                   <span className="rounded border border-zinc-800 px-1.5 py-0.5 text-[10px]">+ Klip</span>
                 </div>
               </div>

@@ -512,7 +512,7 @@ export function StudioPage() {
       setClips(merged);
       if (res.clips.length > 0) selectClip(res.clips[0]);
       if (res.aiError) {
-        setError(`AI Director gagal (${res.aiError}) — sementara memakai ${res.engine || 'Mode Lokal'}.`);
+        setError(`AI Director gagal (${res.aiError}), sementara memakai ${res.engine || 'Mode Lokal'}.`);
       } else {
         showToast(`${res.clips.length} momen ditemukan oleh ${res.engine || 'AI Director'}.`);
       }
@@ -1705,7 +1705,7 @@ export function StudioPage() {
 
                 {/* Gerakan Kamera (Opsional) */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera (opsional — default stabil)</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera (opsional, default stabil)</label>
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
                       { id: 'static', label: 'Statis (Disarankan)', sub: 'Stabil tanpa zoom' },
