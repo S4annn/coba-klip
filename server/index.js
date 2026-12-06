@@ -2107,7 +2107,7 @@ export default app;
 if (!IS_VERCEL) {
   ensureDbReady()
     .then(() => {
-      app.listen(PORT, () => {
+      app.listen(PORT, '0.0.0.0', () => {
         console.log(`[CobaKlip] Server berjalan di http://localhost:${PORT} (DB: ${DB_MODE})`);
       });
     })

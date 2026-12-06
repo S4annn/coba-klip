@@ -20,7 +20,7 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build && mkdir -p /app/data /app/storage/uploads /app/storage/thumbnails /app/storage/renders /app/storage/subtitles
+RUN npm run build && mkdir -p /app/data /app/storage/uploads /app/storage/thumbnails /app/storage/renders /app/storage/subtitles && chmod -R 777 /app/data /app/storage
 
 ENV NODE_ENV=production
 ENV PORT=3000
