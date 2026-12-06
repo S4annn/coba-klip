@@ -202,9 +202,20 @@ function formatProjectRow(row, includeTranscript = false) {
       transcript = [];
     }
   }
-  const { transcript_json, ...rest } = row;
+  let analysis = null;
+  try {
+    const parsed = JSON.parse(row.analysis_json || '{}');
+    if (parsed && (parsed.creator_name || parsed.content_type || parsed.video_summary || parsed.clip_strategy)) {
+      analysis = parsed;
+    }
+  } catch {
+    analysis = null;
+  }
+  const { transcript_json, analysis_json, ...rest } = row;
   return {
     ...rest,
+    channel_name: row.channel_name || analysis?.creator_name || '',
+    analysis,
     youtube_id: youtubeId,
     video_url: row.video_filename ? `/media/uploads/${row.video_filename}` : null,
     thumbnail_url: thumbUrl,
@@ -898,26 +909,12 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
     const info = await inspectYoutubeInstant(url);
     const title = customTitle || info.title || 'Import YouTube';
 
-    await dbRun(
-      `INSERT INTO projects (
-        id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
-        duration_sec, width, height, file_size_bytes, transcript_json, status
-      ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, 'ready')`,
-      [
-        projectId,
-        req.user.id,
-        title,
-        info.canonicalUrl,
-        info.thumbnailUrl,
-        info.durationSec,
-        info.width,
-        info.height,
-        JSON.stringify((info.transcript || []).slice(0, 4000)),
-      ]
-    );
-
     const planResult = await buildYoutubeClipsPlan({
       videoTitle: title,
+      channelName: info.channelName || '',
+      description: info.description || '',
+      tags: info.tags || [],
+      ytCategory: info.ytCategory || '',
       durationSec: info.durationSec,
       chapters: info.chapters,
       heatmap: info.heatmap,
@@ -928,12 +925,34 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
+
+    await dbRun(
+      `INSERT INTO projects (
+        id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
+        duration_sec, width, height, file_size_bytes, channel_name, analysis_json, transcript_json, status
+      ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, ?, ?, 'ready')`,
+      [
+        projectId,
+        req.user.id,
+        title,
+        info.canonicalUrl,
+        info.thumbnailUrl,
+        info.durationSec,
+        info.width,
+        info.height,
+        info.channelName || planResult.analysis?.creator_name || '',
+        JSON.stringify(planResult.analysis || {}),
+        JSON.stringify((info.transcript || []).slice(0, 4000)),
+      ]
+    );
+
     const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
     const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
     res.status(201).json({
       project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
       clips,
+      analysis: planResult.analysis || null,
       engine: planResult.engine,
       aiError: planResult.aiError || null,
       transcriptFound: info.transcript.length > 0,
@@ -1152,19 +1171,18 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   let drafts = [];
   let engine = 'Lokal';
   let aiError = null;
+  let analysis = null;
   if (project.video_filename && !IS_VERCEL) {
     const videoPath = path.join(UPLOADS_DIR, project.video_filename);
     drafts = await analyzeVideoForClips(videoPath, project.duration_sec, clipLength);
   } else if (project.source_type === 'youtube' && project.source_url) {
     const info = await inspectYoutubeInstant(project.source_url);
-    if (info.transcript?.length) {
-      await dbRun('UPDATE projects SET transcript_json = ? WHERE id = ?', [
-        JSON.stringify(info.transcript.slice(0, 4000)),
-        project.id,
-      ]);
-    }
     const planResult = await buildYoutubeClipsPlan({
       videoTitle: project.title,
+      channelName: info.channelName || project.channel_name || '',
+      description: info.description || '',
+      tags: info.tags || [],
+      ytCategory: info.ytCategory || '',
       durationSec: info.durationSec,
       chapters: info.chapters,
       heatmap: info.heatmap,
@@ -1178,14 +1196,28 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
     drafts = planResult.clips;
     engine = planResult.engine;
     aiError = planResult.aiError || null;
+    analysis = planResult.analysis || null;
+
+    await dbRun(
+      'UPDATE projects SET duration_sec = ?, channel_name = ?, analysis_json = ?, transcript_json = ? WHERE id = ?',
+      [
+        info.durationSec || project.duration_sec,
+        info.channelName || analysis?.creator_name || project.channel_name || '',
+        JSON.stringify(analysis || {}),
+        info.transcript?.length ? JSON.stringify(info.transcript.slice(0, 4000)) : project.transcript_json || '[]',
+        project.id,
+      ]
+    );
   } else {
     const planResult = await buildYoutubeClipsPlan({
+      videoTitle: project.title,
       durationSec: project.duration_sec,
       clipFocus,
       clipLength,
       customPrompt,
     });
     drafts = planResult.clips;
+    analysis = planResult.analysis || null;
   }
 
   if (replaceExisting) {
@@ -1193,7 +1225,14 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   }
 
   const clips = await insertClipsForProject(project.id, req.user.id, drafts);
-  res.status(201).json({ clips, engine, aiError });
+  const updatedProject = await dbGet('SELECT * FROM projects WHERE id = ?', [project.id]);
+  res.status(201).json({
+    clips,
+    analysis,
+    project: formatProjectRow(updatedProject, true),
+    engine,
+    aiError,
+  });
 });
 
 app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {

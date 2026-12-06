@@ -351,15 +351,20 @@ export function StudioPage() {
     setReanalyzing(true);
     setError('');
     try {
-      const res = await api.post<{ clips: Clip[]; engine?: string; aiError?: string | null }>(
-        `/api/projects/${project.id}/reanalyze`,
-        {
-          clipFocus: reanalyzeFocus,
-          clipLength: reanalyzeLength,
-          customPrompt: reanalyzePrompt.trim(),
-          replaceExisting: true,
-        }
-      );
+      const res = await api.post<{
+        clips: Clip[];
+        project?: Project;
+        engine?: string;
+        aiError?: string | null;
+      }>(`/api/projects/${project.id}/reanalyze`, {
+        clipFocus: reanalyzeFocus,
+        clipLength: reanalyzeLength,
+        customPrompt: reanalyzePrompt.trim(),
+        replaceExisting: true,
+      });
+      if (res.project) {
+        setProject(res.project);
+      }
       const renderedOnes = clips.filter((c) => c.status === 'rendered');
       const merged = [...res.clips, ...renderedOnes];
       setClips(merged);
@@ -630,7 +635,9 @@ export function StudioPage() {
               </span>
             </div>
             <div className="font-mono text-[10px] text-zinc-500">
-              Kredit {user?.credits_remaining.toFixed(1)} mnt • {user?.planDetails.name}
+              {project.channel_name ? `${project.channel_name} • ` : ''}
+              {project.analysis?.content_type ? `${project.analysis.content_type} • ` : ''}
+              Kredit {user?.credits_remaining.toFixed(1)} mnt
             </div>
           </div>
         </div>
@@ -1288,6 +1295,45 @@ export function StudioPage() {
           <div className="max-h-[560px] flex-1 space-y-5 overflow-y-auto p-4 lg:max-h-[calc(100vh-105px)]">
             {inspectorTab === 'edit' && draft && (
               <>
+                {/* Creator & Content AI Intelligence Card */}
+                {project.analysis && (
+                  <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-white">
+                          {project.analysis.creator_name || project.channel_name || 'Kreator Video'}
+                        </div>
+                        {project.analysis.content_type && (
+                          <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                            {project.analysis.content_type}
+                          </div>
+                        )}
+                      </div>
+                      {project.analysis.engine && (
+                        <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400">
+                          {project.analysis.engine}
+                        </span>
+                      )}
+                    </div>
+
+                    {project.analysis.creator_style && (
+                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                        <span className="font-medium text-zinc-300">Gaya kreator:</span> {project.analysis.creator_style}
+                      </p>
+                    )}
+                    {project.analysis.video_summary && (
+                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                        <span className="font-medium text-zinc-300">Isi video:</span> {project.analysis.video_summary}
+                      </p>
+                    )}
+                    {project.analysis.clip_strategy && (
+                      <div className="border-t border-zinc-800/80 pt-2 text-[11px] leading-relaxed text-zinc-300">
+                        <span className="font-medium text-white">Strategi klip AI:</span> {project.analysis.clip_strategy}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Score Breakdown */}
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
                   <div className="flex items-center justify-between text-xs">

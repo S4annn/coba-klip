@@ -266,6 +266,10 @@ async function fetchTranscriptFromYtDlpInfo(info) {
 
 async function fetchYoutubeViaInnerTube(videoId) {
   let title = '';
+  let channelName = '';
+  let description = '';
+  let tags = [];
+  let ytCategory = '';
   let durationSec = 0;
   let thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
   let transcript = [];
@@ -299,6 +303,12 @@ async function fetchYoutubeViaInnerTube(videoId) {
       const data = await resp.json();
       const vd = data?.videoDetails;
       if (vd?.title && !title) title = vd.title;
+      if (vd?.author && !channelName) channelName = vd.author;
+      if (vd?.shortDescription && !description) description = String(vd.shortDescription).slice(0, 1200);
+      if (Array.isArray(vd?.keywords) && tags.length === 0) tags = vd.keywords.slice(0, 16);
+      if (data?.microformat?.playerMicroformatRenderer?.category && !ytCategory) {
+        ytCategory = data.microformat.playerMicroformatRenderer.category;
+      }
       const parsedDur = Number(vd?.lengthSeconds || 0);
       if (parsedDur > 5 && !durationSec) durationSec = parsedDur;
       const thumbs = vd?.thumbnail?.thumbnails;
@@ -368,12 +378,23 @@ async function fetchYoutubeViaInnerTube(videoId) {
           return { start_time: s, end_time: s + d, value: Number(m[3]) };
         });
       }
+      // Ekstrak chapter jika ada
+      const chMatches = [
+        ...nextText.matchAll(/"chapterRenderer":\{"title":\{"simpleText":"([^"]{2,90})"\},"timeRangeStartMillis":(\d+)/g),
+      ];
+      if (chMatches.length > 0) {
+        chapters = chMatches.map((m, i) => ({
+          title: m[1],
+          start_time: Number(m[2]) / 1000,
+          end_time: i + 1 < chMatches.length ? Number(chMatches[i + 1][2]) / 1000 : durationSec || Number(m[2]) / 1000 + 60,
+        }));
+      }
     }
   } catch {
     // ignore heatmap failure
   }
 
-  return { title, durationSec, thumbnailUrl, transcript, heatmap, chapters };
+  return { title, channelName, description, tags, ytCategory, durationSec, thumbnailUrl, transcript, heatmap, chapters };
 }
 
 export async function inspectYoutubeInstant(url) {
@@ -410,6 +431,10 @@ export async function inspectYoutubeInstant(url) {
         videoId,
         canonicalUrl,
         title: info.title || 'Video YouTube',
+        channelName: info.uploader || info.channel || '',
+        description: String(info.description || '').slice(0, 1200),
+        tags: Array.isArray(info.tags) ? info.tags.slice(0, 16) : [],
+        ytCategory: Array.isArray(info.categories) ? info.categories[0] || '' : '',
         durationSec: Math.max(10, Math.round(Number(info.duration || 60) * 10) / 10),
         width: Number(info.width || 1280),
         height: Number(info.height || 720),
@@ -426,10 +451,11 @@ export async function inspectYoutubeInstant(url) {
   // Fallback utama untuk Vercel / Serverless (tanpa yt-dlp): YouTube InnerTube ANDROID/IOS + Heatmap!
   const it = await fetchYoutubeViaInnerTube(videoId);
   let title = it.title || `Video YouTube (${videoId})`;
+  let channelName = it.channelName || '';
   let thumbnailUrl = it.thumbnailUrl || defaultThumb;
   let durationSec = it.durationSec || 0;
 
-  if (!it.title) {
+  if (!it.title || !channelName) {
     try {
       const oembedResp = await fetch(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
@@ -437,8 +463,9 @@ export async function inspectYoutubeInstant(url) {
       );
       if (oembedResp.ok) {
         const oembed = await oembedResp.json();
-        if (oembed.title) title = oembed.title;
-        if (oembed.thumbnail_url) thumbnailUrl = oembed.thumbnail_url;
+        if (oembed.title && !it.title) title = oembed.title;
+        if (oembed.author_name && !channelName) channelName = oembed.author_name;
+        if (oembed.thumbnail_url && !it.thumbnailUrl) thumbnailUrl = oembed.thumbnail_url;
       }
     } catch {
       // ignore
@@ -459,6 +486,10 @@ export async function inspectYoutubeInstant(url) {
     videoId,
     canonicalUrl,
     title,
+    channelName,
+    description: it.description || '',
+    tags: it.tags || [],
+    ytCategory: it.ytCategory || '',
     durationSec: Math.max(10, durationSec),
     width: 1280,
     height: 720,
@@ -943,8 +974,60 @@ function buildSmartTranscriptDigest(transcript, heatmap, durationSec, clipFocus,
     .slice(0, 38000);
 }
 
+function inferLocalContentProfile({ videoTitle, channelName, description, tags, ytCategory, engine }) {
+  const blob = `${channelName} ${videoTitle} ${ytCategory} ${(tags || []).join(' ')} ${(description || '').slice(0, 400)}`.toLowerCase();
+
+  let contentType = 'Hiburan & Sorotan';
+  let creatorStyle = 'Konten kreator YouTube dengan segmen utama yang cocok dipotong menjadi klip pendek.';
+  let clipStrategy = 'Mengambil puncak Most-Replayed dan segmen percakapan paling padat dari transkrip.';
+  let defaultStyle = 'pov';
+  let defaultCrop = 'fit';
+
+  if (/(windah|miawaug|gaming|game|horror|horor|minecraft|gta|valorant|mobile legends|mlbb|stream|live|malam sama|bocil|roblox)/i.test(blob)) {
+    contentType = 'Gaming & Livestream';
+    creatorStyle = `${channelName || 'Streamer ini'} dikenal dengan konten gameplay interaktif, reaksi spontan, dan momen tak terduga bersama penonton.`;
+    clipStrategy = 'Prioritaskan momen kaget/jumpscare lucu, reaksi absurd, salah paham kocak, dan puncak Most-Replayed dengan format 9:16 Blur BG + judul POV.';
+    defaultStyle = 'pov';
+    defaultCrop = 'fit';
+  } else if (/(podcast|podhub|close the door|pwk|raditya|raymond|timothy|deddy|vindes|obrolan|bincang|wawancara|bisnis|saham|investasi|keuangan)/i.test(blob)) {
+    contentType = 'Podcast & Diskusi';
+    creatorStyle = `${channelName || 'Kreator ini'} menyajikan obrolan mendalam, argumen kuat, cerita pengalaman, dan punchline cerdas.`;
+    clipStrategy = 'Prioritaskan argumen paling tajam, kisah personal dengan punchline utuh, atau insight bisnis konkret dengan gaya Podcast Kinetic.';
+    defaultStyle = 'podcast';
+    defaultCrop = 'center';
+  } else if (/(marvel|avengers|film|movie|anime|review|sinopsis|alur cerita|ending|teori|penjelasan)/i.test(blob)) {
+    contentType = 'Review & Analisis Pop Culture';
+    creatorStyle = `${channelName || 'Kreator ini'} membahas teori, detail tersembunyi, dan bedah alur cerita secara terstruktur.`;
+    clipStrategy = 'Prioritaskan plot twist, fakta tersembunyi yang bikin penasaran, dan kesimpulan tajam dengan subtitle rapi.';
+    defaultStyle = 'podcast';
+    defaultCrop = 'fit';
+  } else if (/(tutorial|cara|tips|belajar|coding|edukasi|fisika|sejarah|sains|dokter|kesehatan|produktif)/i.test(blob)) {
+    contentType = 'Edukasi & Tutorial';
+    creatorStyle = `${channelName || 'Kreator ini'} fokus membagikan pengetahuan praktis, langkah konkret, dan wawasan bernilai tinggi.`;
+    clipStrategy = 'Prioritaskan poin actionable, angka/fakta mengejutkan, dan rangkuman 1 topik tuntas yang layak disimpan penonton.';
+    defaultStyle = 'hormozi';
+    defaultCrop = 'fit';
+  }
+
+  return {
+    creator_name: channelName || 'Kreator YouTube',
+    creator_style: creatorStyle,
+    content_type: contentType,
+    video_summary: `Video "${videoTitle}" (${contentType}). Aktifkan AI Director di Pengaturan untuk ringkasan mendalam berbasis AI.`,
+    clip_strategy: clipStrategy,
+    defaultStyle,
+    defaultCrop,
+    engine,
+  };
+}
+
 async function analyzeClipsWithLLM({
   videoTitle,
+  channelName = '',
+  description = '',
+  tags = [],
+  ytCategory = '',
+  chapters = [],
   durationSec,
   transcript,
   heatmap,
@@ -954,34 +1037,54 @@ async function analyzeClipsWithLLM({
   apiKey,
   provider = 'gemini',
 }) {
-  if (!apiKey || !Array.isArray(transcript) || transcript.length < 3) return null;
+  if (!apiKey) return null;
+  const hasTranscript = Array.isArray(transcript) && transcript.length >= 3;
+  const hasSignals = hasTranscript || (Array.isArray(heatmap) && heatmap.length > 0) || (Array.isArray(chapters) && chapters.length > 0);
+  if (!hasSignals) return null;
 
   const lenRange = resolveLengthRange(clipLength, durationSec);
-  const transcriptDigest = buildSmartTranscriptDigest(
-    transcript,
-    heatmap,
-    durationSec,
-    clipFocus,
-    customPrompt,
-    lenRange.maxSec
-  );
-  const peaks = findDistinctHeatmapPeaks(heatmap, 30);
+  const transcriptDigest = hasTranscript
+    ? buildSmartTranscriptDigest(transcript, heatmap, durationSec, clipFocus, customPrompt, lenRange.maxSec)
+    : '(Transkrip publik tidak tersedia untuk video ini — gunakan metadata kreator, deskripsi, chapters, dan puncak Most-Replayed untuk memilih momen terbaik.)';
+  const peaks = findDistinctHeatmapPeaks(heatmap, 25);
   const peaksSummary =
     peaks.length > 0
       ? peaks.map((p) => `${Math.round(p.start)}s (${Math.round(p.value * 100)}%)`).join(', ')
       : 'Tidak tersedia';
+  const chaptersSummary =
+    Array.isArray(chapters) && chapters.length > 0
+      ? chapters
+          .slice(0, 20)
+          .map((ch) => `[${Math.round(Number(ch.start_time || 0))}s] ${ch.title}`)
+          .join(' | ')
+      : 'Tidak ada';
 
   const focusMap = {
-    auto: 'Sesuaikan dengan jenis videonya! Jika video gaming/streamer (seperti Windah/komedi), ambil momen paling LUCU/kocak/kaget/absurd. Jika podcast/edukasi (seperti Raditya Dika/Raymond Chin/bisnis), ambil insight paling tajam, storytelling kuat, atau opini berani.',
+    auto: 'OTOMATIS BERDASARKAN KREATOR & KONTEN: Identifikasi dulu siapa YouTuber/kreator ini dan gaya khas kontennya! Misal: jika Windah Basudara / streamer gaming horor-komedi -> cari momen paling kocak, kaget/jumpscare lucu, interaksi chat absurd, atau plot twist kocak. Jika Raditya Dika / Raymond Chin / podcast bisnis -> cari insight tajam, punchline cerdas, atau opini berani. Jika review film/anime -> cari teori/fakta paling bikin penasaran.',
     funny: 'PRIORITAS UTAMA: Cari momen paling LUCU, absurd, kaget, salah paham, roasting, atau setup-punchline yang benar-benar bikin ketawa!',
     informative: 'PRIORITAS UTAMA: Cari momen paling INFORMATIF, edukatif, tips konkret, fakta mengejutkan, atau penjelasan daging yang layak di-save.',
     debate: 'PRIORITAS UTAMA: Cari opini paling BERANI, fakta pahit, atau argumen tajam yang memancing diskusi di komentar.',
   };
 
-  const prompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia (seperti editor klip Hclip, WindahClaus, Podhub, PWK).
-Analisa transkrip video berikut dan pilih 4 potongan klip TERBAIK yang benar-benar berkualitas (BUKAN potongan random!).
+  const prompt = `Kamu adalah Senior Clipper & Creative Director TikTok/Reels/Shorts profesional di Indonesia (berpengalaman memotong klip kreator besar seperti Windah Basudara, Raditya Dika, Raymond Chin, Deddy Corbuzier, Podhub, PWK, dan channel review/edukasi).
 
+TUGAS 2 TAHAP:
+TAHAP 1 — KENALI KREATOR & KONTEKS VIDEO ("content_profile"):
+Baca nama channel, judul, kategori, tags, deskripsi, dan transkrip. Tentukan:
+- Siapa YouTuber/kreator ini dan rata-rata jenis konten + ciri khas mereka (gaya bicara, humor, audiens).
+- Video spesifik ini tentang apa (game apa / topik apa / bintang tamu siapa / konflik utama apa).
+- Berdasarkan profil kreator & isi video itu, strategi klip jenis apa yang PALING dicari penonton TikTok/Reels/Shorts mereka.
+
+TAHAP 2 — PILIH 4–5 KLIP TERBAIK SESUAI STRATEGI TAHAP 1 ("clips"):
+Jangan pernah mengambil potongan random! Setiap klip wajib memiliki setup -> klimaks/punchline/kesimpulan yang utuh.
+
+=== METADATA VIDEO ===
+Channel / YouTuber: "${channelName || 'Tidak diketahui'}"
 Judul Video: "${videoTitle}"
+Kategori YouTube: "${ytCategory || 'Umum'}"
+Tags / Kata Kunci: ${tags.length > 0 ? tags.slice(0, 12).join(', ') : 'Tidak ada'}
+Deskripsi Singkat: "${String(description || '').replace(/\s+/g, ' ').slice(0, 650)}"
+Chapters: ${chaptersSummary}
 Durasi Total: ${Math.round(durationSec)} detik
 Target Durasi Setiap Klip: WAJIB sekitar ${lenRange.label} (end_sec - start_sec antara ${lenRange.minSec} sampai ${lenRange.maxSec} detik!)
 Puncak Most-Replayed YouTube: ${peaksSummary}
@@ -989,23 +1092,31 @@ Fokus Pilihan User: ${focusMap[clipFocus] || focusMap.auto}
 ${customPrompt ? `Permintaan Khusus User: "${customPrompt}"` : ''}
 
 ATURAN KETAT CLIPPER PROFESIONAL:
-1. SELALU buatkan "top_title" (judul singkat 4–8 kata yang menarik perhatian di bagian atas video, huruf normal/title-case natural seperti "Ketik 1 kalo lu kaget liat tempatnya", "Alasan kenapa pemula sering gagal di sini", atau "Detik-detik sadar salah masuk ruangan"). DILARANG memakai emoji (seperti 😭😂🔥) karena merusak rendering font video!
-2. Kenali tipe videonya (gaming/streamer, podcast edukasi, review film, atau komedi) lalu pilih gaya subtitle yang cocok:
-   - Gaming/streamer lucu: "recommended_style": "pov" (subtitle putih bersih rapi di bawah + judul atas santai).
-   - Podcast/edukasi/storytelling: "recommended_style": "podcast" (gaya teks bold putih bertumpuk ala Hclip + judul atas informatif).
-   - Talking-head cepat / opini tajam: "recommended_style": "hormozi".
-3. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik.
+1. SELALU buatkan "top_title" (judul singkat 4–8 kata yang natural & bikin penasaran di bagian atas video, contoh: "Ketik 1 kalo lu kaget liat tempatnya", "Alasan kenapa pemula sering gagal di sini", "Detik-detik sadar salah masuk ruangan"). DILARANG memakai emoji (seperti 😭😂🔥) karena merusak rendering font video!
+2. Pilih "recommended_style" dan "recommended_crop" sesuai tipe video:
+   - Gaming / Livestream / Review Film (ada visual layar/UI penting): "recommended_crop": "fit" (Blur BG Penuh), "recommended_style": "pov".
+   - Podcast 1 orang / edukasi talking-head: "recommended_crop": "center" atau "fit", "recommended_style": "podcast" atau "hormozi".
+   - Podcast 2 orang duduk berdampingan: "recommended_crop": "split" atau "fit", "recommended_style": "podcast".
+3. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik, dan antar klip TIDAK boleh tumpang tindih.
 4. start_sec HARUS mulai tepat di awal kalimat/setup, dan end_sec HARUS selesai tepat setelah punchline/reaksi/kesimpulan tuntas.
-5. DILARANG pakai kalimat generik atau memotong kata mentah dari transkrip! Tulis "title" & "viral_reason" yang spesifik menjelaskan isi momen tersebut.
+5. Di "viral_reason", jelaskan SECARA SPESIFIK apa yang terjadi/diucapkan di momen tersebut dan kenapa cocok dengan audiens ${channelName || 'kreator ini'}.
 
 Balas HANYA JSON valid:
 {
+  "content_profile": {
+    "creator_name": "Nama YouTuber / Channel",
+    "creator_style": "1 kalimat tentang ciri khas & rata-rata konten kreator ini",
+    "content_type": "Kategori spesifik (misal: Gaming Horor & Komedi / Podcast Bisnis / Review Film)",
+    "video_summary": "1-2 kalimat ringkas tentang isi video ini",
+    "clip_strategy": "1-2 kalimat strategi momen apa yang paling tepat diambil untuk audiens kreator ini"
+  },
   "clips": [
     {
       "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
       "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
-      "category": "Lucu | Informatif | Opini & Debat | Cerita",
+      "category": "Lucu | Informatif | Opini & Debat | Jumpscare | Plot Twist | Cerita",
       "recommended_style": "pov | podcast | hormozi | minimal",
+      "recommended_crop": "fit | center | split",
       "start_sec": 120,
       "end_sec": 155,
       "viral_score": 95,
@@ -1013,7 +1124,7 @@ Balas HANYA JSON valid:
       "retention_score": 93,
       "share_score": 94,
       "social_caption": "Caption singkat siap posting untuk TikTok/Reels + 4 hashtag relevan",
-      "viral_reason": "Penjelasan spesifik kenapa momen ini lucu/informatif/layak FYP"
+      "viral_reason": "Penjelasan spesifik isi momen & kenapa audiens kreator ini bakal suka/share"
     }
   ]
 }
@@ -1026,6 +1137,16 @@ ${transcriptDigest}`;
   const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
   if (items.length === 0) return null;
 
+  const rawProfile = parsed?.content_profile || {};
+  const analysis = {
+    creator_name: stripEmoji(String(rawProfile.creator_name || channelName || 'Kreator YouTube')).slice(0, 80),
+    creator_style: stripEmoji(String(rawProfile.creator_style || '')).slice(0, 220),
+    content_type: stripEmoji(String(rawProfile.content_type || ytCategory || 'Konten YouTube')).slice(0, 60),
+    video_summary: stripEmoji(String(rawProfile.video_summary || '')).slice(0, 320),
+    clip_strategy: stripEmoji(String(rawProfile.clip_strategy || '')).slice(0, 320),
+    engine: modelUsed,
+  };
+
   const clips = items
     .map((item) => {
       const s = Math.max(0, Math.min(durationSec - lenRange.minSec, Number(item.start_sec) || 0));
@@ -1034,9 +1155,12 @@ ${transcriptDigest}`;
       const subs = sliceTranscriptForClip(transcript, s, e);
       const recStyle = ['pov', 'podcast', 'hormozi', 'neon', 'minimal', 'none'].includes(item.recommended_style)
         ? item.recommended_style
-        : item.category === 'Lucu'
+        : item.category === 'Lucu' || item.category === 'Jumpscare'
           ? 'pov'
           : 'podcast';
+      const recCrop = ['fit', 'center', 'split', 'left', 'right'].includes(item.recommended_crop)
+        ? item.recommended_crop
+        : 'fit';
 
       const topTitle = stripEmoji(String(item.top_title || item.pov_caption || item.title || '').trim()).slice(0, 62);
       const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
@@ -1053,7 +1177,7 @@ ${transcriptDigest}`;
         start_sec: Math.round(s * 10) / 10,
         end_sec: Math.round(e * 10) / 10,
         aspect_ratio: '9:16',
-        crop_mode: 'fit',
+        crop_mode: recCrop,
         subtitle_style: recStyle,
         enable_zoom: 0,
         subtitles: subs,
@@ -1065,11 +1189,15 @@ ${transcriptDigest}`;
     })
     .slice(0, 6);
 
-  return { clips, modelUsed };
+  return { clips, analysis, modelUsed };
 }
 
 export async function buildYoutubeClipsPlan({
   videoTitle = '',
+  channelName = '',
+  description = '',
+  tags = [],
+  ytCategory = '',
   durationSec,
   chapters = [],
   heatmap = [],
@@ -1084,10 +1212,15 @@ export async function buildYoutubeClipsPlan({
   const lenRange = resolveLengthRange(clipLength, durationSec);
   let aiError = null;
 
-  if (effectiveKey && transcript.length >= 3) {
+  if (effectiveKey) {
     try {
       const aiRes = await analyzeClipsWithLLM({
         videoTitle,
+        channelName,
+        description,
+        tags,
+        ytCategory,
+        chapters,
         durationSec,
         transcript,
         heatmap,
@@ -1098,11 +1231,11 @@ export async function buildYoutubeClipsPlan({
         provider: aiApiKey ? aiProvider : 'gemini',
       });
       if (aiRes && aiRes.clips.length > 0) {
-        return { clips: aiRes.clips, engine: aiRes.modelUsed, aiError: null };
+        return { clips: aiRes.clips, analysis: aiRes.analysis, engine: aiRes.modelUsed, aiError: null };
       }
     } catch (err) {
       aiError = err.message;
-      console.warn('[KlipKilat AI Director error]:', err.message);
+      console.warn('[CobaKlip AI Director error]:', err.message);
     }
   }
 
@@ -1276,9 +1409,27 @@ export async function buildYoutubeClipsPlan({
     }
   }
 
+  const localEngine = distinctPeaks.length > 0 ? 'Heatmap + NLP Lokal' : 'NLP Lokal';
+  const localProfile = inferLocalContentProfile({
+    videoTitle,
+    channelName,
+    description,
+    tags,
+    ytCategory,
+    engine: localEngine,
+  });
+
   return {
-    engine: distinctPeaks.length > 0 ? 'Heatmap + NLP Lokal' : 'NLP Lokal',
+    engine: localEngine,
     aiError,
+    analysis: {
+      creator_name: localProfile.creator_name,
+      creator_style: localProfile.creator_style,
+      content_type: localProfile.content_type,
+      video_summary: localProfile.video_summary,
+      clip_strategy: localProfile.clip_strategy,
+      engine: localEngine,
+    },
     clips: picked.map((p) => ({
       title: p.title,
       hook_text: p.title,
@@ -1286,8 +1437,8 @@ export async function buildYoutubeClipsPlan({
       start_sec: Math.round(p.start * 10) / 10,
       end_sec: Math.round(p.end * 10) / 10,
       aspect_ratio: '9:16',
-      crop_mode: 'fit',
-      subtitle_style: p.category === 'Lucu' ? 'pov' : 'podcast',
+      crop_mode: localProfile.defaultCrop,
+      subtitle_style: p.category === 'Lucu' ? 'pov' : localProfile.defaultStyle,
       enable_zoom: 0,
       subtitles: p.subs,
       viral_score: p.score,

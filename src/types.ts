@@ -42,10 +42,21 @@ export interface TranscriptCue {
   hasReaction?: boolean;
 }
 
+export interface ContentAnalysis {
+  creator_name?: string;
+  creator_style?: string;
+  content_type?: string;
+  video_summary?: string;
+  clip_strategy?: string;
+  engine?: string;
+}
+
 export interface Project {
   id: string;
   user_id: string;
   title: string;
+  channel_name?: string;
+  analysis?: ContentAnalysis | null;
   source_type: 'upload' | 'youtube';
   source_url?: string | null;
   youtube_id?: string | null;

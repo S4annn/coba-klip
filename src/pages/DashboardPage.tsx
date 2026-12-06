@@ -343,6 +343,13 @@ export function DashboardPage() {
                       >
                         {prj.title}
                       </Link>
+                      {(prj.channel_name || prj.analysis?.content_type) && (
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-400">
+                          {prj.channel_name}
+                          {prj.channel_name && prj.analysis?.content_type ? ' • ' : ''}
+                          {prj.analysis?.content_type}
+                        </div>
+                      )}
                       <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-zinc-500">
                         <span>{prj.clip_count || 0} klip</span>
                         <span>•</span>
