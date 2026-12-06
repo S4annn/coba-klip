@@ -1,3 +1,19 @@
+export interface RenderedVideoItem {
+  id: string;
+  kind: 'clip' | 'compilation';
+  project_id: string;
+  project_title: string;
+  title: string;
+  aspect_ratio: string;
+  clip_count?: number;
+  duration_sec: number;
+  file_size_bytes: number;
+  output_url: string;
+  download_url: string;
+  thumbnail_url?: string | null;
+  created_at: string;
+}
+
 export interface Plan {
   id: string;
   name: string;

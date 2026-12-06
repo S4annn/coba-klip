@@ -43,7 +43,6 @@ import {
   callLLMJson,
   probeVideo,
   generateThumbnail,
-  generateSampleVideo,
   analyzeVideoForClips,
   detectActiveSpeakerKeyframes,
   detectYoutubeSpeakerKeyframesWithGemini,
@@ -59,7 +58,7 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
-// Pastikan schema DB & seed demo siap sebelum route API dijalankan (termasuk cold start Vercel)
+// Pastikan schema DB siap sebelum route API dijalankan (termasuk cold start serverless)
 app.use('/api', async (_req, _res, next) => {
   await ensureDbReady();
   next();
@@ -690,11 +689,108 @@ app.post('/api/auth/login', async (req, res) => {
   res.json({ user: await formatUserResponse(user) });
 });
 
-app.post('/api/auth/demo', async (_req, res) => {
-  const row = await dbGet('SELECT * FROM users WHERE email = ?', ['demo@klipkilat.id']);
-  if (!row) {
-    return res.status(404).json({ error: 'Akun demo belum tersedia.' });
+app.post('/api/auth/login/request-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
   }
+
+  const userRow = await dbGet('SELECT id, name FROM users WHERE email = ?', [email]);
+  if (!userRow) {
+    return res.status(404).json({ error: 'Email tersebut belum terdaftar. Silakan buat akun terlebih dahulu.' });
+  }
+
+  const recent = await dbGet(
+    `SELECT resend_available_at FROM pending_verifications
+     WHERE email = ? AND purpose = 'login'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
+
+  if (recent) {
+    const waitMs = new Date(recent.resend_available_at).getTime() - Date.now();
+    if (waitMs > 0) {
+      const waitSec = Math.ceil(waitMs / 1000);
+      return res.status(429).json({
+        error: `Tunggu ${waitSec} detik sebelum meminta kode masuk baru.`,
+        retryAfterSec: waitSec,
+      });
+    }
+  }
+
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const resendAt = new Date(Date.now() + 60 * 1000).toISOString();
+
+  try {
+    const mailResult = await sendOtpEmail({
+      to: email,
+      code,
+      purpose: 'login',
+      name: userRow.name,
+      expiresMinutes: 10,
+    });
+
+    await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'login'", [email]);
+    await dbRun(
+      `INSERT INTO pending_verifications (id, email, purpose, name, password_hash, code_hash, attempts, expires_at, resend_available_at)
+       VALUES (?, ?, 'login', ?, '', ?, 0, ?, ?)`,
+      [generateId('otp_'), email, userRow.name, hashPassword(code), expiresAt, resendAt]
+    );
+
+    res.json({
+      ok: true,
+      email,
+      expiresInSec: 600,
+      cooldownSec: 60,
+      deliveryMode: mailResult.deliveryMode,
+      previewUrl: mailResult.previewUrl,
+    });
+  } catch (err) {
+    console.error('[CobaKlip Login OTP Error]', err);
+    res.status(502).json({ error: `Gagal mengirim kode masuk: ${err.message}` });
+  }
+});
+
+app.post('/api/auth/login/verify-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
+
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Masukkan 6 digit kode verifikasi.' });
+  }
+
+  const pending = await dbGet(
+    `SELECT * FROM pending_verifications
+     WHERE email = ? AND purpose = 'login'
+     ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
+
+  if (!pending) {
+    return res.status(404).json({ error: 'Kode masuk tidak ditemukan. Minta kode verifikasi baru.' });
+  }
+  if (new Date(pending.expires_at).getTime() < Date.now()) {
+    return res.status(410).json({ error: 'Kode masuk sudah kedaluwarsa. Klik "Kirim ulang kode".' });
+  }
+  if (pending.attempts >= 5) {
+    return res.status(429).json({ error: 'Terlalu banyak percobaan salah. Minta kode masuk baru.' });
+  }
+  if (!verifyPassword(code, pending.code_hash)) {
+    const nextAttempts = pending.attempts + 1;
+    await dbRun('UPDATE pending_verifications SET attempts = ? WHERE id = ?', [nextAttempts, pending.id]);
+    const left = Math.max(0, 5 - nextAttempts);
+    return res.status(400).json({
+      error: left > 0 ? `Kode verifikasi salah. Sisa percobaan: ${left}.` : 'Kode salah 5 kali. Minta kode baru.',
+    });
+  }
+
+  const row = await dbGet('SELECT * FROM users WHERE email = ?', [email]);
+  if (!row) {
+    return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+  }
+
+  await dbRun("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'login'", [email]);
   const { token } = await createSession(row.id);
   setSessionCookie(res, token);
   const user = await getUserBySessionToken(token);
@@ -1133,148 +1229,108 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/projects/sample', requireAuth, async (req, res) => {
-  const limitErr = await checkProjectLimit(req.user);
-  if (limitErr) return res.status(403).json({ error: limitErr });
+app.get('/api/rendered-videos', requireAuth, async (req, res) => {
+  const clipRows = await dbAll(
+    `SELECT c.id, c.project_id, c.title, c.aspect_ratio, c.crop_mode, c.start_sec, c.end_sec,
+            c.output_filename, c.created_at, p.title AS project_title, p.thumbnail_filename
+     FROM clips c
+     JOIN projects p ON p.id = c.project_id
+     WHERE c.user_id = ? AND c.status = 'rendered' AND c.output_filename IS NOT NULL AND c.output_filename != ''
+     ORDER BY c.created_at DESC`,
+    [req.user.id]
+  );
 
-  const projectId = generateId('prj_');
-
-  // Di Vercel Serverless (tanpa FFmpeg), buat proyek sampel berbasis YouTube publik agar tetap bisa langsung dicoba!
-  if (IS_VERCEL) {
-    const sampleUrl = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ';
+  const videos = [];
+  for (const r of clipRows) {
+    const fp = path.join(RENDERS_DIR, r.output_filename);
+    let fileSize = 0;
+    let existsOnDisk = false;
     try {
-      const info = await inspectYoutubeInstant(sampleUrl);
-      await dbRun(
-        `INSERT INTO projects (
-          id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
-          duration_sec, width, height, file_size_bytes, transcript_json, status
-        ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, 'ready')`,
-        [
-          projectId,
-          req.user.id,
-          'Sampel CobaKlip — Demo Studio Interaktif',
-          info.canonicalUrl,
-          info.thumbnailUrl,
-          info.durationSec,
-          info.width,
-          info.height,
-          JSON.stringify((info.transcript || []).slice(0, 4000)),
-        ]
-      );
-      const planResult = await buildYoutubeClipsPlan({
-        videoTitle: 'Sampel CobaKlip — Demo Studio Interaktif',
-        durationSec: info.durationSec,
-        chapters: info.chapters,
-        heatmap: info.heatmap,
-        transcript: info.transcript,
-        clipFocus: 'auto',
-        clipLength: 'short',
-        aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
-        aiProvider: req.user.ai_provider || 'gemini',
-      });
-      const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
-      const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
-      return res.status(201).json({
-        project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
-        clips,
-      });
-    } catch (err) {
-      return res.status(500).json({ error: `Gagal membuat proyek sampel: ${err.message}` });
+      const st = fs.statSync(fp);
+      fileSize = st.size;
+      existsOnDisk = st.size > 0;
+    } catch {
+      existsOnDisk = false;
+    }
+    if (!existsOnDisk) continue;
+    videos.push({
+      id: r.id,
+      kind: 'clip',
+      project_id: r.project_id,
+      project_title: r.project_title,
+      title: r.title,
+      aspect_ratio: r.aspect_ratio,
+      duration_sec: Math.max(1, Math.round((Number(r.end_sec) - Number(r.start_sec)) * 10) / 10),
+      file_size_bytes: fileSize,
+      output_url: `/media/renders/${r.output_filename}`,
+      download_url: `/api/clips/${r.id}/download`,
+      thumbnail_url: r.thumbnail_filename
+        ? r.thumbnail_filename.startsWith('http')
+          ? r.thumbnail_filename
+          : `/media/thumbnails/${r.thumbnail_filename}`
+        : null,
+      created_at: r.created_at,
+    });
+  }
+
+  const compRows = await dbAll(
+    `SELECT cv.id, cv.project_id, cv.title, cv.filename, cv.clip_count, cv.created_at,
+            p.title AS project_title, p.thumbnail_filename
+     FROM compiled_videos cv
+     JOIN projects p ON p.id = cv.project_id
+     WHERE cv.user_id = ?
+     ORDER BY cv.created_at DESC`,
+    [req.user.id]
+  );
+
+  for (const cv of compRows) {
+    const fp = path.join(RENDERS_DIR, cv.filename);
+    let fileSize = 0;
+    try {
+      const st = fs.statSync(fp);
+      fileSize = st.size;
+    } catch {
+      continue;
+    }
+    if (!fileSize) continue;
+    videos.push({
+      id: cv.id,
+      kind: 'compilation',
+      project_id: cv.project_id,
+      project_title: cv.project_title,
+      title: cv.title,
+      aspect_ratio: '9:16',
+      clip_count: cv.clip_count,
+      duration_sec: 0,
+      file_size_bytes: fileSize,
+      output_url: `/media/renders/${cv.filename}`,
+      download_url: `/media/renders/${cv.filename}?download=${encodeURIComponent(`cobaklip-kompilasi-${cv.id}.mp4`)}`,
+      thumbnail_url: cv.thumbnail_filename
+        ? cv.thumbnail_filename.startsWith('http')
+          ? cv.thumbnail_filename
+          : `/media/thumbnails/${cv.thumbnail_filename}`
+        : null,
+      created_at: cv.created_at,
+    });
+  }
+
+  videos.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  res.json({ videos });
+});
+
+app.delete('/api/compiled-videos/:id', requireAuth, async (req, res) => {
+  const row = await dbGet('SELECT * FROM compiled_videos WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!row) return res.status(404).json({ error: 'Video kompilasi tidak ditemukan.' });
+  const fp = path.join(RENDERS_DIR, row.filename);
+  if (fs.existsSync(fp)) {
+    try {
+      fs.unlinkSync(fp);
+    } catch {
+      // ignore
     }
   }
-
-  const videoFilename = `${generateId('sample_')}.mp4`;
-  const videoPath = path.join(UPLOADS_DIR, videoFilename);
-  const thumbFilename = `${projectId}.jpg`;
-  const thumbPath = path.join(THUMBS_DIR, thumbFilename);
-
-  try {
-    await generateSampleVideo(videoPath);
-    const meta = await probeVideo(videoPath);
-    await generateThumbnail(videoPath, thumbPath, 2);
-
-    const sampleTranscript = [
-      { start: 0.4, end: 3.2, text: 'Banyak kreator gagal bukan karena kontennya jelek' },
-      { start: 3.3, end: 6.4, text: 'tapi karena tiga detik pertamanya membosankan' },
-      { start: 6.6, end: 9.8, text: 'Begitu hook awal kuat penonton langsung berhenti scroll' },
-      { start: 10.0, end: 13.4, text: 'Tambahkan subtitle karaoke supaya gampang dibaca tanpa suara' },
-      { start: 13.6, end: 17.2, text: 'dan buang jeda hening dengan Magic Cut otomatis' },
-      { start: 20.5, end: 23.8, text: 'Rahasia kedua adalah konsistensi format di setiap unggahan' },
-      { start: 24.0, end: 27.6, text: 'Simpan Brand Kit kamu sekali lalu terapkan ke semua klip' },
-      { start: 27.8, end: 31.5, text: 'Dalam lima menit satu video panjang jadi lima konten harian' },
-      { start: 31.8, end: 35.6, text: 'Langsung ekspor MP4 1080p plus file SRT siap posting' },
-    ];
-
-    await dbRun(
-      `INSERT INTO projects (
-        id, user_id, title, source_type, video_filename, thumbnail_filename,
-        duration_sec, width, height, file_size_bytes, channel_name, transcript_json, analysis_json, status
-      ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready')`,
-      [
-        projectId,
-        req.user.id,
-        'Podcast Demo — Strategi Konten Viral 2026',
-        videoFilename,
-        fs.existsSync(thumbPath) ? thumbFilename : null,
-        meta.durationSec,
-        meta.width,
-        meta.height,
-        meta.fileSizeBytes,
-        'CobaKlip Demo',
-        JSON.stringify(sampleTranscript),
-        JSON.stringify({
-          creator_name: 'CobaKlip Demo',
-          content_type: 'Podcast & Edukasi',
-          creator_style: 'Penjelasan ringkas dan taktis untuk kreator konten pendek Indonesia.',
-          video_summary: 'Demo strategi hook 3 detik pertama, subtitle karaoke, dan produksi klip harian.',
-          clip_strategy: 'Ambil 2 segmen daging berdurasi 16-18 detik dengan subtitle siap edit dan karaoke aktif.',
-          engine: 'Demo Studio',
-        }),
-      ]
-    );
-
-    const drafts = [
-      {
-        title: 'Kenapa 3 detik pertama menentukan FYP',
-        hook_text: 'Jangan skip 3 detik pertama ini',
-        category: 'Informatif',
-        start_sec: 0,
-        end_sec: Math.min(meta.durationSec, 18),
-        aspect_ratio: '9:16',
-        crop_mode: 'fit',
-        subtitle_style: 'hormozi',
-        enable_zoom: 0,
-        edit_config: { karaokeMode: true, colorPreset: 'crisp', progressBar: true, creatorHandle: '@cobaklip.id' },
-        subtitles: sliceTranscriptForClip(sampleTranscript, 0, 18),
-        viral_score: 94,
-        viral_reason: 'Pembuka kontras yang langsung menyinggung masalah utama kreator.',
-      },
-      {
-        title: 'Ubah 1 video panjang jadi 5 konten harian',
-        hook_text: 'Cara kerja clipper harian',
-        category: 'Tips',
-        start_sec: 20,
-        end_sec: Math.min(meta.durationSec, 37),
-        aspect_ratio: '9:16',
-        crop_mode: 'center',
-        subtitle_style: 'podcast_clean',
-        enable_zoom: 0,
-        edit_config: { karaokeMode: false, colorPreset: 'cinema', vignette: true, titleTiming: 'hidden', titlePosition: 'hidden' },
-        subtitles: sliceTranscriptForClip(sampleTranscript, 20, 37),
-        viral_score: 91,
-        viral_reason: 'Langkah praktis dan konkret yang mudah disimpan penonton.',
-      },
-    ];
-    const clips = await insertClipsForProject(projectId, req.user.id, drafts);
-    const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
-
-    res.status(201).json({
-      project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
-      clips,
-    });
-  } catch (err) {
-    res.status(500).json({ error: `Gagal membuat video sampel: ${err.message}` });
-  }
+  await dbRun('DELETE FROM compiled_videos WHERE id = ?', [row.id]);
+  res.json({ ok: true });
 });
 
 app.get('/api/projects/:id', requireAuth, async (req, res) => {
@@ -1690,8 +1746,15 @@ app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
       metaAuthor: String(req.body?.metaAuthor || req.user.name || 'CobaKlip').trim(),
       metaCopyright: String(req.body?.metaCopyright || '').trim(),
     });
+    const compId = generateId('cmp_');
+    await dbRun(
+      `INSERT INTO compiled_videos (id, project_id, user_id, title, filename, clip_count)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [compId, project.id, req.user.id, `Kompilasi (${orderedFiles.length} klip) — ${project.title}`, outFile, orderedFiles.length]
+    );
     res.json({
       ok: true,
+      id: compId,
       filename: outFile,
       url: `/media/renders/${outFile}`,
       clipCount: orderedFiles.length,

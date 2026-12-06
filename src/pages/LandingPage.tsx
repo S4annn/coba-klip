@@ -183,7 +183,7 @@ const WHISPER_TOKENS = [
 ];
 
 export function LandingPage() {
-  const { user, loginDemo } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
 
   const [heroUrl, setHeroUrl] = useState('');
@@ -223,11 +223,13 @@ export function LandingPage() {
       return;
     }
 
+    if (!user) {
+      navigate(`/daftar?yt=${encodeURIComponent(url)}`);
+      return;
+    }
+
     setHeroBusy(true);
     try {
-      if (!user) {
-        await loginDemo();
-      }
       const res = await api.post<{ project: Project }>('/api/projects/youtube', {
         url,
         clipFocus,
@@ -1192,7 +1194,7 @@ export function LandingPage() {
               </span>
               <span className="inline-flex items-center gap-1">
                 <Check className="h-3.5 w-3.5 text-orange-500" />
-                Langsung bisa akun demo
+                Verifikasi OTP email nyata
               </span>
             </div>
           </div>

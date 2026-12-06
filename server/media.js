@@ -1505,34 +1505,6 @@ export async function generateThumbnail(videoPath, outPath, atSec = 1) {
   return outPath;
 }
 
-export async function generateSampleVideo(outPath) {
-  await runProcess(FFMPEG_BIN, [
-    '-y',
-    '-f',
-    'lavfi',
-    '-i',
-    'testsrc2=size=1280x720:rate=30:duration=42',
-    '-f',
-    'lavfi',
-    '-i',
-    "aevalsrc='0.18*sin(2*PI*220*t)*gt(mod(t,7),0.8)+0.12*sin(2*PI*330*t)*gt(mod(t,11),1.2)':d=42:s=44100",
-    '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-pix_fmt',
-    'yuv420p',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '128k',
-    '-movflags',
-    '+faststart',
-    outPath,
-  ]);
-  return outPath;
-}
-
 // ======================= UNIVERSAL LLM CALLER (Vertex AI AQ. / AI Studio AIza / Groq / OpenAI) =======================
 
 function safeParseJsonAny(rawText) {

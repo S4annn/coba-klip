@@ -167,6 +167,17 @@ export function ensureDbReady() {
         resend_available_at TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
+      `CREATE TABLE IF NOT EXISTS compiled_videos (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        clip_count INTEGER NOT NULL DEFAULT 2,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )`,
     ];
 
     for (const sql of schemaStatements) {
@@ -198,43 +209,13 @@ export function ensureDbReady() {
       }
     }
 
-    // Seed akun demo agar user bisa langsung coba 1 klik selain daftar baru
-    const demoExists = await dbGet('SELECT id FROM users WHERE email = ?', ['demo@klipkilat.id']);
-    if (!demoExists) {
-      const demoId = generateId('usr_');
-      await dbRun(
-        `INSERT INTO users (id, name, email, email_verified, password_hash, plan, billing_cycle, credits_minutes, credits_used, avatar_color)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-        [
-          demoId,
-          'Kreator Demo',
-          'demo@klipkilat.id',
-          hashPassword('demo1234'),
-          'pro',
-          'monthly',
-          600,
-          12.5,
-          '#27272A',
-        ]
-      );
-      await dbRun(
-        `INSERT INTO invoices (id, invoice_number, user_id, plan_id, plan_name, billing_cycle, subtotal_idr, discount_idr, promo_code, total_idr, payment_method, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          generateId('inv_'),
-          'INV-CK-2026-0001',
-          demoId,
-          'pro',
-          'Pro',
-          'monthly',
-          349000,
-          69800,
-          'COBA20',
-          279200,
-          'QRIS (GoPay / OVO / Dana)',
-          'paid',
-        ]
-      );
+    // Hapus akun dummy bawaan lama jika tidak memiliki proyek nyata
+    const legacyDemo = await dbGet('SELECT id FROM users WHERE email = ?', ['demo@klipkilat.id']);
+    if (legacyDemo) {
+      const demoPrjCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM projects WHERE user_id = ?', [legacyDemo.id]))?.cnt || 0);
+      if (demoPrjCnt === 0) {
+        await dbRun('DELETE FROM users WHERE id = ?', [legacyDemo.id]);
+      }
     }
   })().catch((err) => {
     initPromise = null;

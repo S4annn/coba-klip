@@ -80,7 +80,7 @@ function OtpInputs({
 }
 
 export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
-  const { login, requestRegisterOtp, resendRegisterOtp, verifyRegisterOtp, loginDemo } = useAuth();
+  const { login, requestLoginOtp, verifyLoginOtp, requestRegisterOtp, resendRegisterOtp, verifyRegisterOtp } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -88,6 +88,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
 
   const [step, setStep] = useState<'form' | 'otp'>('form');
   const [otpCode, setOtpCode] = useState('');
@@ -104,6 +105,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
 
   const selectedPlan = searchParams.get('plan');
   const selectedCycle = searchParams.get('cycle') || 'monthly';
+  const pendingYt = searchParams.get('yt');
 
   // Reset step when switching between /masuk, /daftar, /lupa-sandi
   useEffect(() => {
@@ -126,6 +128,9 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
     if (selectedPlan && selectedPlan !== 'gratis') {
       return `/checkout/${selectedPlan}?cycle=${selectedCycle}`;
     }
+    if (pendingYt) {
+      return `/dashboard?yt=${encodeURIComponent(pendingYt)}`;
+    }
     return '/dashboard';
   };
 
@@ -139,8 +144,17 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
     setSubmitting(true);
     try {
       if (mode === 'login') {
-        await login(email, password);
-        navigate(getNextRoute());
+        if (loginMethod === 'otp') {
+          const res = await requestLoginOtp(email);
+          setDeliveryMode(res.deliveryMode);
+          setPreviewUrl(res.previewUrl || null);
+          setCooldown(res.cooldownSec || 60);
+          setOtpCode('');
+          setStep('otp');
+        } else {
+          await login(email, password);
+          navigate(getNextRoute());
+        }
       } else if (mode === 'register') {
         const res = await requestRegisterOtp(name, email, password);
         setDeliveryMode(res.deliveryMode);
@@ -178,7 +192,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
     setError('');
     setSubmitting(true);
     try {
-      if (mode === 'register') {
+      if (mode === 'login') {
+        await verifyLoginOtp(email, otpCode);
+        navigate(getNextRoute());
+      } else if (mode === 'register') {
         await verifyRegisterOtp(email, otpCode);
         navigate(getNextRoute());
       } else {
@@ -201,7 +218,13 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
     setError('');
     setResending(true);
     try {
-      if (mode === 'register') {
+      if (mode === 'login') {
+        const res = await requestLoginOtp(email);
+        setDeliveryMode(res.deliveryMode);
+        setPreviewUrl(res.previewUrl || null);
+        setCooldown(res.cooldownSec || 60);
+        setNotice('Kode masuk baru telah dikirim.');
+      } else if (mode === 'register') {
         const res = await resendRegisterOtp(email);
         setDeliveryMode(res.deliveryMode);
         setPreviewUrl(res.previewUrl || null);
@@ -222,19 +245,6 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
       setError(err.message || 'Gagal mengirim ulang kode.');
     } finally {
       setResending(false);
-    }
-  };
-
-  const handleDemo = async () => {
-    setError('');
-    setSubmitting(true);
-    try {
-      await loginDemo();
-      navigate('/dashboard');
-    } catch (err: any) {
-      setError(err.message || 'Gagal masuk akun demo.');
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -266,7 +276,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               </div>
 
               <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-zinc-950">
-                {mode === 'register' ? 'Verifikasi email kamu' : 'Masukkan kode reset'}
+                {mode === 'register'
+                  ? 'Verifikasi email kamu'
+                  : mode === 'login'
+                    ? 'Masukkan kode masuk'
+                    : 'Masukkan kode reset'}
               </h1>
               <p className="mt-1 text-xs leading-relaxed text-zinc-500">
                 Kami telah mengirim 6 digit kode verifikasi ke <span className="font-semibold text-zinc-900">{email}</span>.
@@ -344,7 +358,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                   className="flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-50"
                 >
                   {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {mode === 'register' ? 'Verifikasi & Aktifkan Akun' : 'Simpan Kata Sandi Baru'}
+                  {mode === 'register'
+                    ? 'Verifikasi & Aktifkan Akun'
+                    : mode === 'login'
+                      ? 'Verifikasi & Masuk'
+                      : 'Simpan Kata Sandi Baru'}
                 </button>
               </form>
 
@@ -385,6 +403,35 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                 </div>
               )}
 
+              {mode === 'login' && (
+                <div className="mt-4 grid grid-cols-2 rounded-lg border border-zinc-200 bg-[#FAFAF9] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod('password');
+                      setError('');
+                    }}
+                    className={`rounded-md py-1.5 font-medium transition ${
+                      loginMethod === 'password' ? 'bg-white text-zinc-950 shadow-2xs' : 'text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    Kata Sandi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod('otp');
+                      setError('');
+                    }}
+                    className={`rounded-md py-1.5 font-medium transition ${
+                      loginMethod === 'otp' ? 'bg-white text-zinc-950 shadow-2xs' : 'text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    Kode Email (OTP)
+                  </button>
+                </div>
+              )}
+
               <form onSubmit={handleFormSubmit} className="mt-5 space-y-3.5">
                 {mode === 'register' && (
                   <div>
@@ -413,7 +460,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                   />
                 </div>
 
-                {mode !== 'forgot' && (
+                {mode !== 'forgot' && !(mode === 'login' && loginMethod === 'otp') && (
                   <div>
                     <div className="mb-1 flex items-center justify-between">
                       <label className="text-xs font-medium text-zinc-700">Kata sandi</label>
@@ -469,31 +516,14 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                 >
                   {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {mode === 'login'
-                    ? 'Masuk'
+                    ? loginMethod === 'otp'
+                      ? 'Kirim Kode Masuk (OTP)'
+                      : 'Masuk'
                     : mode === 'register'
                       ? 'Kirim Kode Verifikasi'
                       : 'Kirim Kode Reset'}
                 </button>
               </form>
-
-              {mode !== 'forgot' && (
-                <>
-                  <div className="my-5 flex items-center gap-3">
-                    <div className="h-px flex-1 bg-zinc-200" />
-                    <span className="text-[11px] text-zinc-400">atau</span>
-                    <div className="h-px flex-1 bg-zinc-200" />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleDemo}
-                    disabled={submitting}
-                    className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] py-2 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-950"
-                  >
-                    Masuk dengan Akun Demo
-                  </button>
-                </>
-              )}
             </>
           )}
         </div>

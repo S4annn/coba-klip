@@ -17,10 +17,11 @@ interface AuthContextValue {
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
   refreshUser: () => Promise<void>;
   login: (email: string, password: string) => Promise<User>;
+  requestLoginOtp: (email: string) => Promise<OtpResponse>;
+  verifyLoginOtp: (email: string, code: string) => Promise<User>;
   requestRegisterOtp: (name: string, email: string, password: string) => Promise<OtpResponse>;
   resendRegisterOtp: (email: string) => Promise<OtpResponse>;
   verifyRegisterOtp: (email: string, code: string) => Promise<User>;
-  loginDemo: () => Promise<User>;
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
 }
@@ -52,6 +53,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
+  const requestLoginOtp = async (email: string) => {
+    return api.post<OtpResponse>('/api/auth/login/request-otp', { email });
+  };
+
+  const verifyLoginOtp = async (email: string, code: string) => {
+    const res = await api.post<{ user: User }>('/api/auth/login/verify-otp', { email, code });
+    setUser(res.user);
+    return res.user;
+  };
+
   const requestRegisterOtp = async (name: string, email: string, password: string) => {
     return api.post<OtpResponse>('/api/auth/register/request-otp', { name, email, password });
   };
@@ -62,12 +73,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyRegisterOtp = async (email: string, code: string) => {
     const res = await api.post<{ user: User }>('/api/auth/register/verify-otp', { email, code });
-    setUser(res.user);
-    return res.user;
-  };
-
-  const loginDemo = async () => {
-    const res = await api.post<{ user: User }>('/api/auth/demo');
     setUser(res.user);
     return res.user;
   };
@@ -96,10 +101,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser,
         refreshUser,
         login,
+        requestLoginOtp,
+        verifyLoginOtp,
         requestRegisterOtp,
         resendRegisterOtp,
         verifyRegisterOtp,
-        loginDemo,
         logout,
         logoutAll,
       }}

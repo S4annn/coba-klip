@@ -15,10 +15,17 @@ export function getEmailConfigStatus() {
 function buildOtpHtml({ code, purpose, name, expiresMinutes }) {
   const spacedCode = `${code.slice(0, 3)} ${code.slice(3)}`;
   const isReset = purpose === 'reset_password';
-  const heading = isReset ? 'Reset kata sandi CobaKlip' : 'Verifikasi email kamu di CobaKlip';
+  const isLogin = purpose === 'login';
+  const heading = isReset
+    ? 'Reset kata sandi CobaKlip'
+    : isLogin
+      ? 'Kode masuk akun CobaKlip'
+      : 'Verifikasi email kamu di CobaKlip';
   const intro = isReset
     ? `Halo${name ? ` ${name}` : ''}, kami menerima permintaan untuk mengatur ulang kata sandi akun CobaKlip kamu. Masukkan kode verifikasi berikut:`
-    : `Halo${name ? ` ${name}` : ''}, terima kasih sudah mendaftar di CobaKlip. Masukkan 6 digit kode verifikasi berikut untuk mengaktifkan akunmu:`;
+    : isLogin
+      ? `Halo${name ? ` ${name}` : ''}, masukkan 6 digit kode verifikasi berikut untuk masuk ke akun CobaKlip kamu:`
+      : `Halo${name ? ` ${name}` : ''}, terima kasih sudah mendaftar di CobaKlip. Masukkan 6 digit kode verifikasi berikut untuk mengaktifkan akunmu:`;
 
   return `<!doctype html>
 <html lang="id">
@@ -98,12 +105,17 @@ async function getEtherealTransport() {
 
 export async function sendOtpEmail({ to, code, purpose = 'register', name = '', expiresMinutes = 10 }) {
   const isReset = purpose === 'reset_password';
+  const isLogin = purpose === 'login';
   const subject = isReset
     ? `${code} — Kode Reset Kata Sandi CobaKlip`
-    : `${code} — Kode Verifikasi Pendaftaran CobaKlip`;
+    : isLogin
+      ? `${code} — Kode Masuk CobaKlip`
+      : `${code} — Kode Verifikasi Pendaftaran CobaKlip`;
   const text = isReset
     ? `Kode reset kata sandi CobaKlip kamu adalah: ${code} (berlaku ${expiresMinutes} menit).`
-    : `Kode verifikasi pendaftaran CobaKlip kamu adalah: ${code} (berlaku ${expiresMinutes} menit).`;
+    : isLogin
+      ? `Kode masuk akun CobaKlip kamu adalah: ${code} (berlaku ${expiresMinutes} menit).`
+      : `Kode verifikasi pendaftaran CobaKlip kamu adalah: ${code} (berlaku ${expiresMinutes} menit).`;
   const html = buildOtpHtml({ code, purpose, name, expiresMinutes });
   const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'CobaKlip <no-reply@cobaklip.id>';
 
