@@ -44,7 +44,7 @@ export function CheckoutPage() {
 
   if (!plan) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9]">
         <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
       </div>
     );
@@ -92,27 +92,27 @@ export function CheckoutPage() {
 
   if (completedInvoice) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B] px-4 py-12 text-zinc-100">
-        <div className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#0D0D10] p-7">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] px-4 py-12 text-zinc-950">
+        <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-7 shadow-lg">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
             <Check className="h-4 w-4" />
             Pembayaran terkonfirmasi
           </div>
-          <h1 className="mt-2 text-xl font-semibold text-white">Paket {completedInvoice.plan_name} aktif</h1>
+          <h1 className="mt-2 text-xl font-semibold text-zinc-950">Paket {completedInvoice.plan_name} aktif</h1>
           <p className="mt-1 text-xs text-zinc-500">{user?.email}</p>
 
-          <div className="mt-5 space-y-2 border-y border-zinc-800 py-4 text-xs">
+          <div className="mt-5 space-y-2 border-y border-zinc-200 py-4 text-xs">
             <div className="flex justify-between">
               <span className="text-zinc-500">Invoice</span>
-              <span className="font-mono text-zinc-200">{completedInvoice.invoice_number}</span>
+              <span className="font-mono font-medium text-zinc-900">{completedInvoice.invoice_number}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500">Metode</span>
-              <span className="text-zinc-200">{completedInvoice.payment_method}</span>
+              <span className="text-zinc-800">{completedInvoice.payment_method}</span>
             </div>
-            <div className="flex justify-between border-t border-zinc-800/80 pt-2.5 text-sm font-semibold">
+            <div className="flex justify-between border-t border-zinc-100 pt-2.5 text-sm font-semibold">
               <span>Total</span>
-              <span className="font-mono text-white">{formatRupiah(completedInvoice.total_idr)}</span>
+              <span className="font-mono text-zinc-950">{formatRupiah(completedInvoice.total_idr)}</span>
             </div>
           </div>
 
@@ -120,13 +120,13 @@ export function CheckoutPage() {
             <button
               type="button"
               onClick={() => navigate('/dashboard')}
-              className="flex-1 rounded-lg bg-white py-2 text-xs font-medium text-zinc-950 hover:bg-zinc-200"
+              className="flex-1 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white hover:bg-orange-700"
             >
               Dashboard
             </button>
             <Link
               to="/billing"
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-800 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 py-2.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
             >
               <Receipt className="h-3.5 w-3.5" />
               Invoice
@@ -138,57 +138,61 @@ export function CheckoutPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#09090B] px-4 py-10 text-zinc-100 sm:px-6">
+    <div className="min-h-screen bg-[#FAFAF9] px-4 py-10 text-zinc-950 sm:px-6">
       <div className="mx-auto max-w-4xl">
         <div className="mb-8 flex items-center justify-between">
           <Link to="/">
-            <BrandMark />
+            <BrandMark tone="light" />
           </Link>
-          <Link to="/harga" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white">
+          <Link to="/harga" className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-950">
             <ArrowLeft className="h-3.5 w-3.5" />
             Kembali
           </Link>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-12">
-          <div className="rounded-xl border border-zinc-800 bg-[#0D0D10] p-6 lg:col-span-7">
-            <h1 className="text-lg font-semibold text-white">Checkout Paket {plan.name}</h1>
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs lg:col-span-7">
+            <h1 className="text-lg font-semibold text-zinc-950">Checkout Paket {plan.name}</h1>
 
             <div className="mt-5">
-              <label className="mb-2 block text-xs text-zinc-400">Siklus penagihan</label>
+              <label className="mb-2 block text-xs font-medium text-zinc-600">Siklus penagihan</label>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setCycle('monthly')}
-                  className={`rounded-lg border p-3 text-left text-xs transition ${
+                  className={`rounded-xl border p-3 text-left text-xs transition ${
                     cycle === 'monthly'
-                      ? 'border-white bg-zinc-900 text-white'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
+                      ? 'border-zinc-950 bg-zinc-950 text-white'
+                      : 'border-zinc-200 bg-[#FAFAF9] text-zinc-700 hover:border-zinc-300'
                   }`}
                 >
                   <div className="font-medium">Bulanan</div>
-                  <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{formatRupiah(plan.monthlyPrice)}/bln</div>
+                  <div className={`mt-0.5 font-mono text-[11px] ${cycle === 'monthly' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    {formatRupiah(plan.monthlyPrice)}/bln
+                  </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCycle('yearly')}
-                  className={`rounded-lg border p-3 text-left text-xs transition ${
+                  className={`rounded-xl border p-3 text-left text-xs transition ${
                     cycle === 'yearly'
-                      ? 'border-white bg-zinc-900 text-white'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
+                      ? 'border-zinc-950 bg-zinc-950 text-white'
+                      : 'border-zinc-200 bg-[#FAFAF9] text-zinc-700 hover:border-zinc-300'
                   }`}
                 >
                   <div className="flex items-center justify-between font-medium">
                     <span>Tahunan</span>
-                    <span className="font-mono text-[10px] text-zinc-400">-20%</span>
+                    <span className="font-mono text-[10px] text-orange-500">-20%</span>
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{formatRupiah(plan.yearlyPrice)}/bln</div>
+                  <div className={`mt-0.5 font-mono text-[11px] ${cycle === 'yearly' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    {formatRupiah(plan.yearlyPrice)}/bln
+                  </div>
                 </button>
               </div>
             </div>
 
             <div className="mt-5">
-              <label className="mb-2 block text-xs text-zinc-400">Metode pembayaran</label>
+              <label className="mb-2 block text-xs font-medium text-zinc-600">Metode pembayaran</label>
               <div className="space-y-2">
                 {PAYMENT_METHODS.map((pm) => {
                   const Icon = pm.icon;
@@ -198,16 +202,16 @@ export function CheckoutPage() {
                       key={pm.id}
                       type="button"
                       onClick={() => setPaymentMethod(pm.id)}
-                      className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-xs transition ${
+                      className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left text-xs transition ${
                         active
-                          ? 'border-white bg-zinc-900 text-white'
-                          : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                          ? 'border-zinc-950 bg-zinc-950 text-white'
+                          : 'border-zinc-200 bg-[#FAFAF9] text-zinc-800 hover:border-zinc-300'
                       }`}
                     >
-                      <Icon className="h-4 w-4 text-zinc-400" />
+                      <Icon className={`h-4 w-4 ${active ? 'text-orange-400' : 'text-zinc-500'}`} />
                       <div className="flex-1">
                         <div className="font-medium">{pm.label}</div>
-                        <div className="text-[11px] text-zinc-500">{pm.sub}</div>
+                        <div className={`text-[11px] ${active ? 'text-zinc-300' : 'text-zinc-500'}`}>{pm.sub}</div>
                       </div>
                     </button>
                   );
@@ -217,12 +221,12 @@ export function CheckoutPage() {
           </div>
 
           <div className="lg:col-span-5">
-            <div className="sticky top-8 rounded-xl border border-zinc-800 bg-[#0D0D10] p-6">
-              <h2 className="text-sm font-semibold text-white">Ringkasan</h2>
+            <div className="sticky top-8 rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
+              <h2 className="text-sm font-semibold text-zinc-950">Ringkasan</h2>
 
               <div className="mt-4">
                 <label className="mb-1 block text-xs text-zinc-500">
-                  Kode promo (<code className="text-zinc-300">COBA20</code>)
+                  Kode promo (<code className="font-semibold text-zinc-800">COBA20</code>)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -230,42 +234,42 @@ export function CheckoutPage() {
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
                     placeholder="KODE"
-                    className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs uppercase text-white outline-none focus:border-zinc-500"
+                    className="flex-1 rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
                   />
                   <button
                     type="button"
                     onClick={handleApplyPromo}
-                    className="rounded-lg border border-zinc-700 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+                    className="rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
                   >
                     Pakai
                   </button>
                 </div>
                 {promoMsg && (
-                  <p className={`mt-1.5 text-xs ${appliedPromo ? 'text-emerald-400' : 'text-rose-400'}`}>{promoMsg}</p>
+                  <p className={`mt-1.5 text-xs ${appliedPromo ? 'text-emerald-700' : 'text-rose-600'}`}>{promoMsg}</p>
                 )}
               </div>
 
-              <div className="mt-5 space-y-2 border-t border-zinc-800 pt-4 text-xs">
-                <div className="flex justify-between text-zinc-400">
+              <div className="mt-5 space-y-2 border-t border-zinc-200 pt-4 text-xs">
+                <div className="flex justify-between text-zinc-600">
                   <span>
                     {plan.name} ({cycle === 'yearly' ? '12 bln' : '1 bln'})
                   </span>
-                  <span className="font-mono text-zinc-200">{formatRupiah(subtotal)}</span>
+                  <span className="font-mono font-medium text-zinc-900">{formatRupiah(subtotal)}</span>
                 </div>
                 {discount > 0 && (
-                  <div className="flex justify-between text-emerald-400">
+                  <div className="flex justify-between text-emerald-700">
                     <span>Diskon ({appliedPromo?.code})</span>
                     <span className="font-mono">-{formatRupiah(discount)}</span>
                   </div>
                 )}
-                <div className="flex justify-between border-t border-zinc-800 pt-3 text-sm font-semibold text-white">
+                <div className="flex justify-between border-t border-zinc-200 pt-3 text-sm font-semibold text-zinc-950">
                   <span>Total</span>
                   <span className="font-mono">{formatRupiah(total)}</span>
                 </div>
               </div>
 
               {error && (
-                <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
                   {error}
                 </div>
               )}
@@ -274,7 +278,7 @@ export function CheckoutPage() {
                 type="button"
                 onClick={handlePay}
                 disabled={submitting}
-                className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {total === 0 ? 'Aktifkan Paket Gratis' : `Bayar ${formatRupiah(total)}`}

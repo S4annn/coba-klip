@@ -80,6 +80,9 @@ export function ensureDbReady() {
         avatar_color TEXT NOT NULL DEFAULT '#27272A',
         ai_api_key TEXT NOT NULL DEFAULT '',
         ai_provider TEXT NOT NULL DEFAULT 'gemini',
+        groq_api_key TEXT NOT NULL DEFAULT '',
+        yt_cookies TEXT NOT NULL DEFAULT '',
+        brand_kits_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
       `CREATE TABLE IF NOT EXISTS sessions (
@@ -172,6 +175,9 @@ export function ensureDbReady() {
     const safeMigrations = [
       "ALTER TABLE users ADD COLUMN ai_api_key TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE users ADD COLUMN ai_provider TEXT NOT NULL DEFAULT 'gemini'",
+      "ALTER TABLE users ADD COLUMN groq_api_key TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE users ADD COLUMN yt_cookies TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE users ADD COLUMN brand_kits_json TEXT NOT NULL DEFAULT '[]'",
       'ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1',
       "ALTER TABLE projects ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]'",
       "ALTER TABLE projects ADD COLUMN channel_name TEXT NOT NULL DEFAULT ''",

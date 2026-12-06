@@ -41,7 +41,7 @@ interface Props {
   mirror?: boolean;
   seekTrigger: { sec: number; nonce: number } | null;
   aspectRatio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
-  cropMode: 'center' | 'left' | 'right' | 'fit' | 'split';
+  cropMode: 'center' | 'left' | 'right' | 'fit' | 'split' | 'gaming_split';
   onTimeUpdate: (sec: number) => void;
   onPlayStateChange?: (isPlaying: boolean) => void;
 }

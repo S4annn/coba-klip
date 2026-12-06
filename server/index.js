@@ -30,9 +30,11 @@ import {
   extractYoutubeId,
   inspectYoutubeInstant,
   downloadYoutubeSlice,
+  transcribeWithGroqWhisper,
   buildYoutubeClipsPlan,
   sliceTranscriptForClip,
   polishSubtitlesWithAI,
+  translateSubtitlesWithAI,
   generateSocialCaptionWithAI,
   buildSrtContent,
   callLLMJson,
@@ -41,6 +43,7 @@ import {
   generateSampleVideo,
   analyzeVideoForClips,
   renderClipVideo,
+  compileClipsVideo,
 } from './media.js';
 
 const app = express();
@@ -166,12 +169,25 @@ async function formatUserResponse(user) {
     (await dbGet("SELECT COUNT(*) AS cnt FROM clips WHERE user_id = ? AND status = 'rendered'", [user.id]))?.cnt || 0
   );
 
-  const { ai_api_key, ...safeUser } = user;
+  const { ai_api_key, groq_api_key, yt_cookies, brand_kits_json, ...safeUser } = user;
+  const effectiveGroq =
+    groq_api_key || (String(ai_api_key || '').startsWith('gsk_') ? ai_api_key : '') || process.env.GROQ_API_KEY || '';
+  let brandKits = [];
+  try {
+    brandKits = JSON.parse(brand_kits_json || '[]');
+    if (!Array.isArray(brandKits)) brandKits = [];
+  } catch {
+    brandKits = [];
+  }
 
   return {
     ...safeUser,
     has_ai_key: Boolean(ai_api_key || process.env.GEMINI_API_KEY),
     ai_key_masked: ai_api_key ? `${ai_api_key.slice(0, 6)}••••${ai_api_key.slice(-4)}` : '',
+    has_groq_key: Boolean(effectiveGroq),
+    groq_key_masked: groq_api_key ? `${groq_api_key.slice(0, 6)}••••${groq_api_key.slice(-4)}` : '',
+    has_yt_cookies: Boolean(String(yt_cookies || '').trim().length > 20),
+    brand_kits: brandKits,
     credits_remaining: Math.max(0, Math.round((user.credits_minutes - user.credits_used) * 10) / 10),
     planDetails,
     stats: {
@@ -211,13 +227,20 @@ function parseClipRow(row) {
       subPosition: editConfig.subPosition || 'bottom',
       subOffsetSec: Number(editConfig.subOffsetSec) || 0,
       highlightColor: editConfig.highlightColor || 'yellow',
+      karaokeMode: Boolean(editConfig.karaokeMode),
+      autoEmoji: Boolean(editConfig.autoEmoji),
       titlePosition: editConfig.titlePosition || 'auto',
       titleTiming: editConfig.titleTiming || (editConfig.titlePosition === 'hidden' ? 'hidden' : 'full'),
       cameraStyle: editConfig.cameraStyle || (row.enable_zoom ? 'punch_zoom' : 'static'),
+      facecamBox: editConfig.facecamBox || { x: 0.72, y: 0.66, w: 0.26, h: 0.30, camRatio: 0.38 },
+      hookTeaser: editConfig.hookTeaser || { enabled: false, startSec: 12, durationSec: 3.5, label: 'CUPLIKAN' },
+      removeSilence: Boolean(editConfig.removeSilence),
       vignette: Boolean(editConfig.vignette),
       progressBar: Boolean(editConfig.progressBar),
       letterbox: Boolean(editConfig.letterbox),
       creatorHandle: editConfig.creatorHandle || '',
+      metaAuthor: editConfig.metaAuthor || '',
+      metaCopyright: editConfig.metaCopyright || '',
       mirror: Boolean(editConfig.mirror),
       fadeInOut: editConfig.fadeInOut !== false,
       voiceBoost: editConfig.voiceBoost !== false,
@@ -718,21 +741,37 @@ app.patch('/api/account/password', requireAuth, async (req, res) => {
 });
 
 app.patch('/api/account/ai', requireAuth, async (req, res) => {
-  const provider = req.body?.ai_provider === 'openai' ? 'openai' : 'gemini';
-  const apiKey = String(req.body?.ai_api_key || '').trim();
-  await dbRun('UPDATE users SET ai_provider = ?, ai_api_key = ? WHERE id = ?', [provider, apiKey, req.user.id]);
+  const validProviders = ['gemini', 'openai', 'groq', 'openrouter'];
+  const provider = validProviders.includes(req.body?.ai_provider) ? req.body.ai_provider : 'gemini';
+  const apiKey = req.body?.ai_api_key !== undefined ? String(req.body.ai_api_key || '').trim() : req.user.ai_api_key || '';
+  const groqKey =
+    req.body?.groq_api_key !== undefined ? String(req.body.groq_api_key || '').trim() : req.user.groq_api_key || '';
+  const ytCookies =
+    req.body?.yt_cookies !== undefined ? String(req.body.yt_cookies || '').trim() : req.user.yt_cookies || '';
+
+  await dbRun(
+    'UPDATE users SET ai_provider = ?, ai_api_key = ?, groq_api_key = ?, yt_cookies = ? WHERE id = ?',
+    [provider, apiKey, groqKey, ytCookies, req.user.id]
+  );
   setAiCookie(res, apiKey, provider);
   const updated = await getUserBySessionToken(req.sessionToken);
   if (updated) {
     updated.ai_api_key = apiKey;
     updated.ai_provider = provider;
+    updated.groq_api_key = groqKey;
+    updated.yt_cookies = ytCookies;
   }
   res.json({
     user: await formatUserResponse(updated),
-    message: apiKey
-      ? 'API Key tersimpan. Klik "Tes Koneksi" untuk memastikan endpoint aktif.'
-      : 'API Key dihapus. Kembali ke mode analisa lokal.',
+    message: 'Pengaturan AI, Whisper, & YouTube Cookies berhasil disimpan.',
   });
+});
+
+app.put('/api/account/brand-kits', requireAuth, async (req, res) => {
+  const kits = Array.isArray(req.body?.brand_kits) ? req.body.brand_kits.slice(0, 12) : [];
+  await dbRun('UPDATE users SET brand_kits_json = ? WHERE id = ?', [JSON.stringify(kits), req.user.id]);
+  const updated = await getUserBySessionToken(req.sessionToken);
+  res.json({ user: await formatUserResponse(updated) });
 });
 
 app.post('/api/account/ai/test', requireAuth, async (req, res) => {
@@ -916,13 +955,58 @@ app.post('/api/projects/upload', requireAuth, async (req, res) => {
       const clipLength = ['auto', 'short', 'medium', 'long', 'xl'].includes(req.body?.clipLength)
         ? req.body.clipLength
         : 'auto';
-      const drafts = await analyzeVideoForClips(videoPath, meta.durationSec, clipLength);
+
+      const effectiveGroq =
+        req.user.groq_api_key ||
+        (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
+        process.env.GROQ_API_KEY ||
+        '';
+      let drafts = [];
+      let uploadTranscript = [];
+      let uploadAnalysis = null;
+
+      if (effectiveGroq && meta.durationSec <= 2100) {
+        try {
+          const wh = await transcribeWithGroqWhisper({
+            inputPath: videoPath,
+            groqApiKey: effectiveGroq,
+            language: 'id',
+          });
+          if (wh.lines.length >= 2) {
+            uploadTranscript = wh.lines;
+            const planRes = await buildYoutubeClipsPlan({
+              videoTitle: title,
+              durationSec: meta.durationSec,
+              transcript: uploadTranscript,
+              clipFocus: 'auto',
+              clipLength,
+              aiApiKey: req.user.ai_api_key || effectiveGroq || process.env.GEMINI_API_KEY || '',
+              aiProvider: req.user.ai_provider || 'gemini',
+            });
+            drafts = planRes.clips || [];
+            uploadAnalysis = planRes.analysis || null;
+            await dbRun('UPDATE projects SET transcript_json = ?, analysis_json = ? WHERE id = ?', [
+              JSON.stringify(uploadTranscript.slice(0, 4000)),
+              JSON.stringify(uploadAnalysis || {}),
+              projectId,
+            ]);
+          }
+        } catch (whErr) {
+          console.warn('[CobaKlip Upload Whisper skipped]:', whErr.message);
+        }
+      }
+
+      if (drafts.length === 0) {
+        drafts = await analyzeVideoForClips(videoPath, meta.durationSec, clipLength);
+      }
+
       const clips = await insertClipsForProject(projectId, req.user.id, drafts);
       const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
       res.status(201).json({
         project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
         clips,
+        whisperTranscribed: uploadTranscript.length > 0,
       });
     } catch (procErr) {
       try {
@@ -948,6 +1032,8 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
     ? req.body.clipLength
     : 'auto';
   const customPrompt = String(req.body?.customPrompt || '').trim();
+  const scanStartSec = Math.max(0, Number(req.body?.scanStartSec) || 0);
+  const scanEndSec = Math.max(0, Number(req.body?.scanEndSec) || 0);
 
   if (!url) {
     return res.status(400).json({ error: 'Tempel link YouTube terlebih dahulu.' });
@@ -973,6 +1059,8 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       clipFocus,
       clipLength,
       customPrompt,
+      scanStartSec,
+      scanEndSec,
       aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
@@ -1219,6 +1307,8 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
     ? req.body.clipLength
     : 'auto';
   const customPrompt = String(req.body?.customPrompt || '').trim();
+  const scanStartSec = Math.max(0, Number(req.body?.scanStartSec) || 0);
+  const scanEndSec = Math.max(0, Number(req.body?.scanEndSec) || 0);
   const replaceExisting = Boolean(req.body?.replaceExisting);
 
   let drafts = [];
@@ -1227,7 +1317,32 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   let analysis = null;
   if (project.video_filename && !IS_VERCEL) {
     const videoPath = path.join(UPLOADS_DIR, project.video_filename);
-    drafts = await analyzeVideoForClips(videoPath, project.duration_sec, clipLength);
+    let existingTranscript = [];
+    try {
+      existingTranscript = JSON.parse(project.transcript_json || '[]');
+    } catch {
+      existingTranscript = [];
+    }
+    if (existingTranscript.length >= 3) {
+      const planResult = await buildYoutubeClipsPlan({
+        videoTitle: project.title,
+        durationSec: project.duration_sec,
+        transcript: existingTranscript,
+        clipFocus,
+        clipLength,
+        customPrompt,
+        scanStartSec,
+        scanEndSec,
+        aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
+        aiProvider: req.user.ai_provider || 'gemini',
+      });
+      drafts = planResult.clips;
+      engine = planResult.engine;
+      aiError = planResult.aiError || null;
+      analysis = planResult.analysis || null;
+    } else {
+      drafts = await analyzeVideoForClips(videoPath, project.duration_sec, clipLength);
+    }
   } else if (project.source_type === 'youtube' && project.source_url) {
     const info = await inspectYoutubeInstant(project.source_url);
     const planResult = await buildYoutubeClipsPlan({
@@ -1244,6 +1359,8 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
       clipFocus,
       clipLength,
       customPrompt,
+      scanStartSec,
+      scanEndSec,
       aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
       aiProvider: req.user.ai_provider || 'gemini',
     });
@@ -1321,7 +1438,7 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
   const aspectRatio = ['9:16', '1:1', '4:5', '4:3', '16:9'].includes(req.body?.aspect_ratio)
     ? req.body.aspect_ratio
     : clip.aspect_ratio;
-  const cropMode = ['center', 'left', 'right', 'fit', 'split'].includes(req.body?.crop_mode)
+  const cropMode = ['center', 'left', 'right', 'fit', 'split', 'gaming_split'].includes(req.body?.crop_mode)
     ? req.body.crop_mode
     : clip.crop_mode;
   const subtitleStyle = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(
@@ -1417,6 +1534,179 @@ app.delete('/api/clips/:clipId', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/projects/:id/apply-style', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT id FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  const aspectRatio = ['9:16', '1:1', '4:5', '4:3', '16:9'].includes(req.body?.aspect_ratio) ? req.body.aspect_ratio : '9:16';
+  const cropMode = ['center', 'left', 'right', 'fit', 'split', 'gaming_split'].includes(req.body?.crop_mode)
+    ? req.body.crop_mode
+    : 'fit';
+  const subtitleStyle = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(
+    req.body?.subtitle_style
+  )
+    ? req.body.subtitle_style
+    : 'pov';
+  const editConfigJson =
+    req.body?.edit_config && typeof req.body.edit_config === 'object' ? JSON.stringify(req.body.edit_config) : '{}';
+
+  await dbRun(
+    `UPDATE clips SET aspect_ratio = ?, crop_mode = ?, subtitle_style = ?, edit_config_json = ? WHERE project_id = ? AND user_id = ?`,
+    [aspectRatio, cropMode, subtitleStyle, editConfigJson, project.id, req.user.id]
+  );
+
+  const rows = await dbAll('SELECT * FROM clips WHERE project_id = ? ORDER BY start_sec ASC, created_at ASC', [project.id]);
+  res.json({ clips: rows.map(parseClipRow) });
+});
+
+app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
+  if (IS_VERCEL) {
+    return res.status(501).json({
+      error: 'Gabung kompilasi MP4 butuh FFmpeg server (jalankan lokal npm start atau deploy Docker).',
+    });
+  }
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  const clipIds = Array.isArray(req.body?.clipIds) ? req.body.clipIds.slice(0, 10) : [];
+  if (clipIds.length < 2) {
+    return res.status(400).json({ error: 'Pilih minimal 2 klip yang sudah dirender untuk digabungkan.' });
+  }
+
+  const allClips = await dbAll('SELECT * FROM clips WHERE project_id = ? AND user_id = ?', [project.id, req.user.id]);
+  const clipMap = new Map(allClips.map((c) => [c.id, c]));
+  const orderedFiles = [];
+  for (const cid of clipIds) {
+    const c = clipMap.get(cid);
+    if (c?.output_filename) {
+      const fp = path.join(RENDERS_DIR, c.output_filename);
+      if (fs.existsSync(fp)) orderedFiles.push(fp);
+    }
+  }
+  if (orderedFiles.length < 2) {
+    return res.status(400).json({ error: 'Pastikan minimal 2 klip terpilih sudah dirender menjadi MP4 terlebih dahulu.' });
+  }
+
+  const outFile = `compile_${project.id}_${Date.now()}.mp4`;
+  const outPath = path.join(RENDERS_DIR, outFile);
+  try {
+    await compileClipsVideo({
+      inputPaths: orderedFiles,
+      outputPath: outPath,
+      metaAuthor: String(req.body?.metaAuthor || req.user.name || 'CobaKlip').trim(),
+      metaCopyright: String(req.body?.metaCopyright || '').trim(),
+    });
+    res.json({
+      ok: true,
+      filename: outFile,
+      url: `/media/renders/${outFile}`,
+      clipCount: orderedFiles.length,
+    });
+  } catch (err) {
+    res.status(500).json({ error: `Gagal menggabungkan kompilasi: ${err.message}` });
+  }
+});
+
+app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
+  if (IS_VERCEL) {
+    return res.status(501).json({
+      error: 'Transkrip audio Groq Whisper butuh FFmpeg di server (jalankan lokal npm start atau deploy Docker).',
+    });
+  }
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
+
+  const groqKey =
+    req.user.groq_api_key ||
+    (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
+    process.env.GROQ_API_KEY ||
+    '';
+  if (!groqKey) {
+    return res.status(400).json({
+      error: 'Groq API Key (gsk_...) belum diatur. Masukkan Groq API Key gratis di menu Pengaturan untuk transkripsi Whisper presisi kata.',
+    });
+  }
+
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  let tempSlicePath = null;
+  try {
+    let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
+    let alreadySliced = false;
+
+    if (!inputPath && project.source_type === 'youtube' && project.source_url) {
+      tempSlicePath = path.join(UPLOADS_DIR, `wh_slice_${clip.id}_${Date.now()}.mp4`);
+      const sliced = await downloadYoutubeSlice(
+        project.source_url,
+        tempSlicePath,
+        clip.start_sec,
+        clip.end_sec,
+        req.user.yt_cookies || ''
+      );
+      inputPath = sliced.outPath;
+      alreadySliced = sliced.alreadySliced;
+    }
+    if (!inputPath || !fs.existsSync(inputPath)) {
+      throw new Error('Video sumber tidak tersedia untuk diekstrak audionya.');
+    }
+
+    const wh = await transcribeWithGroqWhisper({
+      inputPath,
+      groqApiKey: groqKey,
+      startSec: alreadySliced ? 0 : clip.start_sec,
+      durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+      language: req.body?.language || 'id',
+    });
+
+    if (wh.lines.length === 0) {
+      throw new Error('Tidak ada ucapan yang terdeteksi pada rentang detik klip ini.');
+    }
+
+    await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(wh.lines), clip.id]);
+    const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+    res.json({ clip: parseClipRow(updated), modelUsed: wh.modelUsed, wordCount: wh.lines.length });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Transkrip Whisper gagal.' });
+  } finally {
+    if (tempSlicePath && fs.existsSync(tempSlicePath)) {
+      try {
+        fs.unlinkSync(tempSlicePath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+});
+
+app.post('/api/clips/:clipId/translate', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
+  const targetLang = req.body?.targetLang === 'id' ? 'id' : 'en';
+  let subtitles = Array.isArray(req.body?.subtitles) ? req.body.subtitles : [];
+  if (subtitles.length === 0) {
+    try {
+      subtitles = JSON.parse(clip.subtitles_json || '[]');
+    } catch {
+      subtitles = [];
+    }
+  }
+  const effectiveKey = req.user.ai_api_key || process.env.GEMINI_API_KEY || '';
+  try {
+    const translated = await translateSubtitlesWithAI({
+      subtitles,
+      targetLang,
+      apiKey: effectiveKey,
+      provider: req.user.ai_provider || 'gemini',
+    });
+    await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(translated), clip.id]);
+    const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+    res.json({ clip: parseClipRow(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Gagal menerjemahkan subtitle.' });
+  }
+});
+
 app.post('/api/clips/:clipId/polish-subtitles', requireAuth, async (req, res) => {
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) {
@@ -1485,7 +1775,13 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
 
     if (!inputPath && project.source_type === 'youtube' && project.source_url) {
       tempSlicePath = path.join(UPLOADS_DIR, `slice_${clip.id}_${Date.now()}.mp4`);
-      const sliced = await downloadYoutubeSlice(project.source_url, tempSlicePath, clip.start_sec, clip.end_sec);
+      const sliced = await downloadYoutubeSlice(
+        project.source_url,
+        tempSlicePath,
+        clip.start_sec,
+        clip.end_sec,
+        req.user.yt_cookies || ''
+      );
       inputPath = sliced.outPath;
       alreadySliced = sliced.alreadySliced;
     }

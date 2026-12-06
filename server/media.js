@@ -1,7 +1,8 @@
 import { spawn, execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SUBS_DIR } from './db.js';
+import { DATA_DIR, SUBS_DIR } from './db.js';
 
 function resolveBinary(name) {
   const wingetBase = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
@@ -540,7 +541,7 @@ export async function inspectYoutubeInstant(url) {
   };
 }
 
-export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
+export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cookiesText = '') {
   const runner = process.env.VERCEL ? null : await detectYtDlpRunner();
   if (!runner) {
     throw new Error('Engine yt-dlp tidak ditemukan di server. Upload file MP4 langsung untuk merender.');
@@ -551,6 +552,20 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
   const safeEnd = Math.max(safeStart + 2, Math.round((Number(endSec) || safeStart + 15) * 100) / 100);
   const sectionSpec = `*${safeStart.toFixed(2)}-${safeEnd.toFixed(2)}`;
 
+  let tempCookiePath = null;
+  let activeCookiePath = null;
+  const cleanCookies = String(cookiesText || '').trim();
+  if (cleanCookies.length > 20) {
+    tempCookiePath = path.join(SUBS_DIR, `yt_ck_${crypto.randomBytes(6).toString('hex')}.txt`);
+    fs.writeFileSync(tempCookiePath, cleanCookies, 'utf8');
+    activeCookiePath = tempCookiePath;
+  } else {
+    const defaultCookieFile = path.join(DATA_DIR, 'cookies.txt');
+    if (fs.existsSync(defaultCookieFile)) {
+      activeCookiePath = defaultCookieFile;
+    }
+  }
+
   const commonArgs = [
     ...runner.prefixArgs,
     '--no-playlist',
@@ -559,6 +574,7 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
     '--no-part',
     '--retries',
     '3',
+    ...(activeCookiePath ? ['--cookies', activeCookiePath] : []),
     ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
   ];
 
@@ -611,20 +627,160 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
   ];
 
   let lastErr = null;
-  for (let i = 0; i < attempts.length; i++) {
-    try {
-      await runProcess(runner.bin, attempts[i], { timeoutMs: 180000 });
-      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 5000) {
-        return { outPath, alreadySliced: i < 2 };
+  try {
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        await runProcess(runner.bin, attempts[i], { timeoutMs: 180000 });
+        if (fs.existsSync(outPath) && fs.statSync(outPath).size > 5000) {
+          return { outPath, alreadySliced: i < 2 };
+        }
+      } catch (err) {
+        lastErr = err;
       }
-    } catch (err) {
-      lastErr = err;
+    }
+  } finally {
+    if (tempCookiePath && fs.existsSync(tempCookiePath)) {
+      try {
+        fs.unlinkSync(tempCookiePath);
+      } catch {
+        // ignore
+      }
     }
   }
 
   throw new Error(
-    `YouTube membatasi unduhan segmen video ini (${lastErr?.message?.split('\n').pop() || '403'}). Kamu tetap bisa preview di Studio atau unggah file MP4 lokal.`
+    `YouTube membatasi unduhan segmen video ini (${lastErr?.message?.split('\n').pop() || '403'}). Tambahkan cookies.txt di Pengaturan atau unggah file MP4 lokal.`
   );
+}
+
+/**
+ * Groq Whisper Large V3 Turbo (Word-Level Speech-to-Text):
+ * Mengekstrak audio 16kHz mono lalu mentranskrip dengan timestamp akurat hingga milidetik per kata!
+ */
+export async function transcribeWithGroqWhisper({
+  inputPath,
+  groqApiKey,
+  startSec = 0,
+  durationSec = 0,
+  language = 'id',
+}) {
+  const key = String(groqApiKey || process.env.GROQ_API_KEY || '').trim();
+  if (!key) {
+    throw new Error('Groq API Key (gsk_...) belum diatur di Pengaturan.');
+  }
+  if (!inputPath || !fs.existsSync(inputPath)) {
+    throw new Error('File video/audio tidak ditemukan untuk transkripsi Whisper.');
+  }
+
+  const audioOut = path.join(SUBS_DIR, `wh_${crypto.randomBytes(6).toString('hex')}.mp3`);
+  try {
+    const ffArgs = ['-y'];
+    if (startSec > 0) ffArgs.push('-ss', String(Math.max(0, startSec)));
+    if (durationSec > 0) ffArgs.push('-t', String(Math.max(2, durationSec)));
+    ffArgs.push('-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', audioOut);
+    await runProcess(FFMPEG_BIN, ffArgs, { timeoutMs: 90000 });
+
+    if (!fs.existsSync(audioOut) || fs.statSync(audioOut).size < 1000) {
+      throw new Error('Gagal mengekstrak trek audio dari video.');
+    }
+    const stat = fs.statSync(audioOut);
+    if (stat.size > 24 * 1024 * 1024) {
+      throw new Error('Audio terlalu besar (>24MB) untuk sekali kirim Groq Whisper. Potong rentang klip lebih pendek.');
+    }
+
+    const audioBuf = fs.readFileSync(audioOut);
+    const form = new FormData();
+    form.append('file', new Blob([audioBuf], { type: 'audio/mpeg' }), 'clip.mp3');
+    form.append('model', 'whisper-large-v3-turbo');
+    form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'word');
+    form.append('timestamp_granularities[]', 'segment');
+    if (language && language !== 'auto') {
+      form.append('language', language);
+    }
+
+    const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Groq Whisper (${resp.status}): ${errText.slice(0, 180)}`);
+    }
+
+    const data = await resp.json();
+    const rawWords = Array.isArray(data.words) ? data.words : [];
+    const lines = [];
+
+    if (rawWords.length > 0) {
+      // Kelompokkan 3–4 kata berdasarkan jeda alami (>0.45d) atau tanda baca
+      let bucket = [];
+      const flushBucket = () => {
+        if (bucket.length === 0) return;
+        const text = bucket.map((w) => w.word).join(' ').replace(/\s+/g, ' ').trim();
+        if (text) {
+          const st = Math.max(0, Math.round(bucket[0].start * 100) / 100);
+          const en = Math.max(st + 0.25, Math.round(bucket[bucket.length - 1].end * 100) / 100);
+          lines.push({
+            id: `wh_${lines.length + 1}`,
+            start: st,
+            end: en,
+            text,
+            words: bucket.map((w) => ({
+              word: w.word,
+              start: Math.max(0, Math.round(w.start * 100) / 100),
+              end: Math.max(w.start + 0.05, Math.round(w.end * 100) / 100),
+            })),
+          });
+        }
+        bucket = [];
+      };
+
+      for (let i = 0; i < rawWords.length; i++) {
+        const cur = {
+          word: String(rawWords[i].word || '').trim(),
+          start: Number(rawWords[i].start) || 0,
+          end: Number(rawWords[i].end) || (Number(rawWords[i].start) || 0) + 0.2,
+        };
+        if (!cur.word) continue;
+        const prev = bucket[bucket.length - 1];
+        const gap = prev ? cur.start - prev.end : 0;
+        if (bucket.length >= 4 || (bucket.length >= 2 && (gap > 0.42 || /[.!?]$/.test(prev?.word || '')))) {
+          flushBucket();
+        }
+        bucket.push(cur);
+      }
+      flushBucket();
+    } else if (Array.isArray(data.segments)) {
+      for (const seg of data.segments) {
+        const txt = String(seg.text || '').trim();
+        if (!txt) continue;
+        lines.push({
+          id: `wh_${lines.length + 1}`,
+          start: Math.max(0, Math.round((Number(seg.start) || 0) * 100) / 100),
+          end: Math.max(0.2, Math.round((Number(seg.end) || 0) * 100) / 100),
+          text: txt,
+        });
+      }
+    }
+
+    return {
+      lines,
+      fullText: String(data.text || '').trim(),
+      language: data.language || language,
+      modelUsed: 'Groq Whisper Large V3 Turbo',
+    };
+  } finally {
+    if (fs.existsSync(audioOut)) {
+      try {
+        fs.unlinkSync(audioOut);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export async function probeVideo(filePath) {
@@ -831,6 +987,8 @@ export async function callGeminiYoutubeVideoJson({
   videoUrl,
   prompt,
   durationSec = 0,
+  scanStartSec = 0,
+  scanEndSec = 0,
   timeoutMs = 36000,
 }) {
   const key = String(apiKey || '').trim();
@@ -847,14 +1005,19 @@ export async function callGeminiYoutubeVideoJson({
   ];
 
   // CRITICAL UNTUK LIVESTREAM PANJANG & ANTI-TIMEOUT VERCEL 504:
-  // Jika durasi tidak diketahui / fallback 180s / > 20 menit, WAJIB pasang endOffset='1200s' & fps=0.2
-  // agar livestream 5+ jam pun selesai dalam ~15-22 detik tanpa pernah terkena 504 timeout!
-  const isDefinitelyShort = durationSec > 10 && durationSec !== 180 && durationSec <= 1200;
+  // Dukung rentang scan custom (scanStartSec..scanEndSec, maks jendela 20 menit) agar livestream 5+ jam bisa discan di bagian mana saja!
+  const hasCustomWindow = Number(scanEndSec) > Number(scanStartSec) + 15;
+  const winStart = Math.max(0, Math.floor(Number(scanStartSec) || 0));
+  const winEnd = hasCustomWindow
+    ? Math.min(winStart + 1200, Math.ceil(Number(scanEndSec)))
+    : winStart + 1200;
+
+  const isDefinitelyShort = !hasCustomWindow && winStart === 0 && durationSec > 10 && durationSec !== 180 && durationSec <= 1200;
   const videoPart = {
     fileData: { fileUri: videoUrl, mimeType: 'video/mp4' },
     videoMetadata: isDefinitelyShort
       ? { fps: 0.25 }
-      : { startOffset: '0s', endOffset: '1200s', fps: 0.2 },
+      : { startOffset: `${winStart}s`, endOffset: `${winEnd}s`, fps: 0.2 },
   };
 
   let lastErr = null;
@@ -1429,6 +1592,8 @@ async function analyzeYoutubeDirectWithGemini({
   clipFocus = 'auto',
   clipLength = 'auto',
   customPrompt = '',
+  scanStartSec = 0,
+  scanEndSec = 0,
   apiKey,
 }) {
   if (!apiKey || !videoUrl || apiKey.startsWith('gsk_') || apiKey.startsWith('sk-')) return null;
@@ -1498,6 +1663,8 @@ Balas HANYA JSON valid:
     videoUrl,
     prompt,
     durationSec,
+    scanStartSec,
+    scanEndSec,
     timeoutMs: 36000,
   });
 
@@ -1578,15 +1745,24 @@ export async function buildYoutubeClipsPlan({
   clipFocus = 'auto',
   clipLength = 'auto',
   customPrompt = '',
+  scanStartSec = 0,
+  scanEndSec = 0,
   aiApiKey = '',
   aiProvider = 'gemini',
 }) {
   const effectiveKey = aiApiKey || process.env.GEMINI_API_KEY || '';
+  const hasScanWindow = Number(scanEndSec) > Number(scanStartSec) + 15;
+  const scopedTranscript = hasScanWindow
+    ? (transcript || []).filter((c) => c.end > Number(scanStartSec) && c.start < Number(scanEndSec))
+    : transcript || [];
+  const scopedHeatmap = hasScanWindow
+    ? (heatmap || []).filter((h) => Number(h.end_time) > Number(scanStartSec) && Number(h.start_time) < Number(scanEndSec))
+    : heatmap || [];
   const lenRange = resolveLengthRange(clipLength, durationSec);
   let aiError = null;
 
   // Jalur 1: Jika transkrip ada -> analisa teks transkrip penuh + heatmap (super cepat, tahan video 4-5 jam!)
-  if (effectiveKey && transcript.length >= 3) {
+  if (effectiveKey && scopedTranscript.length >= 3) {
     try {
       const aiRes = await analyzeClipsWithLLM({
         videoTitle,
@@ -1596,11 +1772,13 @@ export async function buildYoutubeClipsPlan({
         ytCategory,
         chapters,
         durationSec,
-        transcript,
-        heatmap,
+        transcript: scopedTranscript,
+        heatmap: scopedHeatmap,
         clipFocus,
         clipLength,
-        customPrompt,
+        customPrompt: hasScanWindow
+          ? `${customPrompt ? `${customPrompt}. ` : ''}Fokus HANYA pada rentang detik ${Math.floor(scanStartSec)}s sampai ${Math.ceil(scanEndSec)}s.`
+          : customPrompt,
         apiKey: effectiveKey,
         provider: aiApiKey ? aiProvider : 'gemini',
       });
@@ -1615,7 +1793,7 @@ export async function buildYoutubeClipsPlan({
 
   // Jalur 2 (ANTI-BLOKIR VERCEL!): Jika transkrip kosong (YouTube blokir IP cloud / tanpa CC) ->
   // Gemini langsung MENONTON & MENDENGARKAN URL YouTube di server Google!
-  if (effectiveKey && videoUrl && transcript.length < 3) {
+  if (effectiveKey && videoUrl && scopedTranscript.length < 3) {
     try {
       const directRes = await analyzeYoutubeDirectWithGemini({
         videoUrl,
@@ -1625,6 +1803,8 @@ export async function buildYoutubeClipsPlan({
         clipFocus,
         clipLength,
         customPrompt,
+        scanStartSec,
+        scanEndSec,
         apiKey: effectiveKey,
       });
       if (directRes && directRes.clips.length > 0) {
@@ -2036,6 +2216,45 @@ ${linesText}`;
   }
 }
 
+export async function translateSubtitlesWithAI({
+  subtitles = [],
+  targetLang = 'en',
+  apiKey,
+  provider = 'gemini',
+}) {
+  const safeSubs = normalizeTimelineCues(subtitles || []);
+  if (!apiKey) {
+    throw new Error('API Key AI belum diatur di Pengaturan untuk menerjemahkan subtitle.');
+  }
+  if (safeSubs.length === 0) return [];
+
+  const langLabel = targetLang === 'en' ? 'Bahasa Inggris natural & kasual (English)' : 'Bahasa Indonesia natural & santai';
+  const linesText = safeSubs.map((s, i) => `${i}|${s.text}`).join('\n');
+  const prompt = `Terjemahkan setiap baris subtitle berikut ke ${langLabel}.
+ATURAN WAJIB:
+1. Pertahankan jumlah baris dan index SAMA PERSIS (0 sampai ${safeSubs.length - 1}).
+2. Jaga agar setiap baris singkat, punchy, dan cocok untuk subtitle TikTok/Reels/Shorts.
+3. Jangan mengubah makna, tetap natural sesuai konteks percakapan.
+
+Balas HANYA JSON valid:
+{ "lines": ["terjemahan baris 0", "terjemahan baris 1"] }
+
+INPUT:
+${linesText}`;
+
+  const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 30000 });
+  const parsed = safeParseJsonObject(text);
+  const translated = Array.isArray(parsed?.lines) ? parsed.lines : [];
+  if (translated.length === 0) throw new Error('Respon terjemahan kosong dari AI.');
+
+  return safeSubs.map((s, idx) => ({
+    id: s.id || `tr_${idx + 1}`,
+    start: s.start,
+    end: s.end,
+    text: cleanSubtitleDisplayText(translated[idx] || s.text),
+  }));
+}
+
 export async function generateSocialCaptionWithAI({
   videoTitle = '',
   clipTitle = '',
@@ -2123,6 +2342,8 @@ function buildProClipperAssFile({
   width,
   height,
   clipDuration,
+  teaserDuration = 0,
+  teaserLabel = '',
 }) {
   const isVertical = height > width;
   const subScale = Math.max(0.75, Math.min(1.35, Number(editConfig.subScale) || 1));
@@ -2130,28 +2351,33 @@ function buildProClipperAssFile({
   const subFontSize = Math.round(width * (isVertical ? 0.058 : 0.046) * subScale);
   const boldSubSize = Math.round(width * (isVertical ? 0.072 : 0.054) * subScale);
   const wmFontSize = Math.round(Math.min(width, height) * 0.024);
+  const camRatio = Math.max(0.28, Math.min(0.48, Number(editConfig.facecamBox?.camRatio) || 0.38));
 
   const titlePos = editConfig.titlePosition || 'auto'; // 'auto' | 'near' | 'hidden'
   const titleTiming = editConfig.titleTiming || (titlePos === 'hidden' ? 'hidden' : 'full'); // 'full' | 'hook3s' | 'hidden'
   const titleY = isVertical
-    ? titlePos === 'near'
-      ? Math.round(height * 0.27)
-      : cropMode === 'fit'
-        ? Math.round(height * 0.19)
-        : Math.round(height * 0.135)
+    ? cropMode === 'gaming_split'
+      ? Math.round(height * 0.09)
+      : titlePos === 'near'
+        ? Math.round(height * 0.27)
+        : cropMode === 'fit'
+          ? Math.round(height * 0.19)
+          : Math.round(height * 0.135)
     : Math.round(height * 0.13);
 
   // Koordinat 1-to-1 sinkron dengan Live Preview Studio (bebas tabrakan judul, @handle, dan UI TikTok/Reels!)
   const subPos = editConfig.subPosition || 'bottom'; // 'top' | 'middle' | 'bottom'
   const subY =
     subPos === 'top'
-      ? Math.round(height * (isVertical ? (cropMode === 'fit' ? 0.39 : 0.26) : 0.2))
+      ? Math.round(height * (isVertical ? (cropMode === 'gaming_split' ? camRatio + 0.08 : cropMode === 'fit' ? 0.39 : 0.26) : 0.2))
       : subPos === 'middle'
-        ? Math.round(height * (isVertical ? 0.51 : 0.5))
+        ? Math.round(height * (isVertical ? (cropMode === 'gaming_split' ? 0.62 : 0.51) : 0.5))
         : isVertical
-          ? cropMode === 'fit'
-            ? Math.round(height * 0.76)
-            : Math.round(height * 0.74)
+          ? cropMode === 'gaming_split'
+            ? Math.round(height * 0.78)
+            : cropMode === 'fit'
+              ? Math.round(height * 0.76)
+              : Math.round(height * 0.74)
           : Math.round(height * 0.85);
 
   const highlightHexMap = {
@@ -2180,9 +2406,19 @@ function buildProClipperAssFile({
   const povStyleLine = `Style: TopTitle,Futura Md BT,${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
   const handleStyleLine = `Style: Handle,Futura Md BT,${Math.round(wmFontSize * 1.15)},&H55FFFFFF,&H55FFFFFF,&H66000000,&H77000000,0,0,0,0,100,100,0.5,0,1,1.6,1.5,5,32,32,0,1`;
   const wmStyleLine = `Style: Watermark,Futura Md BT,${wmFontSize},&H77FFFFFF,&H77FFFFFF,&H44000000,&H66000000,0,0,0,0,100,100,0,0,1,1.5,1,9,32,32,32,1`;
+  const teaserStyleLine = `Style: TeaserTag,Swis721 Blk BT,${Math.round(wmFontSize * 1.25)},&H00FFFFFF,&H00FFFFFF,&H000C58EA,&HAA000000,-1,0,0,0,100,100,1.5,0,3,6,0,5,32,32,0,1`;
 
   const events = [];
   const centerX = Math.round(width / 2);
+
+  // 0) Tag Teaser Hook (jika aktif)
+  if (teaserDuration > 0.5) {
+    const badgeText = escapeAssText(stripEmoji(teaserLabel || 'CUPLIKAN').toUpperCase().slice(0, 22));
+    const badgeY = Math.round(height * (isVertical ? 0.08 : 0.1));
+    events.push(
+      `Dialogue: 3,${formatAssTime(0)},${formatAssTime(teaserDuration)},TeaserTag,,0,0,0,,{\\an5\\pos(${centerX},${badgeY})\\fad(120,180)} ${badgeText} `
+    );
+  }
 
   // 1) Judul Atas (mendukung Sepanjang Klip, Hook 3.5 Detik Awal Saja, atau Disembunyikan)
   const cleanHook = stripEmoji(hookText);
@@ -2192,23 +2428,31 @@ function buildProClipperAssFile({
       .split('\\N')
       .map((part) => escapeAssText(part))
       .join('\\N');
-    const titleEndSec = titleTiming === 'hook3s' ? Math.min(clipDuration, 3.6) : clipDuration;
+    const titleStartSec = teaserDuration > 0.5 ? teaserDuration : 0;
+    const titleEndSec = titleTiming === 'hook3s' ? Math.min(clipDuration, titleStartSec + 3.6) : clipDuration;
     events.push(
-      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(titleEndSec)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(160,280)}${escapedTitle}`
+      `Dialogue: 2,${formatAssTime(titleStartSec)},${formatAssTime(titleEndSec)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(160,280)}${escapedTitle}`
     );
   }
 
-  // 2) Custom Creator Handle (mis. @windahclaus) — selalu tepat di bawah frame 16:9 (68%) agar bebas dari subtitle (76%)!
+  // 2) Custom Creator Handle — bebas dari tabrakan subtitle di semua layout!
   const cleanHandle = stripEmoji(editConfig.creatorHandle || '').slice(0, 32);
   if (cleanHandle) {
-    const handleY = isVertical ? (cropMode === 'fit' ? Math.round(height * 0.68) : Math.round(height * 0.06)) : Math.round(height * 0.93);
+    const handleY = isVertical
+      ? cropMode === 'gaming_split'
+        ? Math.round(height * (camRatio + 0.025))
+        : cropMode === 'fit'
+          ? Math.round(height * 0.68)
+          : Math.round(height * 0.06)
+      : Math.round(height * 0.93);
     events.push(
       `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},Handle,,0,0,0,,{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`
     );
   }
 
-  // 3) Subtitles (sudah di-scale sesuai speed di pemanggil!)
+  // 3) Subtitles (mendukung Karaoke Word-by-Word dari Whisper / auto-distribute!)
   const safeSubs = subtitleStyle !== 'none' ? normalizeTimelineCues(subtitles || []) : [];
+  const useKaraoke = Boolean(editConfig.karaokeMode) || subtitleStyle === 'hormozi' || subtitleStyle === 'neon';
 
   for (const sub of safeSubs) {
     const start = sub.start;
@@ -2244,6 +2488,53 @@ function buildProClipperAssFile({
       continue;
     }
 
+    // Jika karaoke aktif (atau gaya hormozi/neon), sorot kata-demi-kata dengan timestamp asli Whisper atau distribusi rata!
+    if (useKaraoke) {
+      const isUpper = subtitleStyle !== 'pov' && subtitleStyle !== 'minimal';
+      const timedWords =
+        Array.isArray(sub.words) && sub.words.length > 0
+          ? sub.words
+              .map((w) => ({
+                word: stripEmoji(String(w.word || '')),
+                start: Math.max(start, Number(w.start) || start),
+                end: Math.min(end, Math.max((Number(w.start) || start) + 0.06, Number(w.end) || end)),
+              }))
+              .filter((w) => w.word)
+          : (() => {
+              const splitW = rawText.split(/\s+/).filter(Boolean);
+              const wDur = (end - start) / Math.max(1, splitW.length);
+              return splitW.map((w, i) => ({
+                word: w,
+                start: start + i * wDur,
+                end: i === splitW.length - 1 ? end : start + (i + 1) * wDur,
+              }));
+            })();
+
+      const groupSize = timedWords.length <= 4 ? timedWords.length : 3;
+      for (let g = 0; g < timedWords.length; g += groupSize) {
+        const grp = timedWords.slice(g, g + groupSize);
+        for (let wIdx = 0; wIdx < grp.length; wIdx++) {
+          const wStart = grp[wIdx].start;
+          const wEnd = wIdx === grp.length - 1 ? (timedWords[g + groupSize]?.start ?? grp[wIdx].end) : grp[wIdx + 1].start;
+          const safeEnd = Math.max(wStart + 0.06, Math.min(end, wEnd));
+          const renderedLine = grp
+            .map((item, idx) => {
+              const displayWord = isUpper ? item.word.toUpperCase() : item.word;
+              const safeWord = escapeAssText(displayWord);
+              if (idx === wIdx) {
+                return `{\\1c${chosenHighlightHex}\\fscx110\\fscy110\\t(0,65,\\fscx100\\fscy100)}${safeWord}{\\r}`;
+              }
+              return safeWord;
+            })
+            .join(' ');
+          events.push(
+            `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(safeEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5}${renderedLine}`
+          );
+        }
+      }
+      continue;
+    }
+
     if (subtitleStyle === 'podcast_clean') {
       const balanced = balanceWrapLines(rawText.toUpperCase(), isVertical ? 24 : 36)
         .split('\\N')
@@ -2255,47 +2546,13 @@ function buildProClipperAssFile({
       continue;
     }
 
-    if (subtitleStyle === 'minimal' || subtitleStyle === 'pov') {
-      const balanced = balanceWrapLines(rawText, isVertical ? 22 : 34)
-        .split('\\N')
-        .map((part) => escapeAssText(part))
-        .join('\\N');
-      events.push(
-        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.6\\fscx95\\fscy95\\t(0,65,\\fscx100\\fscy100)}${balanced}`
-      );
-      continue;
-    }
-
-    const allWords = rawText.split(/\s+/).filter(Boolean);
-    const groupSize = allWords.length <= 3 ? allWords.length : 3;
-    const groups = [];
-    for (let i = 0; i < allWords.length; i += groupSize) {
-      groups.push(allWords.slice(i, i + groupSize));
-    }
-
-    let cursor = start;
-    const totalDur = end - start;
-    for (const grp of groups) {
-      const grpDur = (grp.length / allWords.length) * totalDur;
-      const wordDur = grpDur / grp.length;
-      for (let wIdx = 0; wIdx < grp.length; wIdx++) {
-        const wStart = cursor + wIdx * wordDur;
-        const wEnd = wIdx === grp.length - 1 ? cursor + grpDur : cursor + (wIdx + 1) * wordDur;
-        const renderedLine = grp
-          .map((word, idx) => {
-            const safeWord = escapeAssText(word.toUpperCase());
-            if (idx === wIdx) {
-              return `{\\1c${chosenHighlightHex}\\fscx112\\fscy112\\t(0,70,\\fscx100\\fscy100)}${safeWord}{\\r}`;
-            }
-            return safeWord;
-          })
-          .join(' ');
-        events.push(
-          `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(wEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5}${renderedLine}`
-        );
-      }
-      cursor += grpDur;
-    }
+    const balanced = balanceWrapLines(rawText, isVertical ? 22 : 34)
+      .split('\\N')
+      .map((part) => escapeAssText(part))
+      .join('\\N');
+    events.push(
+      `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.6\\fscx95\\fscy95\\t(0,65,\\fscx100\\fscy100)}${balanced}`
+    );
   }
 
   if (watermark) {
@@ -2320,6 +2577,7 @@ ${mainStyleLine}
 ${povStyleLine}
 ${handleStyleLine}
 ${wmStyleLine}
+${teaserStyleLine}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2343,6 +2601,138 @@ function getColorFilterExpr(preset) {
   }
 }
 
+async function buildMagicCutSource({ inputPath, startSec, durationSec, alreadySliced, hasAudio }) {
+  if (!hasAudio || durationSec < 5) return null;
+  const detectArgs = ['-y'];
+  if (!alreadySliced) detectArgs.push('-ss', String(startSec), '-t', String(durationSec));
+  else detectArgs.push('-t', String(durationSec));
+  detectArgs.push('-i', inputPath, '-af', 'silencedetect=noise=-32dB:d=0.65', '-f', 'null', '-');
+
+  const { stderr } = await runProcess(FFMPEG_BIN, detectArgs, { timeoutMs: 45000 });
+  const silStarts = [...stderr.matchAll(/silence_start:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+  const silEnds = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+  if (silStarts.length === 0) return null;
+
+  const pad = 0.12;
+  const rawKeep = [];
+  let cursor = 0;
+  for (let i = 0; i < silStarts.length; i++) {
+    const sStart = Math.max(0, silStarts[i]);
+    const sEnd = Math.min(durationSec, silEnds[i] ?? durationSec);
+    if (sStart - cursor > 0.25) {
+      rawKeep.push({ start: Math.max(0, cursor - pad), end: Math.min(durationSec, sStart + pad) });
+    }
+    cursor = sEnd;
+  }
+  if (durationSec - cursor > 0.25) {
+    rawKeep.push({ start: Math.max(0, cursor - pad), end: durationSec });
+  }
+
+  // Merge adjacent segments if close (<0.22s)
+  const merged = [];
+  for (const seg of rawKeep) {
+    const prev = merged[merged.length - 1];
+    if (prev && seg.start <= prev.end + 0.22) {
+      prev.end = Math.max(prev.end, seg.end);
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  if (merged.length < 2 || merged.length > 24) return null;
+
+  const keptDur = merged.reduce((acc, s) => acc + (s.end - s.start), 0);
+  if (durationSec - keptDur < 0.65 || keptDur < 2) return null;
+
+  const tempOut = path.join(SUBS_DIR, `mcut_${crypto.randomBytes(6).toString('hex')}.mp4`);
+  const fParts = [];
+  const concatInputs = [];
+  const baseOffset = alreadySliced ? 0 : startSec;
+
+  merged.forEach((seg, idx) => {
+    const a = (baseOffset + seg.start).toFixed(3);
+    const b = (baseOffset + seg.end).toFixed(3);
+    fParts.push(`[0:v]trim=start=${a}:end=${b},setpts=PTS-STARTPTS[v${idx}]`);
+    fParts.push(`[0:a]atrim=start=${a}:end=${b},asetpts=PTS-STARTPTS[a${idx}]`);
+    concatInputs.push(`[v${idx}][a${idx}]`);
+  });
+  fParts.push(`${concatInputs.join('')}concat=n=${merged.length}:v=1:a=1[vout][aout]`);
+
+  await runProcess(
+    FFMPEG_BIN,
+    [
+      '-y',
+      '-i',
+      inputPath,
+      '-filter_complex',
+      fParts.join(';'),
+      '-map',
+      '[vout]',
+      '-map',
+      '[aout]',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '18',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      tempOut,
+    ],
+    { timeoutMs: 120000 }
+  );
+
+  // Fungsi pemetaan timestamp lama -> timestamp baru setelah jeda hening dibuang
+  const mapTime = (t) => {
+    let acc = 0;
+    for (const seg of merged) {
+      if (t <= seg.start) return acc;
+      if (t <= seg.end) return acc + (t - seg.start);
+      acc += seg.end - seg.start;
+    }
+    return acc;
+  };
+
+  return { tempPath: tempOut, keptDuration: keptDur, mapTime };
+}
+
+async function buildTeaserPrependedSource({ inputPath, startSec, durationSec, alreadySliced, hasAudio, teaserStart, teaserDur }) {
+  const tempOut = path.join(SUBS_DIR, `teaser_${crypto.randomBytes(6).toString('hex')}.mp4`);
+  const base = alreadySliced ? 0 : startSec;
+  const tStart = Math.max(0, Math.min(durationSec - teaserDur, teaserStart));
+  const tA = (base + tStart).toFixed(3);
+  const tB = (base + tStart + teaserDur).toFixed(3);
+  const mA = base.toFixed(3);
+  const mB = (base + durationSec).toFixed(3);
+
+  const fParts = [
+    `[0:v]trim=start=${tA}:end=${tB},setpts=PTS-STARTPTS[tv]`,
+    `[0:v]trim=start=${mA}:end=${mB},setpts=PTS-STARTPTS[mv]`,
+  ];
+  const args = ['-y', '-i', inputPath];
+
+  if (hasAudio) {
+    fParts.push(
+      `[0:a]atrim=start=${tA}:end=${tB},asetpts=PTS-STARTPTS[ta]`,
+      `[0:a]atrim=start=${mA}:end=${mB},asetpts=PTS-STARTPTS[ma]`,
+      `[tv][ta][mv][ma]concat=n=2:v=1:a=1[vout][aout]`
+    );
+    args.push('-filter_complex', fParts.join(';'), '-map', '[vout]', '-map', '[aout]');
+  } else {
+    fParts.push(`[tv][mv]concat=n=2:v=1:a=0[vout]`);
+    args.push('-filter_complex', fParts.join(';'), '-map', '[vout]');
+  }
+
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18');
+  if (hasAudio) args.push('-c:a', 'aac', '-b:a', '160k');
+  args.push(tempOut);
+
+  await runProcess(FFMPEG_BIN, args, { timeoutMs: 120000 });
+  return tempOut;
+}
+
 export async function renderClipVideo({
   clipId,
   inputPath,
@@ -2360,9 +2750,8 @@ export async function renderClipVideo({
   alreadySliced = false,
 }) {
   const safeStart = Math.max(0, Number(startSec) || 0);
-  const rawDuration = Math.max(1, (Number(endSec) || safeStart + 5) - safeStart);
+  let rawDuration = Math.max(1, (Number(endSec) || safeStart + 5) - safeStart);
   const speed = Math.max(0.75, Math.min(1.5, Number(editConfig.speed) || 1));
-  const outDuration = Math.max(0.8, rawDuration / speed);
   const { w, h } = getTargetDimensions(aspectRatio);
 
   let hasAudio = true;
@@ -2373,136 +2762,310 @@ export async function renderClipVideo({
     hasAudio = true;
   }
 
-  // Sesuaikan timestamp subtitle dengan subOffsetSec + kecepatan video agar 100% sinkron!
-  const subOffsetSec = Math.max(-5, Math.min(5, Number(editConfig.subOffsetSec) || 0));
-  const speedSyncedSubs = (subtitles || [])
-    .map((s) => ({
-      ...s,
-      start: Math.max(0, Math.round(((Number(s.start || 0) + subOffsetSec) / speed) * 100) / 100),
-      end: Math.max(0.1, Math.round(((Number(s.end || 0) + subOffsetSec) / speed) * 100) / 100),
-    }))
-    .filter((s) => s.end > s.start + 0.08 && s.start < outDuration);
+  const tempFiles = [];
+  let effectiveInput = inputPath;
+  let effectiveSliced = alreadySliced;
+  let workingSubs = Array.isArray(subtitles) ? subtitles : [];
+  let teaserDurationOut = 0;
 
-  const assContent = buildProClipperAssFile({
-    subtitles: speedSyncedSubs,
-    subtitleStyle,
-    hookText,
-    cropMode,
-    watermark,
-    editConfig,
-    width: w,
-    height: h,
-    clipDuration: outDuration,
-  });
+  try {
+    // 1) Magic Cut (Auto-Hapus Jeda Hening)
+    if (editConfig.removeSilence) {
+      try {
+        const mc = await buildMagicCutSource({
+          inputPath: effectiveInput,
+          startSec: safeStart,
+          durationSec: rawDuration,
+          alreadySliced: effectiveSliced,
+          hasAudio,
+        });
+        if (mc) {
+          tempFiles.push(mc.tempPath);
+          effectiveInput = mc.tempPath;
+          effectiveSliced = true;
+          rawDuration = mc.keptDuration;
+          workingSubs = workingSubs.map((s) => ({
+            ...s,
+            start: Math.round(mc.mapTime(Number(s.start) || 0) * 100) / 100,
+            end: Math.round(mc.mapTime(Number(s.end) || 0) * 100) / 100,
+            words: Array.isArray(s.words)
+              ? s.words.map((wd) => ({
+                  ...wd,
+                  start: Math.round(mc.mapTime(Number(wd.start) || 0) * 100) / 100,
+                  end: Math.round(mc.mapTime(Number(wd.end) || 0) * 100) / 100,
+                }))
+              : undefined,
+          }));
+        }
+      } catch (err) {
+        console.warn('[CobaKlip Magic Cut skipped]:', err.message);
+      }
+    }
 
-  let assFilePath = null;
-  if (assContent) {
-    assFilePath = path.join(SUBS_DIR, `${clipId}.ass`);
-    fs.writeFileSync(assFilePath, assContent, 'utf8');
-  }
+    // 2) Teaser Hook 3–5 Detik di Depan (Cuplikan Klimaks)
+    const ht = editConfig.hookTeaser;
+    if (ht?.enabled && rawDuration >= 8) {
+      const tDur = Math.max(2, Math.min(5, Number(ht.durationSec) || 3.5));
+      const tStart = Math.max(0, Math.min(rawDuration - tDur, Number(ht.startSec) || rawDuration * 0.55));
+      try {
+        const mergedPath = await buildTeaserPrependedSource({
+          inputPath: effectiveInput,
+          startSec: safeStart,
+          durationSec: rawDuration,
+          alreadySliced: effectiveSliced,
+          hasAudio,
+          teaserStart: tStart,
+          teaserDur: tDur,
+        });
+        tempFiles.push(mergedPath);
+        effectiveInput = mergedPath;
+        effectiveSliced = true;
+        rawDuration = rawDuration + tDur;
+        teaserDurationOut = tDur / speed;
+        workingSubs = workingSubs.map((s) => ({
+          ...s,
+          start: (Number(s.start) || 0) + tDur,
+          end: (Number(s.end) || 0) + tDur,
+          words: Array.isArray(s.words)
+            ? s.words.map((wd) => ({
+                ...wd,
+                start: (Number(wd.start) || 0) + tDur,
+                end: (Number(wd.end) || 0) + tDur,
+              }))
+            : undefined,
+        }));
+      } catch (err) {
+        console.warn('[CobaKlip Teaser Hook skipped]:', err.message);
+      }
+    }
 
-  const assFilter = assFilePath ? `ass='${escapeFfmpegFilterPath(assFilePath)}'` : null;
-  const colorGrade = getColorFilterExpr(editConfig.colorPreset || 'crisp');
-  const mirrorFilter = editConfig.mirror ? ',hflip' : '';
-  const speedFilter = speed !== 1 ? `,setpts=PTS/${speed.toFixed(3)}` : '';
-  const vignetteFilter = editConfig.vignette ? ',vignette=PI/4.6' : '';
-  const letterboxFilter = editConfig.letterbox
-    ? `,drawbox=x=0:y=0:w=iw:h=ih*0.09:color=black@1:t=fill,drawbox=x=0:y=ih*0.91:w=iw:h=ih*0.09:color=black@1:t=fill`
-    : '';
-  const fadeFilter =
-    editConfig.fadeInOut !== false
-      ? `,fade=t=in:st=0:d=0.2,fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`
+    const outDuration = Math.max(0.8, rawDuration / speed);
+
+    // Sesuaikan timestamp subtitle dengan subOffsetSec + kecepatan video agar 100% sinkron!
+    const subOffsetSec = Math.max(-5, Math.min(5, Number(editConfig.subOffsetSec) || 0));
+    const speedSyncedSubs = workingSubs
+      .map((s) => ({
+        ...s,
+        start: Math.max(0, Math.round(((Number(s.start || 0) + subOffsetSec) / speed) * 100) / 100),
+        end: Math.max(0.1, Math.round(((Number(s.end || 0) + subOffsetSec) / speed) * 100) / 100),
+        words: Array.isArray(s.words)
+          ? s.words.map((wd) => ({
+              ...wd,
+              start: Math.max(0, Math.round(((Number(wd.start || 0) + subOffsetSec) / speed) * 100) / 100),
+              end: Math.max(0.06, Math.round(((Number(wd.end || 0) + subOffsetSec) / speed) * 100) / 100),
+            }))
+          : undefined,
+      }))
+      .filter((s) => s.end > s.start + 0.08 && s.start < outDuration);
+
+    const assContent = buildProClipperAssFile({
+      subtitles: speedSyncedSubs,
+      subtitleStyle,
+      hookText,
+      cropMode,
+      watermark,
+      editConfig,
+      width: w,
+      height: h,
+      clipDuration: outDuration,
+      teaserDuration: teaserDurationOut,
+      teaserLabel: ht?.label || 'CUPLIKAN',
+    });
+
+    let assFilePath = null;
+    if (assContent) {
+      assFilePath = path.join(SUBS_DIR, `${clipId}.ass`);
+      fs.writeFileSync(assFilePath, assContent, 'utf8');
+    }
+
+    const assFilter = assFilePath ? `ass='${escapeFfmpegFilterPath(assFilePath)}'` : null;
+    const colorGrade = getColorFilterExpr(editConfig.colorPreset || 'crisp');
+    const mirrorFilter = editConfig.mirror ? ',hflip' : '';
+    const speedFilter = speed !== 1 ? `,setpts=PTS/${speed.toFixed(3)}` : '';
+    const vignetteFilter = editConfig.vignette ? ',vignette=PI/4.6' : '';
+    const letterboxFilter = editConfig.letterbox
+      ? `,drawbox=x=0:y=0:w=iw:h=ih*0.09:color=black@1:t=fill,drawbox=x=0:y=ih*0.91:w=iw:h=ih*0.09:color=black@1:t=fill`
       : '';
+    const fadeFilter =
+      editConfig.fadeInOut !== false
+        ? `,fade=t=in:st=0:d=0.2,fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`
+        : '';
 
-  const cameraStyle = editConfig.cameraStyle || (enableZoom ? 'punch_zoom' : 'static');
-  const motionZoomExpr = (tw, th) => {
-    if (cameraStyle === 'ken_burns') {
-      return `,scale=w='trunc(iw*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
-    }
-    if (cameraStyle === 'punch_zoom' || enableZoom) {
-      return `,scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.06)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.06)/2)*2':eval=frame,crop=${tw}:${th}`;
-    }
-    return '';
-  };
+    const cameraStyle = editConfig.cameraStyle || (enableZoom ? 'punch_zoom' : 'static');
+    const motionZoomExpr = (tw, th) => {
+      if (cameraStyle === 'ken_burns') {
+        return `,scale=w='trunc(iw*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
+      }
+      if (cameraStyle === 'punch_zoom' || enableZoom) {
+        return `,scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.06)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.06)/2)*2':eval=frame,crop=${tw}:${th}`;
+      }
+      return '';
+    };
 
-  // Progress bar warna sesuai highlightColor (di-overlay mulus per frame)
-  const barHexMap = {
-    yellow: '0xFFE600',
-    white: '0xFFFFFF',
-    green: '0x8CF73E',
-    red: '0xFF4D5E',
-    cyan: '0x38BDF8',
-  };
-  const barColor = barHexMap[editConfig.highlightColor] || '0xFFFFFF';
-  const postChain = `${speedFilter}${vignetteFilter}${letterboxFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}`;
+    const barHexMap = {
+      yellow: '0xFFE600',
+      white: '0xFFFFFF',
+      green: '0x8CF73E',
+      red: '0xFF4D5E',
+      cyan: '0x38BDF8',
+    };
+    const barColor = barHexMap[editConfig.highlightColor] || '0xEA580C';
+    const postChain = `${speedFilter}${vignetteFilter}${letterboxFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}`;
+
+    const args = ['-y'];
+    if (!effectiveSliced) {
+      args.push('-ss', String(safeStart), '-t', String(rawDuration));
+    } else {
+      args.push('-t', String(rawDuration));
+    }
+    args.push('-i', effectiveInput);
+
+    let baseGraph = '';
+    if (cropMode === 'gaming_split' && h > w) {
+      // GAMING MODE (Facecam Atas + Gameplay Bawah dengan kotak facecam custom!)
+      const fb = editConfig.facecamBox || {};
+      const bx = Math.max(0, Math.min(0.85, Number(fb.x ?? 0.72)));
+      const by = Math.max(0, Math.min(0.85, Number(fb.y ?? 0.66)));
+      const bw = Math.max(0.12, Math.min(1 - bx, Number(fb.w ?? 0.26)));
+      const bh = Math.max(0.12, Math.min(1 - by, Number(fb.h ?? 0.30)));
+      const camRatio = Math.max(0.28, Math.min(0.48, Number(fb.camRatio ?? 0.38)));
+      const camH = Math.floor((h * camRatio) / 2) * 2;
+      const gameH = h - camH;
+
+      baseGraph = [
+        `[0:v]split=2[vcam][vgame]`,
+        `[vcam]crop=w='trunc(iw*${bw.toFixed(4)}/2)*2':h='trunc(ih*${bh.toFixed(4)}/2)*2':x='trunc(iw*${bx.toFixed(4)})':y='trunc(ih*${by.toFixed(4)})',scale=${w}:${camH}:force_original_aspect_ratio=increase,crop=${w}:${camH},${colorGrade}${mirrorFilter}[gcam]`,
+        `[vgame]scale=${w}:${gameH}:force_original_aspect_ratio=increase,crop=${w}:${gameH},${colorGrade}${mirrorFilter}[ggame]`,
+        `[gcam][ggame]vstack=inputs=2,drawbox=x=0:y=${camH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`,
+      ].join(';');
+    } else if (cameraStyle === 'auto_podcast' && h > w) {
+      const halfH = Math.floor(h / 2);
+      baseGraph = [
+        `[0:v]split=4[vl][vr][cl][cr]`,
+        `[vl]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[top]`,
+        `[vr]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[bot]`,
+        `[top][bot]vstack=inputs=2[camsplit]`,
+        `[cl]crop=iw/2:ih:0:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camleft]`,
+        `[cr]crop=iw/2:ih:iw/2:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camright]`,
+        `[camsplit][camleft]overlay=0:0:enable='between(mod(t,13.5),4.5,9.0)'[sw1]`,
+        `[sw1][camright]overlay=0:0:enable='gte(mod(t,13.5),9.0)'${postChain}[vpre]`,
+      ].join(';');
+    } else if (cropMode === 'fit') {
+      baseGraph = `[0:v]split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=42:12,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${motionZoomExpr(w, h)}${postChain}[vpre]`;
+    } else if (cropMode === 'split' && h > w) {
+      const halfH = Math.floor(h / 2);
+      baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2${postChain}[vpre]`;
+    } else {
+      let cropExpr = `crop=${w}:${h}`;
+      if (cropMode === 'left') {
+        cropExpr = `crop=${w}:${h}:0:(ih-${h})/2`;
+      } else if (cropMode === 'right') {
+        cropExpr = `crop=${w}:${h}:iw-${w}:(ih-${h})/2`;
+      }
+      baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
+    }
+
+    if (editConfig.progressBar) {
+      const barH = Math.max(6, Math.round(h * 0.005));
+      const fullGraph = `${baseGraph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
+      args.push('-filter_complex', fullGraph, '-map', '[vout]');
+    } else {
+      args.push('-filter_complex', baseGraph, '-map', '[vpre]');
+    }
+    if (hasAudio) args.push('-map', '0:a?');
+
+    args.push('-r', '30', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p');
+
+    if (hasAudio) {
+      const afParts = [];
+      if (speed !== 1) afParts.push(`atempo=${speed.toFixed(3)}`);
+      if (editConfig.voiceBoost !== false) {
+        afParts.push('highpass=f=70', 'acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120', 'dynaudnorm=f=150:g=15:p=0.92');
+      }
+      if (editConfig.fadeInOut !== false) {
+        afParts.push('afade=t=in:st=0:d=0.18', `afade=t=out:st=${Math.max(0.25, outDuration - 0.2).toFixed(2)}:d=0.2`);
+      }
+      if (afParts.length > 0) {
+        args.push('-af', afParts.join(','));
+      }
+      args.push('-c:a', 'aac', '-b:a', '160k');
+    } else {
+      args.push('-an');
+    }
+
+    // Metadata MP4 Custom (Author / Copyright)
+    const metaAuthor = stripEmoji(editConfig.metaAuthor || editConfig.creatorHandle || 'CobaKlip Creator').slice(0, 64);
+    const metaCopyright = stripEmoji(editConfig.metaCopyright || '').slice(0, 80);
+    args.push('-metadata', `artist=${metaAuthor}`);
+    if (metaCopyright) args.push('-metadata', `copyright=${metaCopyright}`);
+    args.push('-metadata', 'comment=Edited with CobaKlip Studio');
+
+    args.push('-movflags', '+faststart', outputPath);
+
+    await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+    return outputPath;
+  } finally {
+    for (const tf of tempFiles) {
+      if (tf && fs.existsSync(tf)) {
+        try {
+          fs.unlinkSync(tf);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Kompilasi Gabung Multi-Klip: Menyatukan 2–10 MP4 hasil render menjadi 1 video kompilasi utuh!
+ */
+export async function compileClipsVideo({ inputPaths, outputPath, metaAuthor = '', metaCopyright = '' }) {
+  const validPaths = (inputPaths || []).filter((p) => p && fs.existsSync(p));
+  if (validPaths.length < 2) {
+    throw new Error('Pilih minimal 2 klip yang sudah dirender untuk digabungkan.');
+  }
 
   const args = ['-y'];
-  if (!alreadySliced) {
-    args.push('-ss', String(safeStart), '-t', String(rawDuration));
-  } else {
-    args.push('-t', String(rawDuration));
-  }
-  args.push('-i', inputPath);
-
-  let baseGraph = '';
-  if (cameraStyle === 'auto_podcast' && h > w) {
-    // MULTI-CAM PODCAST CUT: Bergantian otomatis Split Atas-Bawah -> Close-Up Kiri -> Close-Up Kanan setiap 4.5 detik!
-    const halfH = Math.floor(h / 2);
-    baseGraph = [
-      `[0:v]split=4[vl][vr][cl][cr]`,
-      `[vl]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[top]`,
-      `[vr]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[bot]`,
-      `[top][bot]vstack=inputs=2[camsplit]`,
-      `[cl]crop=iw/2:ih:0:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camleft]`,
-      `[cr]crop=iw/2:ih:iw/2:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camright]`,
-      `[camsplit][camleft]overlay=0:0:enable='between(mod(t,13.5),4.5,9.0)'[sw1]`,
-      `[sw1][camright]overlay=0:0:enable='gte(mod(t,13.5),9.0)'${postChain}[vpre]`,
-    ].join(';');
-  } else if (cropMode === 'fit') {
-    baseGraph = `[0:v]split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=42:12,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${motionZoomExpr(w, h)}${postChain}[vpre]`;
-  } else if (cropMode === 'split' && h > w) {
-    const halfH = Math.floor(h / 2);
-    baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2${postChain}[vpre]`;
-  } else {
-    let cropExpr = `crop=${w}:${h}`;
-    if (cropMode === 'left') {
-      cropExpr = `crop=${w}:${h}:0:(ih-${h})/2`;
-    } else if (cropMode === 'right') {
-      cropExpr = `crop=${w}:${h}:iw-${w}:(ih-${h})/2`;
-    }
-    baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
+  for (const p of validPaths) {
+    args.push('-i', p);
   }
 
-  if (editConfig.progressBar) {
-    const barH = Math.max(6, Math.round(h * 0.005));
-    const fullGraph = `${baseGraph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
-    args.push('-filter_complex', fullGraph, '-map', '[vout]');
-  } else {
-    args.push('-filter_complex', baseGraph, '-map', '[vpre]');
-  }
-  if (hasAudio) args.push('-map', '0:a?');
+  const fParts = [];
+  const concatRefs = [];
+  validPaths.forEach((_, idx) => {
+    fParts.push(
+      `[${idx}:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,format=yuv420p,setsar=1[v${idx}]`
+    );
+    fParts.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo[a${idx}]`);
+    concatRefs.push(`[v${idx}][a${idx}]`);
+  });
+  fParts.push(`${concatRefs.join('')}concat=n=${validPaths.length}:v=1:a=1[vout][aout]`);
 
-  args.push('-r', '30', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p');
-
-  if (hasAudio) {
-    const afParts = [];
-    if (speed !== 1) afParts.push(`atempo=${speed.toFixed(3)}`);
-    if (editConfig.voiceBoost !== false) {
-      afParts.push('highpass=f=70', 'acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120', 'dynaudnorm=f=150:g=15:p=0.92');
-    }
-    if (editConfig.fadeInOut !== false) {
-      afParts.push('afade=t=in:st=0:d=0.18', `afade=t=out:st=${Math.max(0.25, outDuration - 0.2).toFixed(2)}:d=0.2`);
-    }
-    if (afParts.length > 0) {
-      args.push('-af', afParts.join(','));
-    }
-    args.push('-c:a', 'aac', '-b:a', '160k');
-  } else {
-    args.push('-an');
-  }
-
+  args.push(
+    '-filter_complex',
+    fParts.join(';'),
+    '-map',
+    '[vout]',
+    '-map',
+    '[aout]',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'fast',
+    '-crf',
+    '19',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '160k'
+  );
+  if (metaAuthor) args.push('-metadata', `artist=${stripEmoji(metaAuthor).slice(0, 64)}`);
+  if (metaCopyright) args.push('-metadata', `copyright=${stripEmoji(metaCopyright).slice(0, 80)}`);
   args.push('-movflags', '+faststart', outputPath);
 
-  await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+  await runProcess(FFMPEG_BIN, args, { timeoutMs: 300000 });
   return outputPath;
 }

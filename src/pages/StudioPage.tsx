@@ -2,12 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   Copy,
   Download,
   FileText,
   Film,
+  Gamepad2,
+  Globe,
+  Layers,
   Loader2,
+  Mic,
   Pause,
   Play,
   Plus,
@@ -15,6 +20,7 @@ import {
   RotateCcw,
   RotateCw,
   Save,
+  Scissors,
   Search,
   Trash2,
   Volume2,
@@ -24,7 +30,10 @@ import { api, formatDurationShort, formatTimecode } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
 import { UserMenu } from '../components/UserMenu';
-import type { Clip, EditConfig, Project, SubtitleLine, TranscriptCue, User } from '../types';
+import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, SubtitleLine, TranscriptCue, User } from '../types';
+
+const DEFAULT_FACECAM: FacecamBox = { x: 0.72, y: 0.66, w: 0.26, h: 0.3, camRatio: 0.38 };
+const DEFAULT_TEASER: HookTeaser = { enabled: false, startSec: 12, durationSec: 3.5, label: 'CUPLIKAN' };
 
 const DEFAULT_EDIT_CONFIG: EditConfig = {
   colorPreset: 'crisp',
@@ -33,13 +42,20 @@ const DEFAULT_EDIT_CONFIG: EditConfig = {
   subPosition: 'bottom',
   subOffsetSec: 0,
   highlightColor: 'yellow',
+  karaokeMode: false,
+  autoEmoji: false,
   titlePosition: 'auto',
   titleTiming: 'full',
   cameraStyle: 'static',
+  facecamBox: DEFAULT_FACECAM,
+  hookTeaser: DEFAULT_TEASER,
+  removeSilence: false,
   vignette: false,
   progressBar: false,
   letterbox: false,
   creatorHandle: '',
+  metaAuthor: '',
+  metaCopyright: '',
   mirror: false,
   fadeInOut: true,
   voiceBoost: true,
@@ -64,6 +80,25 @@ const SMART_PRESETS: Array<{
       subPosition: 'bottom',
       colorPreset: 'cinema',
       vignette: true,
+      progressBar: false,
+      letterbox: false,
+      speed: 1,
+    },
+  },
+  {
+    id: 'gaming_split',
+    label: 'Gaming Split',
+    sub: 'Facecam + Game',
+    patch: { aspect_ratio: '9:16', crop_mode: 'gaming_split', subtitle_style: 'hormozi', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      karaokeMode: true,
+      titleTiming: 'hook3s',
+      titlePosition: 'auto',
+      subPosition: 'bottom',
+      highlightColor: 'yellow',
+      colorPreset: 'vivid',
+      vignette: false,
       progressBar: false,
       letterbox: false,
       speed: 1,
@@ -192,6 +227,17 @@ export function StudioPage() {
   const [reanalyzeFocus, setReanalyzeFocus] = useState<'auto' | 'funny' | 'informative' | 'debate'>('auto');
   const [reanalyzeLength, setReanalyzeLength] = useState<'auto' | 'short' | 'medium' | 'long' | 'xl'>('auto');
   const [reanalyzePrompt, setReanalyzePrompt] = useState('');
+  const [reanalyzeStartMin, setReanalyzeStartMin] = useState('');
+  const [reanalyzeEndMin, setReanalyzeEndMin] = useState('');
+
+  const [whispering, setWhispering] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [applyingAllStyle, setApplyingAllStyle] = useState(false);
+  const [batchRenderProgress, setBatchRenderProgress] = useState<string | null>(null);
+  const [compiling, setCompiling] = useState(false);
+  const [compiledUrl, setCompiledUrl] = useState<string | null>(null);
+  const [brandKitName, setBrandKitName] = useState('');
+  const [savingBrandKit, setSavingBrandKit] = useState(false);
 
   const [viewMode, setViewMode] = useState<'edit' | 'rendered'>('edit');
   const [playing, setPlaying] = useState(false);
@@ -493,6 +539,8 @@ export function StudioPage() {
     setReanalyzing(true);
     setError('');
     try {
+      const sMin = Number(reanalyzeStartMin);
+      const eMin = Number(reanalyzeEndMin);
       const res = await api.post<{
         clips: Clip[];
         project?: Project;
@@ -502,6 +550,8 @@ export function StudioPage() {
         clipFocus: reanalyzeFocus,
         clipLength: reanalyzeLength,
         customPrompt: reanalyzePrompt.trim(),
+        scanStartSec: Number.isFinite(sMin) && sMin > 0 ? sMin * 60 : 0,
+        scanEndSec: Number.isFinite(eMin) && eMin > 0 ? eMin * 60 : 0,
         replaceExisting: true,
       });
       if (res.project) {
@@ -520,6 +570,171 @@ export function StudioPage() {
       setError(err.message || 'Gagal menganalisis ulang.');
     } finally {
       setReanalyzing(false);
+    }
+  };
+
+  const handleWhisperTranscribe = async () => {
+    if (!draft) return;
+    setWhispering(true);
+    setError('');
+    try {
+      if (dirty) await handleSave();
+      const res = await api.post<{ clip: Clip; modelUsed?: string }>(`/api/clips/${draft.id}/whisper`, {
+        language: 'id',
+      });
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setDirty(false);
+      updateEditConfig({ subOffsetSec: 0, karaokeMode: true });
+      showToast(`Transkrip per kata selesai (${res.modelUsed || 'Groq Whisper'}).`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal menjalankan transkrip Groq Whisper.');
+    } finally {
+      setWhispering(false);
+    }
+  };
+
+  const handleTranslateSubtitles = async (targetLang: 'en' | 'id') => {
+    if (!draft) return;
+    setTranslating(true);
+    setError('');
+    try {
+      const res = await api.post<{ clip: Clip }>(`/api/clips/${draft.id}/translate`, {
+        targetLang,
+        subtitles: draft.subtitles,
+      });
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setDirty(false);
+      showToast(targetLang === 'en' ? 'Subtitle diterjemahkan ke Inggris.' : 'Subtitle diterjemahkan ke Indonesia.');
+    } catch (err: any) {
+      setError(err.message || 'Gagal menerjemahkan subtitle.');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleApplyStyleToAll = async () => {
+    if (!project || !draft) return;
+    setApplyingAllStyle(true);
+    setError('');
+    try {
+      const res = await api.post<{ clips: Clip[] }>(`/api/projects/${project.id}/apply-style`, {
+        aspect_ratio: draft.aspect_ratio,
+        crop_mode: draft.crop_mode,
+        subtitle_style: draft.subtitle_style,
+        edit_config: editCfg,
+      });
+      setClips(res.clips);
+      const updatedCurrent = res.clips.find((c) => c.id === draft.id);
+      if (updatedCurrent) setDraft(updatedCurrent);
+      setDirty(false);
+      showToast(`Gaya & layout diterapkan ke semua ${res.clips.length} klip.`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal menerapkan gaya ke semua klip.');
+    } finally {
+      setApplyingAllStyle(false);
+    }
+  };
+
+  const handleSaveBrandKit = async () => {
+    if (!draft || !brandKitName.trim()) return;
+    setSavingBrandKit(true);
+    setError('');
+    try {
+      const newKit: BrandKit = {
+        id: `kit_${Date.now()}`,
+        name: brandKitName.trim().slice(0, 32),
+        aspect_ratio: draft.aspect_ratio,
+        crop_mode: draft.crop_mode,
+        subtitle_style: draft.subtitle_style,
+        edit_config: editCfg,
+      };
+      const nextKits = [newKit, ...(user?.brand_kits || [])].slice(0, 10);
+      const res = await api.put<{ user: User }>('/api/account/brand-kits', { brand_kits: nextKits });
+      setUser(res.user);
+      setBrandKitName('');
+      showToast(`Brand Kit "${newKit.name}" tersimpan.`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal menyimpan Brand Kit.');
+    } finally {
+      setSavingBrandKit(false);
+    }
+  };
+
+  const handleApplyBrandKit = (kit: BrandKit) => {
+    if (!draft) return;
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            aspect_ratio: kit.aspect_ratio,
+            crop_mode: kit.crop_mode,
+            subtitle_style: kit.subtitle_style,
+            edit_config: { ...mergeEditConfig(prev.edit_config), ...(kit.edit_config || {}) },
+          }
+        : prev
+    );
+    setDirty(true);
+    showToast(`Brand Kit "${kit.name}" diterapkan.`);
+  };
+
+  const handleDeleteBrandKit = async (kitId: string) => {
+    const nextKits = (user?.brand_kits || []).filter((k) => k.id !== kitId);
+    try {
+      const res = await api.put<{ user: User }>('/api/account/brand-kits', { brand_kits: nextKits });
+      setUser(res.user);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleBatchRender = async () => {
+    const targets = clips.filter((c) => c.status !== 'rendered');
+    if (targets.length === 0) {
+      showToast('Semua klip sudah dirender menjadi MP4.');
+      return;
+    }
+    setError('');
+    for (let i = 0; i < targets.length; i++) {
+      const c = targets[i];
+      setBatchRenderProgress(`Merender ${i + 1}/${targets.length}...`);
+      try {
+        const res = await api.post<{ clip: Clip; user: User }>(`/api/clips/${c.id}/render`);
+        setClips((prev) => prev.map((x) => (x.id === res.clip.id ? res.clip : x)));
+        if (draft?.id === res.clip.id) setDraft(res.clip);
+        if (res.user) setUser(res.user);
+      } catch (err: any) {
+        setError(`Batch render berhenti di klip "${c.title}": ${err.message}`);
+        break;
+      }
+    }
+    setBatchRenderProgress(null);
+    showToast('Batch render selesai.');
+  };
+
+  const handleCompileRendered = async () => {
+    if (!project) return;
+    const renderedIds = sortedClips.filter((c) => c.status === 'rendered' && c.output_url).map((c) => c.id);
+    if (renderedIds.length < 2) {
+      setError('Render minimal 2 klip menjadi MP4 terlebih dahulu untuk membuat video kompilasi.');
+      return;
+    }
+    setCompiling(true);
+    setError('');
+    try {
+      const res = await api.post<{ url: string; clipCount: number }>(`/api/projects/${project.id}/compile`, {
+        clipIds: renderedIds,
+        metaAuthor: editCfg.metaAuthor || editCfg.creatorHandle || user?.name || '',
+        metaCopyright: editCfg.metaCopyright || '',
+      });
+      setCompiledUrl(res.url);
+      setInspectorTab('publish');
+      showToast(`Kompilasi ${res.clipCount} klip selesai dibuat!`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal menggabungkan kompilasi.');
+    } finally {
+      setCompiling(false);
     }
   };
 
@@ -609,10 +824,12 @@ export function StudioPage() {
     const hit = draft.subtitles.find((s) => relTime >= s.start && relTime <= s.end);
     if (!hit) return null;
 
-    if (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov') {
+    const useKaraoke = Boolean(editCfg.karaokeMode) || draft.subtitle_style === 'hormozi' || draft.subtitle_style === 'neon';
+
+    if (!useKaraoke && (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov')) {
       return { mode: 'line' as const, lines: [hit.text], activeIndex: 0 };
     }
-    if (draft.subtitle_style === 'podcast_clean') {
+    if (!useKaraoke && draft.subtitle_style === 'podcast_clean') {
       return { mode: 'podcast_clean' as const, lines: [hit.text.toUpperCase()], activeIndex: 0 };
     }
 
@@ -630,12 +847,25 @@ export function StudioPage() {
       return { mode: 'stack' as const, lines, activeIndex: activeIdx };
     }
 
-    const groupSize = allWords.length <= 3 ? allWords.length : 3;
+    // Jika tersedia timestamp per-kata dari Groq Whisper, pakai waktu ucap asli tiap kata!
+    if (Array.isArray(hit.words) && hit.words.length > 0) {
+      const wIdxFound = hit.words.findIndex((w, i) => {
+        const nextSt = hit.words?.[i + 1]?.start ?? hit.end;
+        return relTime >= w.start && relTime < nextSt;
+      });
+      const activeGlobal = wIdxFound >= 0 ? wIdxFound : hit.words.length - 1;
+      const groupSize = hit.words.length <= 4 ? hit.words.length : 3;
+      const gStart = Math.floor(activeGlobal / groupSize) * groupSize;
+      const slice = hit.words.slice(gStart, gStart + groupSize).map((w) => w.word);
+      return { mode: 'karaoke' as const, lines: slice, activeIndex: activeGlobal - gStart };
+    }
+
+    const groupSize = allWords.length <= 4 ? allWords.length : 3;
     const globalWordIdx = Math.floor(progress * allWords.length);
     const groupStart = Math.floor(globalWordIdx / groupSize) * groupSize;
     const words = allWords.slice(groupStart, groupStart + groupSize);
     return { mode: 'karaoke' as const, lines: words, activeIndex: globalWordIdx - groupStart };
-  }, [draft, currentTime]);
+  }, [draft, currentTime, editCfg.subOffsetSec, editCfg.karaokeMode]);
 
   const relClipTime = draft ? Math.max(0, currentTime - draft.start_sec) : 0;
   const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
@@ -748,22 +978,28 @@ export function StudioPage() {
     return 'object-cover object-center';
   }, [draft?.crop_mode]);
 
+  const facecamBox = editCfg.facecamBox || DEFAULT_FACECAM;
+  const hookTeaser = editCfg.hookTeaser || DEFAULT_TEASER;
+  const camRatioPct = Math.round(Math.max(0.28, Math.min(0.48, Number(facecamBox.camRatio) || 0.38)) * 100);
+
   // Koordinat Y 1-to-1 sinkron dengan FFmpeg .ASS (selalu memakai center-anchor translateY(-50%) tanpa double-translate!)
   const subtitleTopPct = useMemo(() => {
     const isVert = draft?.aspect_ratio === '9:16' || draft?.aspect_ratio === '4:5';
     if (editCfg.subPosition === 'top') {
-      return isVert ? (draft?.crop_mode === 'fit' ? 39 : 26) : 20;
+      return isVert ? (draft?.crop_mode === 'gaming_split' ? camRatioPct + 8 : draft?.crop_mode === 'fit' ? 39 : 26) : 20;
     }
     if (editCfg.subPosition === 'middle') {
-      return isVert ? 51 : 50;
+      return isVert ? (draft?.crop_mode === 'gaming_split' ? 62 : 51) : 50;
     }
     if (!isVert) return 85;
+    if (draft?.crop_mode === 'gaming_split') return 78;
     return draft?.crop_mode === 'fit' ? 76 : 74;
-  }, [editCfg.subPosition, draft?.aspect_ratio, draft?.crop_mode]);
+  }, [editCfg.subPosition, draft?.aspect_ratio, draft?.crop_mode, camRatioPct]);
 
   const titleTopPct = useMemo(() => {
     const isVert = draft?.aspect_ratio === '9:16' || draft?.aspect_ratio === '4:5';
     if (!isVert) return 13;
+    if (draft?.crop_mode === 'gaming_split') return 9;
     if (editCfg.titlePosition === 'near') return 27;
     return draft?.crop_mode === 'fit' ? 19 : 13.5;
   }, [editCfg.titlePosition, draft?.crop_mode, draft?.aspect_ratio]);
@@ -804,7 +1040,7 @@ export function StudioPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#09090B] text-zinc-100">
+    <div className="studio-dark flex min-h-screen flex-col bg-[#09090B] text-zinc-100">
       {/* Studio Top Bar */}
       <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#0B0B0D]/95 px-4 py-2.5 backdrop-blur">
         <div className="flex min-w-0 items-center gap-3">
@@ -870,7 +1106,7 @@ export function StudioPage() {
                 type="button"
                 onClick={handleRender}
                 disabled={rendering}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-orange-500 disabled:opacity-60"
               >
                 {rendering ? (
                   <>
@@ -896,7 +1132,7 @@ export function StudioPage() {
               )}
             </>
           )}
-          <UserMenu compact />
+          <UserMenu compact tone="dark" />
         </div>
       </header>
 
@@ -990,12 +1226,59 @@ export function StudioPage() {
                 type="button"
                 onClick={handleReanalyze}
                 disabled={reanalyzing}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-orange-500 disabled:opacity-40"
               >
                 <RefreshCw className={`h-3 w-3 ${reanalyzing ? 'animate-spin' : ''}`} />
                 Analisa
               </button>
             </div>
+            {/* Rentang Scan Menit (untuk livestream panjang) */}
+            <div className="flex items-center justify-between gap-1.5 text-[10px] text-zinc-500">
+              <span>Scan menit:</span>
+              <div className="flex items-center gap-1 font-mono">
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={reanalyzeStartMin}
+                  onChange={(e) => setReanalyzeStartMin(e.target.value)}
+                  className="w-11 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none focus:border-zinc-600"
+                />
+                <span>s/d</span>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Auto"
+                  value={reanalyzeEndMin}
+                  onChange={(e) => setReanalyzeEndMin(e.target.value)}
+                  className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none focus:border-zinc-600"
+                />
+              </div>
+            </div>
+            {/* Batch Render & Kompilasi Multi-Klip */}
+            {clips.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleBatchRender}
+                  disabled={Boolean(batchRenderProgress) || rendering}
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                >
+                  {batchRenderProgress ? <Loader2 className="h-3 w-3 animate-spin" /> : <Layers className="h-3 w-3 text-orange-400" />}
+                  {batchRenderProgress || 'Render Semua'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCompileRendered}
+                  disabled={compiling || clips.filter((c) => c.status === 'rendered').length < 2}
+                  title="Gabungkan klip yang sudah dirender menjadi 1 video kompilasi"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                >
+                  {compiling ? <Loader2 className="h-3 w-3 animate-spin" /> : <Film className="h-3 w-3 text-orange-400" />}
+                  Gabung ({clips.filter((c) => c.status === 'rendered').length})
+                </button>
+              </div>
+            )}
             {!user?.has_ai_key && (
               <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] text-amber-200">
                 <span>AI Director belum aktif (masih Mode Lokal).</span>
@@ -1231,6 +1514,33 @@ export function StudioPage() {
                       </div>
                     )}
 
+                    {/* Gaming Split Visual Guide Overlay (Facecam Atas + Gameplay Bawah) */}
+                    {draft.crop_mode === 'gaming_split' && draft.aspect_ratio === '9:16' && (
+                      <div className="pointer-events-none absolute inset-0 z-15">
+                        <div
+                          className="absolute inset-x-0 top-0 border-b-2 border-orange-500/80 bg-orange-500/5"
+                          style={{ height: `${camRatioPct}%` }}
+                        >
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-orange-400">
+                            FACECAM {camRatioPct}% • X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
+                          </span>
+                        </div>
+                        <span
+                          className="absolute left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
+                          style={{ top: `${camRatioPct + 2}%` }}
+                        >
+                          GAMEPLAY {100 - camRatioPct}%
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Teaser Hook Indicator */}
+                    {hookTeaser.enabled && (
+                      <div className="pointer-events-none absolute left-2 top-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white shadow">
+                        + TEASER {hookTeaser.durationSec}d
+                      </div>
+                    )}
+
                     {/* Live Multi-Cam / Motion Badge */}
                     {liveCameraMode.label && (
                       <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
@@ -1261,9 +1571,11 @@ export function StudioPage() {
                         style={{
                           top:
                             draft.aspect_ratio === '9:16' || draft.aspect_ratio === '4:5'
-                              ? draft.crop_mode === 'fit'
-                                ? '68%'
-                                : '6%'
+                              ? draft.crop_mode === 'gaming_split'
+                                ? `${camRatioPct + 2.5}%`
+                                : draft.crop_mode === 'fit'
+                                  ? '68%'
+                                  : '6%'
                               : '93%',
                           transform: 'translateY(-50%)',
                           textShadow: '0 1px 4px rgba(0,0,0,0.9)',
@@ -1546,7 +1858,7 @@ export function StudioPage() {
                 onClick={() => setInspectorTab(tab.id as any)}
                 className={`truncate border-b-2 px-1 py-2.5 font-medium transition ${
                   inspectorTab === tab.id
-                    ? 'border-white text-white'
+                    ? 'border-orange-500 text-white'
                     : 'border-transparent text-zinc-500 hover:text-zinc-200'
                 }`}
               >
@@ -1770,6 +2082,7 @@ export function StudioPage() {
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
                       { id: 'fit', label: 'Blur BG penuh' },
+                      { id: 'gaming_split', label: 'Gaming Split (Cam+Game)' },
                       { id: 'center', label: 'Crop tengah' },
                       { id: 'split', label: 'Split 2 pembicara' },
                       { id: 'left', label: 'Fokus kiri' },
@@ -1781,7 +2094,7 @@ export function StudioPage() {
                         onClick={() => updateDraft({ crop_mode: cm.id as Clip['crop_mode'] })}
                         className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
                           draft.crop_mode === cm.id
-                            ? 'border-white bg-white text-zinc-950'
+                            ? 'border-orange-500 bg-orange-600 text-white'
                             : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
                         }`}
                       >
@@ -1789,6 +2102,96 @@ export function StudioPage() {
                       </button>
                     ))}
                   </div>
+
+                  {/* Gaming Mode Facecam Box Controller */}
+                  {draft.crop_mode === 'gaming_split' && (
+                    <div className="mt-2.5 space-y-2.5 rounded-lg border border-orange-500/30 bg-zinc-950 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-orange-400">
+                          <Gamepad2 className="h-3.5 w-3.5" />
+                          Posisi Facecam di Video Asli
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-400">Cam {camRatioPct}%</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 text-[10px]">
+                        {[
+                          { label: 'Kanan Bwh', box: { x: 0.72, y: 0.66, w: 0.26, h: 0.3 } },
+                          { label: 'Kiri Bwh', box: { x: 0.02, y: 0.66, w: 0.26, h: 0.3 } },
+                          { label: 'Kanan Atas', box: { x: 0.72, y: 0.04, w: 0.26, h: 0.3 } },
+                          { label: 'Kiri Atas', box: { x: 0.02, y: 0.04, w: 0.26, h: 0.3 } },
+                        ].map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => updateEditConfig({ facecamBox: { ...facecamBox, ...p.box } })}
+                            className="rounded border border-zinc-800 bg-[#09090B] py-1 text-zinc-300 hover:border-orange-500/60 hover:text-white"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 font-mono text-[10px] text-zinc-400">
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>X (Kiri-Kanan)</span>
+                            <span>{Math.round(facecamBox.x * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={80}
+                            value={Math.round(facecamBox.x * 100)}
+                            onChange={(e) => updateEditConfig({ facecamBox: { ...facecamBox, x: Number(e.target.value) / 100 } })}
+                            className="w-full accent-orange-500"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Y (Atas-Bawah)</span>
+                            <span>{Math.round(facecamBox.y * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={80}
+                            value={Math.round(facecamBox.y * 100)}
+                            onChange={(e) => updateEditConfig({ facecamBox: { ...facecamBox, y: Number(e.target.value) / 100 } })}
+                            className="w-full accent-orange-500"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Lebar Cam</span>
+                            <span>{Math.round(facecamBox.w * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={14}
+                            max={60}
+                            value={Math.round(facecamBox.w * 100)}
+                            onChange={(e) => updateEditConfig({ facecamBox: { ...facecamBox, w: Number(e.target.value) / 100 } })}
+                            className="w-full accent-orange-500"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Porsi Atas</span>
+                            <span>{camRatioPct}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={28}
+                            max={48}
+                            value={camRatioPct}
+                            onChange={(e) =>
+                              updateEditConfig({ facecamBox: { ...facecamBox, camRatio: Number(e.target.value) / 100 } })
+                            }
+                            className="w-full accent-orange-500"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Subtitle Style + Color + Scale + Position */}
@@ -2008,9 +2411,146 @@ export function StudioPage() {
                       type="checkbox"
                       checked={editCfg.voiceBoost}
                       onChange={(e) => updateEditConfig({ voiceBoost: e.target.checked })}
-                      className="h-4 w-4 accent-white"
+                      className="h-4 w-4 accent-orange-500"
                     />
                   </label>
+
+                  {/* Magic Cut: Auto-Hapus Jeda Diam */}
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-zinc-200">
+                        <Scissors className="h-3.5 w-3.5 text-orange-400" />
+                        Magic Cut (Hapus Jeda Diam)
+                      </div>
+                      <div className="text-[10px] text-zinc-500">Buang jeda hening &gt;0.65d saat export MP4</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.removeSilence)}
+                      onChange={(e) => updateEditConfig({ removeSilence: e.target.checked })}
+                      className="h-4 w-4 accent-orange-500"
+                    />
+                  </label>
+
+                  {/* Teaser Hook 3–5d di Awal */}
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                    <label className="flex cursor-pointer items-center justify-between text-xs">
+                      <div>
+                        <div className="font-medium text-zinc-200">Teaser Hook 3–5d di Depan</div>
+                        <div className="text-[10px] text-zinc-500">Taruh cuplikan klimaks di detik 00:00</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(hookTeaser.enabled)}
+                        onChange={(e) =>
+                          updateEditConfig({
+                            hookTeaser: {
+                              ...hookTeaser,
+                              enabled: e.target.checked,
+                              startSec: Math.min(Math.max(0, clipDuration - 4), hookTeaser.startSec || Math.round(clipDuration * 0.55)),
+                            },
+                          })
+                        }
+                        className="h-4 w-4 accent-orange-500"
+                      />
+                    </label>
+                    {hookTeaser.enabled && (
+                      <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-2.5 font-mono text-[10px]">
+                        <div>
+                          <span className="mb-1 block text-zinc-500">Ambil dari dtk</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            max={Math.max(1, clipDuration - 2)}
+                            value={hookTeaser.startSec}
+                            onChange={(e) =>
+                              updateEditConfig({ hookTeaser: { ...hookTeaser, startSec: Number(e.target.value) || 0 } })
+                            }
+                            className="w-full rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                          />
+                        </div>
+                        <div>
+                          <span className="mb-1 block text-zinc-500">Durasi teaser</span>
+                          <select
+                            value={hookTeaser.durationSec}
+                            onChange={(e) =>
+                              updateEditConfig({ hookTeaser: { ...hookTeaser, durationSec: Number(e.target.value) || 3.5 } })
+                            }
+                            className="w-full rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                          >
+                            <option value={3}>3.0 dtk</option>
+                            <option value={3.5}>3.5 dtk</option>
+                            <option value={4}>4.0 dtk</option>
+                            <option value={5}>5.0 dtk</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Terapkan ke Semua Klip + Brand Kit Tersimpan */}
+                <div className="space-y-2.5 border-t border-zinc-800 pt-4">
+                  <button
+                    type="button"
+                    onClick={handleApplyStyleToAll}
+                    disabled={applyingAllStyle || clips.length <= 1}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-orange-500/40 bg-orange-600/15 py-2 text-xs font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-40"
+                  >
+                    {applyingAllStyle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Layers className="h-3.5 w-3.5" />}
+                    Terapkan Gaya ini ke Semua Klip ({clips.length})
+                  </button>
+
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                      <Bookmark className="h-3.5 w-3.5 text-orange-400" />
+                      Brand Kit Tersimpan
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={brandKitName}
+                        onChange={(e) => setBrandKitName(e.target.value)}
+                        placeholder="Nama template channel..."
+                        className="flex-1 rounded border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveBrandKit}
+                        disabled={savingBrandKit || !brandKitName.trim()}
+                        className="rounded bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+                      >
+                        Simpan
+                      </button>
+                    </div>
+                    {(user?.brand_kits || []).length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {(user?.brand_kits || []).map((kit) => (
+                          <div
+                            key={kit.id}
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1 text-[10.5px] text-zinc-300"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleApplyBrandKit(kit)}
+                              className="hover:text-orange-400"
+                            >
+                              {kit.name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBrandKit(kit.id)}
+                              className="text-zinc-600 hover:text-rose-400"
+                              title="Hapus"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </>
             )}
@@ -2047,6 +2587,49 @@ export function StudioPage() {
                       Baris
                     </button>
                   </div>
+                </div>
+
+                {/* Groq Whisper STT + Karaoke + Auto-Translate */}
+                <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleWhisperTranscribe}
+                      disabled={whispering}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+                    >
+                      {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
+                      Whisper Presisi Kata
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTranslateSubtitles('en')}
+                      disabled={translating || draft.subtitles.length === 0}
+                      title="Terjemahkan subtitle ke Bahasa Inggris"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                    >
+                      <Globe className="h-3 w-3" />
+                      → EN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTranslateSubtitles('id')}
+                      disabled={translating || draft.subtitles.length === 0}
+                      title="Terjemahkan subtitle ke Bahasa Indonesia"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                    >
+                      → ID
+                    </button>
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-between pt-1 text-[11px]">
+                    <span className="text-zinc-300">Animasi Karaoke per Kata (menyala ikut suara)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.karaokeMode)}
+                      onChange={(e) => updateEditConfig({ karaokeMode: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-orange-500"
+                    />
+                  </label>
                 </div>
 
                 {/* Sinkronisasi Timing Subtitle (Atasi delay ±0.1d instan) */}
@@ -2265,6 +2848,44 @@ export function StudioPage() {
                     </button>
                   </div>
                 </div>
+
+                {/* Metadata MP4 Custom (Author & Copyright) */}
+                <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="text-xs font-medium text-zinc-200">Metadata MP4 (Author &amp; Copyright)</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={editCfg.metaAuthor || ''}
+                      onChange={(e) => updateEditConfig({ metaAuthor: e.target.value })}
+                      placeholder="Author (mis. @namamu)"
+                      className="rounded-md border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                    <input
+                      type="text"
+                      value={editCfg.metaCopyright || ''}
+                      onChange={(e) => updateEditConfig({ metaCopyright: e.target.value })}
+                      placeholder="Copyright (opsional)"
+                      className="rounded-md border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                </div>
+
+                {compiledUrl && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-orange-500/40 bg-orange-600/15 p-3">
+                    <div>
+                      <div className="text-xs font-semibold text-orange-300">Video Kompilasi Siap!</div>
+                      <div className="text-[10.5px] text-zinc-400">Gabungan klip hasil render dalam 1 file MP4.</div>
+                    </div>
+                    <a
+                      href={compiledUrl}
+                      download="cobaklip-kompilasi.mp4"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-orange-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-orange-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Unduh
+                    </a>
+                  </div>
+                )}
 
                 <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
                   <div className="text-xs font-medium text-zinc-200">Ekspor & Aset Klip</div>

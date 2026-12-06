@@ -6,9 +6,11 @@ import {
   ChevronDown,
   FileText,
   Film,
+  Gamepad2,
   Loader2,
+  Mic,
   Play,
-  Search,
+  Scissors,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
@@ -20,7 +22,7 @@ import { api } from '../lib/api';
 import type { Project } from '../types';
 
 interface DemoPreset {
-  id: 'pov' | 'podcast' | 'hormozi';
+  id: 'gaming' | 'podcast' | 'karaoke';
   label: string;
   category: string;
   timecode: string;
@@ -37,23 +39,23 @@ interface DemoPreset {
 
 const DEMO_PRESETS: DemoPreset[] = [
   {
-    id: 'pov',
-    label: 'Blur BG + POV',
+    id: 'gaming',
+    label: 'Gaming Split',
     category: 'Lucu',
     timecode: '01:14:22 → 01:15:04',
     duration: '42d',
     clipTitle: 'Kaget pas pintu rahasia kebuka',
     topTitle: 'Ketik 1 kalo lu kaget liat tempatnya',
-    subtitleLines: ['Gila ini seriusan ada ruangan rahasia di sini?!'],
-    activeIdx: 0,
+    subtitleLines: ['GILA', 'INI', 'SERIUSAN?'],
+    activeIdx: 2,
     handle: '@cobaklip.id',
     scores: { total: 96, hook: 97, retention: 95, share: 96 },
-    reason: 'Setup tenang 3 detik langsung pecah jadi reaksi spontan dengan puncak replay tertinggi di grafik Most-Replayed.',
-    caption: 'Beneran gak nyangka ada ruang rahasia di situ 😭 #gamingindo #livestream #cobaklip',
+    reason: 'Facecam streamer otomatis disusun di atas, gameplay penuh di bawah, plus Teaser Hook 3 detik di awal.',
+    caption: 'Beneran gak nyangka ada ruang rahasia di situ #gamingindo #livestream #cobaklip',
   },
   {
     id: 'podcast',
-    label: 'Podcast Kinetic',
+    label: 'Podcast Clean',
     category: 'Informatif',
     timecode: '00:28:10 → 00:29:05',
     duration: '55d',
@@ -63,12 +65,12 @@ const DEMO_PRESETS: DemoPreset[] = [
     activeIdx: 1,
     handle: '@podcastbisnis',
     scores: { total: 93, hook: 92, retention: 96, share: 91 },
-    reason: 'Argumen tajam dengan angka konkret sejak kalimat pertama, ritme padat tanpa jeda kosong.',
+    reason: 'Kamera stabil tanpa zoom berlebihan, jeda diam dibuang otomatis (Magic Cut), dan subtitle bersih.',
     caption: 'Simpan dulu sebelum buka usaha pertama kamu. Poin ketiga paling sering kejadian. #bisnis #podcastindo',
   },
   {
-    id: 'hormozi',
-    label: 'Hormozi Bold',
+    id: 'karaoke',
+    label: 'Whisper Karaoke',
     category: 'Opini',
     timecode: '00:41:05 → 00:41:43',
     duration: '38d',
@@ -78,8 +80,8 @@ const DEMO_PRESETS: DemoPreset[] = [
     activeIdx: 1,
     handle: '@kreatorpro',
     scores: { total: 91, hook: 94, retention: 90, share: 89 },
-    reason: 'Pernyataan kontras yang memicu diskusi di kolom komentar dan durasi pas untuk Shorts/Reels.',
-    caption: 'Setuju gak sama pendapat ini? Tulis di komentar 👇 #karir #edukasi #reelsindo',
+    reason: 'Transkrip Groq Whisper presisi milidetik per kata, menyala real-time mengikuti suara tanpa delay.',
+    caption: 'Setuju gak sama pendapat ini? Tulis di komentar #karir #edukasi #reelsindo',
   },
 ];
 
@@ -94,18 +96,18 @@ const COLOR_DEMO: Record<'natural' | 'crisp' | 'vivid' | 'cinema' | 'bw', { labe
 const WORKFLOW_STEPS = [
   {
     step: '01',
-    title: 'Tempel tautan atau unggah file',
-    desc: 'Masukkan link YouTube (bahkan livestream 4 jam) tanpa unduh penuh, atau unggah MP4/MOV hingga 500MB.',
+    title: 'Tempel tautan atau unggah MP4',
+    desc: 'Scan seluruh video atau pilih rentang menit tertentu dari livestream 5 jam tanpa mengunduh penuh, atau unggah MP4 lokal + transkrip otomatis Whisper.',
   },
   {
     step: '02',
-    title: 'Analisa momen & edit di Studio Pro',
-    desc: 'AI memilih klip dengan skor Hook, Retensi & Share. Atur color grading, speed, subtitle, hingga cari kutipan di transkrip.',
+    title: 'Edit presisi di Dark Room Studio',
+    desc: 'Atur Gaming Facecam+Gameplay Split, Karaoke kata-per-kata, Teaser Hook 3–5d di awal, Magic Cut hapus hening, dan terapkan gaya ke semua klip dalam 1 klik.',
   },
   {
     step: '03',
-    title: 'Ekspor MP4, .SRT & caption siap unggah',
-    desc: 'Render hanya rentang detik terpilih via FFmpeg H.264 + AAC, lengkap dengan file .SRT dan caption TikTok/Reels.',
+    title: 'Ekspor MP4, Kompilasi & .SRT',
+    desc: 'Render via FFmpeg H.264 + AAC lengkap dengan metadata author/copyright, gabungkan beberapa klip jadi kompilasi, atau unduh .SRT + terjemahan ID/EN.',
   },
 ];
 
@@ -113,69 +115,69 @@ const USE_CASES = [
   {
     id: 'stream',
     label: 'Livestream & Gaming',
-    headline: 'Ambil momen lucu & reaksi klimaks dari siaran berjam-jam.',
-    desc: 'Tidak perlu menonton ulang rekaman 4 jam. CobaKlip membaca heatmap Most-Replayed dan transkrip penuh untuk menemukan puncak reaksi, lalu membungkusnya dalam frame 9:16 Blur BG + judul POV yang rapi.',
+    headline: 'Pisahkan facecam ke atas & gameplay ke bawah dalam satu klik.',
+    desc: 'Pilih rentang menit dari siaran 5 jam, atur kotak facecam streamer di pojok layar, aktifkan Teaser Hook 3 detik di depan, lalu terapkan layout yang sama ke seluruh klip sesi.',
     recommended: [
-      ['Fokus Analisa', 'Lucu / Otomatis'],
-      ['Target Durasi', '30–60 detik'],
-      ['Layout Frame', '9:16 Blur BG / 4:3 Raw'],
-      ['Gaya Subtitle', 'Meme / POV + Voice Boost'],
+      ['Layout Frame', 'Gaming Split (Cam + Game)'],
+      ['Retensi Awal', 'Teaser Hook 3.5 detik'],
+      ['Subtitle', 'Karaoke Whisper per Kata'],
+      ['Export Massal', 'Batch & Kompilasi MP4'],
     ],
   },
   {
     id: 'podcast',
     label: 'Podcast & Talkshow',
-    headline: 'Potong argumen utuh dari pembuka sampai kesimpulan.',
-    desc: 'AI Director menjaga konteks obrolan agar tidak terpotong di tengah kalimat. Gunakan Split 2 Pembicara atau Crop Tengah dengan tipografi Podcast Kinetic yang tegas.',
+    headline: 'Potong argumen utuh dengan framing bersih tanpa zoom ngaco.',
+    desc: 'Default kamera statis menjaga komposisi tetap sinematik. Aktifkan Magic Cut untuk membuang jeda diam otomatis dan gunakan gaya Podcast Clean bebas tumpang tindih.',
     recommended: [
-      ['Fokus Analisa', 'Informatif / Opini'],
-      ['Target Durasi', '60–90 detik'],
-      ['Layout Frame', 'Split 2 Pembicara / 9:16'],
-      ['Gaya Subtitle', 'Podcast Kinetic + 1.08x'],
+      ['Kamera', 'Statis Bersih / Split 2 Orang'],
+      ['Tempo', 'Magic Cut Hapus Hening'],
+      ['Gaya Subtitle', 'Podcast Clean + Cinema Grade'],
+      ['Terjemahan', 'Auto-Translate ID ↔ EN'],
     ],
   },
   {
     id: 'edukasi',
     label: 'Edukasi & Bisnis',
-    headline: 'Ubah webinar dan kelas panjang jadi seri micro-content.',
-    desc: 'Gunakan Tab Transkrip untuk mencari kata kunci topik tertentu, potong langsung jadi klip 30 detik, lalu generate caption & hashtag siap posting dalam satu klik.',
+    headline: 'Ubah webinar & kelas panjang jadi seri micro-content padat.',
+    desc: 'Cari kata kunci langsung di Tab Transkrip, potong jadi klip 30–60 detik, tambahkan Progress Bar retensi, dan ekspor file .SRT jika butuh finishing tambahan di CapCut/Premiere.',
     recommended: [
-      ['Fokus Analisa', 'Informatif'],
-      ['Target Durasi', '< 30d / 30–60d'],
-      ['Layout Frame', '9:16 / 4:5 IG Feed'],
-      ['Gaya Subtitle', 'Hormozi Bold + Export .SRT'],
+      ['Fokus Analisa', 'Informatif / Custom Prompt'],
+      ['Target Durasi', '30–60 detik'],
+      ['Branding', 'Brand Kit Tersimpan + @handle'],
+      ['Output', '1080p MP4 + .SRT + Caption AI'],
     ],
   },
   {
     id: 'agensi',
     label: 'Agensi & Clipper',
-    headline: 'Produksi puluhan klip per hari dengan branding @handle konsisten.',
-    desc: 'Duplikat klip 1 klik untuk A/B test hook, pasang watermark @handle klien, seragamkan color preset, dan unduh file .SRT jika ingin finishing lanjutan di Premiere atau CapCut.',
+    headline: 'Produksi puluhan klip klien setiap hari dengan konsistensi penuh.',
+    desc: 'Simpan Brand Kit per channel klien, terapkan gaya ke semua klip sekaligus, isi metadata Author/Copyright unik di file MP4, dan gabungkan momen terbaik jadi video kompilasi.',
     recommended: [
-      ['Fokus Analisa', 'Custom Prompt'],
-      ['Target Durasi', 'Semua (Auto – 180d)'],
-      ['Branding', '@handle + Color Preset'],
-      ['Output', '1080p MP4 + .SRT + Caption'],
+      ['Template', 'Simpan Brand Kit Multi-Klien'],
+      ['Aksi Massal', 'Terapkan ke Semua Klip'],
+      ['Metadata MP4', 'Custom Author & Copyright'],
+      ['Anti-Blokir', 'Dukungan cookies.txt & Docker'],
     ],
   },
 ];
 
 const FAQS = [
   {
-    q: 'Apakah video YouTube panjang harus diunduh seluruhnya dulu?',
-    a: 'Tidak. Saat kamu menempel link YouTube, server hanya mengambil metadata, grafik Most-Replayed, dan transkripnya dalam hitungan detik. Pemrosesan video hanya dilakukan untuk potongan detik klip yang kamu ekspor ke MP4.',
+    q: 'Apakah video YouTube panjang (3–6 jam) harus diunduh seluruhnya dulu?',
+    a: 'Tidak. CobaKlip membaca metadata, heatmap Most-Replayed, transkrip, atau langsung menganalisa rentang menit pilihanmu. Pengunduhan segmen video hanya terjadi untuk potongan detik klip yang kamu render ke MP4.',
   },
   {
-    q: 'Fitur edit apa saja yang tersedia di CobaKlip Studio?',
-    a: 'Tersedia rasio 9:16, 4:5, 1:1, 4:3, dan 16:9; mode Blur BG Penuh, Crop Tengah/Kiri/Kanan, dan Split 2 Pembicara; Color Grading (Natural, Crisp, Vivid, Cinema, B&W); kecepatan 0.9x–1.25x; kontrol posisi, ukuran & warna sorotan subtitle; Mirror/Flip; Voice Boost; @handle kreator; pencarian transkrip; serta export .SRT dan caption AI.',
+    q: 'Bagaimana cara mendapatkan subtitle paling sinkron untuk MP4 lokal maupun YouTube?',
+    a: 'CobaKlip membaca timestamp per kata (tOffsetMs) YouTube sekaligus mendukung Groq Whisper Large V3 Turbo di Pengaturan. Dengan Groq Whisper, video MP4 upload lokal maupun klip YouTube tanpa CC langsung mendapat subtitle presisi milidetik per kata lengkap dengan animasi karaoke.',
   },
   {
-    q: 'Bagaimana cara mengaktifkan AI Director?',
-    a: 'Buka menu Pengaturan setelah masuk, lalu masukkan API Key Gemini (AI Studio maupun Vertex AI), Groq, atau OpenAI. Tersedia tombol Tes Koneksi untuk memastikan langsung aktif.',
+    q: 'Apakah CobaKlip bisa membuat layout Facecam di atas & Gameplay di bawah?',
+    a: 'Ya. Di tab Gaya & Frame pada Studio tersedia mode Gaming Split. Kamu cukup pilih posisi pojok facecam (atau atur slider X/Y/lebar/tinggi) dengan live preview, lalu klik "Terapkan ke Semua Klip" agar konsisten satu sesi.',
   },
   {
-    q: 'Apakah bisa mencoba gratis dulu sebelum berlangganan?',
-    a: 'Ya. Setiap akun baru langsung mendapat paket Gratis dengan 30 menit kredit pemrosesan video, atau kamu bisa langsung menempel tautan YouTube di atas untuk mencoba lewat akun demo.',
+    q: 'Apakah bisa dipakai di server sendiri / Docker agar render MP4 100% gratis?',
+    a: 'Bisa. Repositori CobaKlip sudah dilengkapi Dockerfile & docker-compose.yml berisi Node.js, FFmpeg, dan yt-dlp sehingga kamu bisa langsung menjalankannya secara penuh di komputer lokal maupun VPS sendiri.',
   },
 ];
 
@@ -189,10 +191,9 @@ export function LandingPage() {
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroErr, setHeroErr] = useState('');
 
-  // Interactive preview states
-  const [activePresetId, setActivePresetId] = useState<DemoPreset['id']>('pov');
+  const [activePresetId, setActivePresetId] = useState<DemoPreset['id']>('gaming');
   const [demoColor, setDemoColor] = useState<keyof typeof COLOR_DEMO>('crisp');
-  const [demoSpeed, setDemoSpeed] = useState<number>(1.08);
+  const [demoSpeed, setDemoSpeed] = useState<number>(1.05);
   const [activeUseCase, setActiveUseCase] = useState<string>('stream');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
@@ -228,52 +229,44 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#09090B] text-zinc-100">
+    <div className="min-h-screen bg-[#FAFAF9] text-zinc-950">
       <Navbar />
 
-      {/* HERO: Architectural subtle grid + tool-first ingest */}
-      <section className="relative overflow-hidden border-b border-zinc-800/80">
-        <div
-          className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,#27272a28_1px,transparent_1px),linear-gradient(to_bottom,#27272a28_1px,transparent_1px)] bg-[size:48px_48px]"
-          style={{
-            maskImage: 'radial-gradient(ellipse 75% 65% at 50% 0%, #000 45%, transparent 100%)',
-            WebkitMaskImage: 'radial-gradient(ellipse 75% 65% at 50% 0%, #000 45%, transparent 100%)',
-          }}
-        />
-
-        <div className="relative mx-auto max-w-5xl px-4 pb-16 pt-14 sm:px-6 sm:pb-20 sm:pt-20">
+      {/* HERO: Clean Editorial Paper Surface + Tool-First Ingest */}
+      <section className="border-b border-zinc-200/80">
+        <div className="mx-auto max-w-5xl px-4 pb-16 pt-14 sm:px-6 sm:pb-20 sm:pt-20">
           <div className="max-w-2xl">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] uppercase tracking-[0.14em] text-zinc-500">
-              <span className="text-zinc-300">Shorts · TikTok · Reels</span>
-              <span aria-hidden="true" className="text-zinc-700">/</span>
+              <span className="font-semibold text-orange-600">Shorts · TikTok · Reels</span>
+              <span aria-hidden="true" className="text-zinc-300">/</span>
               <span>YouTube &amp; MP4 Lokal</span>
             </div>
 
-            <h1 className="mt-5 text-3xl font-semibold leading-[1.08] tracking-tight text-white sm:text-[52px]">
+            <h1 className="mt-4 text-3xl font-semibold leading-[1.06] tracking-tight text-zinc-950 sm:text-[54px]">
               Potong video panjang jadi klip siap unggah.
             </h1>
 
-            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-zinc-400 sm:text-base">
-              Tempel tautan YouTube atau unggah berkas lokal. Temukan momen lucu maupun informatif, atur color grading & subtitle tanpa tumpang tindih, lalu ekspor MP4 + .SRT dalam satu studio.
+            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-zinc-600 sm:text-base">
+              Tempel tautan YouTube atau unggah MP4. Dapatkan momen terbaik dengan Gaming Split, subtitle Karaoke Groq Whisper presisi kata, Teaser Hook, dan Magic Cut dalam satu studio.
             </p>
           </div>
 
-          {/* Real Working Ingest Bar */}
+          {/* Working Ingest Bar */}
           <form onSubmit={handleHeroSubmit} className="mt-8 max-w-3xl">
-            <div className="rounded-2xl border border-zinc-800 bg-[#0D0D10]/95 p-2.5 shadow-2xl">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-2.5 shadow-[0_8px_30px_rgba(9,9,11,0.06)]">
               <div className="flex flex-col gap-2 sm:flex-row">
-                <div className="flex flex-1 items-center rounded-xl border border-zinc-800/90 bg-zinc-950 px-3.5 py-1 transition focus-within:border-zinc-500">
+                <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3.5 py-1 transition focus-within:border-zinc-900 focus-within:bg-white">
                   <input
                     type="url"
                     value={heroUrl}
                     onChange={(e) => setHeroUrl(e.target.value)}
                     placeholder="Tempel tautan YouTube (https://www.youtube.com/watch?v=...)"
-                    className="w-full bg-transparent py-2 text-sm text-white placeholder-zinc-600 outline-none"
+                    className="w-full bg-transparent py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none"
                   />
                   <button
                     type="submit"
                     disabled={heroBusy}
-                    className="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+                    className="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
                   >
                     {heroBusy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -288,17 +281,16 @@ export function LandingPage() {
 
                 <Link
                   to={user ? '/dashboard' : '/daftar'}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-900"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800 transition hover:border-zinc-300 hover:bg-zinc-50"
                 >
-                  <Upload className="h-3.5 w-3.5 text-zinc-400" />
-                  Unggah file
+                  <Upload className="h-3.5 w-3.5 text-zinc-500" />
+                  Unggah MP4
                 </Link>
               </div>
 
-              {/* Clean Focus & Duration Selectors */}
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-zinc-800/70 px-1 pt-2.5">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-zinc-100 px-1 pt-2.5">
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] text-zinc-500">Fokus:</span>
+                  <span className="mr-1 text-[11px] font-medium text-zinc-500">Fokus:</span>
                   {[
                     { id: 'auto', label: 'Otomatis' },
                     { id: 'funny', label: 'Lucu' },
@@ -309,10 +301,10 @@ export function LandingPage() {
                       key={item.id}
                       type="button"
                       onClick={() => setClipFocus(item.id as any)}
-                      className={`rounded-md px-2 py-1 text-[11px] transition ${
+                      className={`rounded-md px-2.5 py-1 text-[11px] transition ${
                         clipFocus === item.id
-                          ? 'bg-zinc-800 font-medium text-white'
-                          : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300'
+                          ? 'bg-zinc-950 font-medium text-white'
+                          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
                       }`}
                     >
                       {item.label}
@@ -321,7 +313,7 @@ export function LandingPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] text-zinc-500">Durasi:</span>
+                  <span className="mr-1 text-[11px] font-medium text-zinc-500">Durasi:</span>
                   {[
                     { id: 'auto', label: 'Auto' },
                     { id: 'short', label: '< 30d' },
@@ -335,8 +327,8 @@ export function LandingPage() {
                       onClick={() => setClipLength(len.id as any)}
                       className={`rounded-md px-2 py-1 font-mono text-[11px] transition ${
                         clipLength === len.id
-                          ? 'bg-zinc-800 font-medium text-white'
-                          : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300'
+                          ? 'bg-zinc-950 font-medium text-white'
+                          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
                       }`}
                     >
                       {len.label}
@@ -346,49 +338,49 @@ export function LandingPage() {
               </div>
             </div>
 
-            {heroErr && <p className="mt-3 text-xs text-rose-400">{heroErr}</p>}
+            {heroErr && <p className="mt-3 text-xs font-medium text-rose-600">{heroErr}</p>}
             {heroBusy && (
-              <p className="mt-3 font-mono text-xs text-zinc-400">
+              <p className="mt-3 font-mono text-xs text-zinc-600">
                 Membaca metadata, transkrip, dan memilih momen terbaik...
               </p>
             )}
           </form>
 
-          {/* Quiet technical spec strip */}
-          <div className="mt-12 grid grid-cols-2 gap-6 border-t border-zinc-800/80 pt-7 sm:grid-cols-4">
+          {/* Technical Spec Strip */}
+          <div className="mt-12 grid grid-cols-2 gap-6 border-t border-zinc-200 pt-7 sm:grid-cols-4">
             {[
-              ['Sumber Video', 'YouTube Instan & MP4 500MB'],
-              ['Rasio Output', '9:16, 4:5, 4:3, 1:1, 16:9'],
-              ['Mesin Subtitle', 'Sinkron .ASS & Export .SRT'],
-              ['Rendering', 'FFmpeg H.264 + Voice Boost'],
+              ['Layout Pro', 'Gaming Split, Blur BG & Crop'],
+              ['Transkrip Presisi', 'Groq Whisper + Karaoke Kata'],
+              ['Retensi Otomatis', 'Teaser Hook 3–5d & Magic Cut'],
+              ['Output Lengkap', 'MP4, Kompilasi & Export .SRT'],
             ].map(([k, v]) => (
               <div key={k}>
-                <div className="text-[11px] text-zinc-500">{k}</div>
-                <div className="mt-1 text-[13px] font-medium text-zinc-200">{v}</div>
+                <div className="text-[11px] font-medium text-zinc-500">{k}</div>
+                <div className="mt-1 text-[13px] font-semibold text-zinc-900">{v}</div>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* INTERACTIVE STUDIO PREVIEW */}
-      <section id="preview" className="border-b border-zinc-800/80 py-16 sm:py-20">
+      {/* INTERACTIVE DARK-ROOM STUDIO PREVIEW (Nested Dark Stage inside Light Page) */}
+      <section id="preview" className="border-b border-zinc-200/80 py-16 sm:py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
           <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
-              <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Preview Interaktif</span>
-              <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-white sm:text-2xl">
-                Coba langsung tampilan & preset di CobaKlip Studio
+              <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Preview Interaktif</span>
+              <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
+                Ruang edit gelap yang fokus pada akurasi warna &amp; subtitle
               </h2>
             </div>
-            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-xs shadow-2xs">
               {DEMO_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => setActivePresetId(preset.id)}
                   className={`rounded-md px-3 py-1.5 font-medium transition ${
-                    activePresetId === preset.id ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'
+                    activePresetId === preset.id ? 'bg-zinc-950 text-white' : 'text-zinc-500 hover:text-zinc-950'
                   }`}
                 >
                   {preset.label}
@@ -397,19 +389,18 @@ export function LandingPage() {
             </div>
           </div>
 
-          {/* Realistic Studio Frame */}
-          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#0C0C0E] shadow-2xl">
-            {/* Window Top Bar */}
+          {/* Dark Pro Grading Room Window */}
+          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#0C0C0E] text-zinc-100 shadow-[0_24px_60px_rgba(9,9,11,0.18)]">
             <div className="flex items-center justify-between border-b border-zinc-800/90 bg-zinc-950 px-4 py-2.5">
               <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
-                <span className="h-2.5 w-2.5 rounded-full bg-zinc-800" />
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">studio.cobaklip.id</span>
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+                <span className="ml-2 font-mono text-[11px] text-zinc-400">studio.cobaklip.id</span>
               </div>
-              <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-500">
+              <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-400">
                 <span className="hidden sm:inline">{activePreset.timecode}</span>
-                <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-300">
+                <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-200">
                   9:16 • {demoSpeed}x
                 </span>
               </div>
@@ -432,7 +423,7 @@ export function LandingPage() {
                         onClick={() => setActivePresetId(item.id)}
                         className={`w-full rounded-lg border p-3 text-left transition ${
                           selected
-                            ? 'border-zinc-700 bg-zinc-900 text-white'
+                            ? 'border-orange-500/60 bg-zinc-900 text-white'
                             : 'border-zinc-800/70 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                         }`}
                       >
@@ -440,7 +431,7 @@ export function LandingPage() {
                           <span className="line-clamp-1 text-xs font-medium">
                             {idx + 1}. {item.clipTitle}
                           </span>
-                          <span className="font-mono text-[11px] text-zinc-300">{item.scores.total}</span>
+                          <span className="font-mono text-[11px] text-orange-400">{item.scores.total}</span>
                         </div>
                         <div className="mt-1.5 flex items-center gap-2 font-mono text-[10px] text-zinc-500">
                           <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300">
@@ -454,7 +445,6 @@ export function LandingPage() {
                   })}
                 </div>
 
-                {/* Mini Score Breakdown */}
                 <div className="mt-3.5 rounded-lg border border-zinc-800/90 bg-zinc-950 p-3">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-zinc-400">Analisa Momen</span>
@@ -472,7 +462,7 @@ export function LandingPage() {
                           <span className="text-zinc-300">{val}</span>
                         </div>
                         <div className="mt-1 h-1 rounded-full bg-zinc-800">
-                          <div className="h-full rounded-full bg-zinc-200" style={{ width: `${val}%` }} />
+                          <div className="h-full rounded-full bg-orange-500" style={{ width: `${val}%` }} />
                         </div>
                       </div>
                     ))}
@@ -486,30 +476,34 @@ export function LandingPage() {
               {/* Center: Interactive 9:16 Viewport */}
               <div className="flex flex-col items-center justify-center bg-[#070709] p-6 lg:col-span-4">
                 <div className="relative aspect-[9/16] w-full max-w-[230px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl">
-                  {/* Simulated Footage Layer with real CSS Color Grading */}
                   <div
                     className="absolute inset-0 transition-all duration-300"
                     style={{ filter: COLOR_DEMO[demoColor].filter }}
                   >
-                    {/* Soft ambient blurred studio background */}
-                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_30%,#27272a_0%,#111114_55%,#050507_100%)]" />
-                    {activePreset.id === 'pov' ? (
-                      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 border-y border-white/10 bg-[linear-gradient(135deg,#1f2430_0%,#14161d_48%,#26211e_100%)] aspect-video flex flex-col justify-between p-3">
-                        <div className="flex items-center justify-between font-mono text-[8px] text-zinc-400">
-                          <span>REC ● 1080p</span>
-                          <span>01:14:28</span>
+                    {activePreset.id === 'gaming' ? (
+                      <div className="flex h-full flex-col">
+                        <div className="relative flex h-[38%] flex-col justify-between border-b-2 border-black bg-[linear-gradient(135deg,#2a1f1d_0%,#18181b_100%)] p-2.5">
+                          <div className="flex items-center justify-between font-mono text-[8px] text-orange-400">
+                            <span>FACECAM • 38%</span>
+                            <span>1080p</span>
+                          </div>
+                          <div className="mx-auto flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-black/40 text-white/80">
+                            <Gamepad2 className="h-3.5 w-3.5" />
+                          </div>
+                          <div />
                         </div>
-                        <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/40 text-white/80">
-                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
-                        </div>
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
-                          <div className="h-full w-2/3 bg-white/60" />
+                        <div className="relative flex flex-1 flex-col justify-between bg-[linear-gradient(180deg,#16202a_0%,#0c0e14_100%)] p-3">
+                          <div className="font-mono text-[8px] text-zinc-400">GAMEPLAY • 62%</div>
+                          <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/40 text-white/80">
+                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                          </div>
+                          <div />
                         </div>
                       </div>
                     ) : (
-                      <div className="absolute inset-0 bg-[linear-gradient(180deg,#1a1b20_0%,#111216_50%,#09090b_100%)] p-4 flex flex-col justify-between">
-                        <div className="flex items-center justify-between font-mono text-[8px] text-zinc-500">
-                          <span>CAM A • 9:16</span>
+                      <div className="flex h-full flex-col justify-between bg-[linear-gradient(180deg,#1d1e24_0%,#111216_50%,#09090b_100%)] p-4">
+                        <div className="flex items-center justify-between font-mono text-[8px] text-zinc-400">
+                          <span>STATIS • 9:16</span>
                           <span>{activePreset.duration}</span>
                         </div>
                         <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/35 text-white/75">
@@ -520,11 +514,14 @@ export function LandingPage() {
                     )}
                   </div>
 
-                  {/* Top POV Title */}
                   {activePreset.topTitle && (
-                    <div className="pointer-events-none absolute inset-x-4 top-[13%] z-10 text-center">
+                    <div
+                      className={`pointer-events-none absolute inset-x-4 z-10 text-center ${
+                        activePreset.id === 'gaming' ? 'top-[9%]' : 'top-[13%]'
+                      }`}
+                    >
                       <p
-                        className="text-balance text-[13px] font-bold leading-snug text-white"
+                        className="text-balance text-[12px] font-bold leading-snug text-white"
                         style={{
                           textShadow:
                             '0 2px 8px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
@@ -535,23 +532,21 @@ export function LandingPage() {
                     </div>
                   )}
 
-                  {/* Creator @handle */}
                   <div
-                    className={`pointer-events-none absolute z-10 font-mono text-[9px] text-white/70 ${
-                      activePreset.id === 'pov' ? 'inset-x-0 bottom-[28%] text-center' : 'left-2.5 top-2.5'
+                    className={`pointer-events-none absolute inset-x-0 z-10 text-center font-mono text-[9px] text-white/75 ${
+                      activePreset.id === 'gaming' ? 'top-[40%]' : 'top-3'
                     }`}
                   >
                     {activePreset.handle}
                   </div>
 
-                  {/* Subtitle Overlay */}
-                  <div className="pointer-events-none absolute inset-x-3 bottom-[16%] z-10 text-center">
+                  <div className="pointer-events-none absolute inset-x-3 bottom-[18%] z-10 text-center">
                     {activePreset.id === 'podcast' ? (
                       <div className="flex flex-col items-center leading-[1.08]">
                         {activePreset.subtitleLines.map((ln, idx) => (
                           <span
                             key={ln}
-                            className={`text-[15px] font-black uppercase tracking-tight ${
+                            className={`text-[14px] font-black uppercase tracking-tight ${
                               idx === activePreset.activeIdx ? 'scale-105 text-white' : 'text-zinc-400/60'
                             }`}
                             style={{ textShadow: '0 3px 10px rgba(0,0,0,0.95)' }}
@@ -560,7 +555,7 @@ export function LandingPage() {
                           </span>
                         ))}
                       </div>
-                    ) : activePreset.id === 'hormozi' ? (
+                    ) : (
                       <div className="inline-flex flex-wrap justify-center gap-1.5">
                         {activePreset.subtitleLines.map((w, idx) => (
                           <span
@@ -577,22 +572,12 @@ export function LandingPage() {
                           </span>
                         ))}
                       </div>
-                    ) : (
-                      <p
-                        className="text-balance text-[12px] font-semibold leading-snug text-white"
-                        style={{
-                          textShadow:
-                            '0 2px 6px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
-                        }}
-                      >
-                        {activePreset.subtitleLines[0]}
-                      </p>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Right: Live Controls & Publish Pack */}
+              {/* Right: Live Controls */}
               <div className="flex flex-col justify-between border-t border-zinc-800/80 bg-[#0B0B0D] p-4 lg:col-span-4 lg:border-l lg:border-t-0">
                 <div className="space-y-4">
                   <div>
@@ -608,7 +593,7 @@ export function LandingPage() {
                           onClick={() => setDemoColor(key)}
                           className={`rounded-md border py-1.5 text-[10px] font-medium transition ${
                             demoColor === key
-                              ? 'border-white bg-zinc-900 text-white'
+                              ? 'border-orange-500 bg-zinc-900 text-white'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
                           }`}
                         >
@@ -624,14 +609,14 @@ export function LandingPage() {
                       <span className="font-mono text-zinc-500">Subtitle ikut sinkron</span>
                     </div>
                     <div className="grid grid-cols-4 gap-1">
-                      {[1, 1.08, 1.15, 1.25].map((sp) => (
+                      {[1, 1.05, 1.15, 1.25].map((sp) => (
                         <button
                           key={sp}
                           type="button"
                           onClick={() => setDemoSpeed(sp)}
                           className={`rounded-md border py-1.5 font-mono text-[11px] transition ${
                             demoSpeed === sp
-                              ? 'border-white bg-zinc-900 text-white'
+                              ? 'border-orange-500 bg-zinc-900 text-white'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
                           }`}
                         >
@@ -644,7 +629,7 @@ export function LandingPage() {
                   <div className="rounded-lg border border-zinc-800/90 bg-zinc-950 p-3">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-medium text-zinc-300">Caption AI Siap Posting</span>
-                      <span className="font-mono text-[10px] text-zinc-500">Otomatis</span>
+                      <span className="font-mono text-[10px] text-orange-400">Otomatis</span>
                     </div>
                     <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{activePreset.caption}</p>
                   </div>
@@ -653,7 +638,7 @@ export function LandingPage() {
                 <div className="mt-5 flex items-center gap-2 border-t border-zinc-800/80 pt-4">
                   <Link
                     to={user ? '/dashboard' : '/daftar'}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-orange-600 py-2 text-xs font-medium text-white transition hover:bg-orange-500"
                   >
                     Buka di Studio
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -669,14 +654,14 @@ export function LandingPage() {
       </section>
 
       {/* 3-STEP WORKFLOW */}
-      <section className="border-b border-zinc-800/80 py-16">
+      <section className="border-b border-zinc-200/80 py-16">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="grid gap-px overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-3">
             {WORKFLOW_STEPS.map((s) => (
-              <div key={s.step} className="bg-[#0C0C0E] p-6">
-                <span className="font-mono text-xs text-zinc-600">{s.step}</span>
-                <h3 className="mt-3 text-[15px] font-medium text-white">{s.title}</h3>
-                <p className="mt-2 text-xs leading-relaxed text-zinc-400">{s.desc}</p>
+              <div key={s.step} className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
+                <span className="font-mono text-xs font-semibold text-orange-600">{s.step}</span>
+                <h3 className="mt-3 text-[15px] font-semibold text-zinc-950">{s.title}</h3>
+                <p className="mt-2 text-xs leading-relaxed text-zinc-600">{s.desc}</p>
               </div>
             ))}
           </div>
@@ -684,98 +669,98 @@ export function LandingPage() {
       </section>
 
       {/* BENTO CAPABILITIES */}
-      <section id="kemampuan" className="border-b border-zinc-800/80 py-20">
+      <section id="kemampuan" className="border-b border-zinc-200/80 py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
           <div className="max-w-xl">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Fitur Lengkap</span>
-            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-white sm:text-2xl">
-              Semua alat yang dibutuhkan clipper harian dalam satu tempat
+            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Fitur Studio Pro</span>
+            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
+              Dibuat khusus untuk alur kerja clipper Indonesia
             </h2>
           </div>
 
           <div className="mt-10 grid gap-4 md:grid-cols-2">
-            {/* Bento 1 */}
-            <div className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#0D0D10] p-6">
+            {/* Bento 1: Gaming Split */}
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
               <div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
-                  <Search className="h-4 w-4" />
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
+                  <Gamepad2 className="h-4 w-4" />
                 </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-white">Pencarian Transkrip Penuh → 1-Klik Klip</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  Ketik kata apa saja dari video berdurasi berjam-jam, lompat langsung ke detiknya, lalu tekan <code className="text-zinc-200">+ Klip</code> untuk membuat potongan baru lengkap dengan subtitlenya.
-                </p>
-              </div>
-              <div className="mt-5 space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950 p-3 font-mono text-[11px]">
-                <div className="flex items-center justify-between text-zinc-400">
-                  <span>01:14:22 · &ldquo;...seriusan ada ruang rahasia?&rdquo;</span>
-                  <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-zinc-950">+ Klip</span>
-                </div>
-                <div className="flex items-center justify-between text-zinc-500">
-                  <span>02:03:11 · &ldquo;...nah ini rahasia terbesarnya&rdquo;</span>
-                  <span className="rounded border border-zinc-800 px-1.5 py-0.5 text-[10px]">+ Klip</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Bento 2 */}
-            <div className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#0D0D10] p-6">
-              <div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
-                  <SlidersHorizontal className="h-4 w-4" />
-                </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-white">Kontrol Edit Pro yang Sinkron 100%</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  Atur Color Grading, kecepatan 0.9x–1.25x, posisi & warna sorotan subtitle, Mirror/Flip, Voice Boost, hingga watermark <code className="text-zinc-200">@handle</code> pribadi yang terlihat persis sama saat dirender.
+                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Gaming Mode: Facecam Atas + Gameplay Bawah</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Atur kotak posisi webcam streamer di pojok layar dengan live preview, susun otomatis ke bagian atas 9:16 sementara gameplay penuh di bawah, lalu klik <strong>Terapkan ke Semua Klip</strong>.
                 </p>
               </div>
               <div className="mt-5 flex flex-wrap gap-1.5">
-                {['Color Grading 5 Preset', 'Speed 0.9x–1.25x', 'Voice Boost', 'Mirror / Flip', '@Handle Kreator', 'Fade In/Out'].map(
-                  (tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-[10.5px] text-zinc-300"
-                    >
-                      {tag}
-                    </span>
-                  )
-                )}
+                {['Preset 4 Pojok', 'Slider X/Y/W/H', 'Porsi Cam 30–45%', 'Terapkan Massal'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1 font-mono text-[10.5px] text-zinc-700"
+                  >
+                    {tag}
+                  </span>
+                ))}
               </div>
             </div>
 
-            {/* Bento 3 */}
-            <div className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#0D0D10] p-6">
+            {/* Bento 2: Groq Whisper + Karaoke */}
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
               <div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
-                  <Film className="h-4 w-4" />
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
+                  <Mic className="h-4 w-4" />
                 </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-white">Render Potongan Saja via FFmpeg</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  Saat kamu klik Export MP4, CobaKlip hanya mengunduh rentang detik klip terpilih lalu merender H.264 + AAC yang sudah dinormalisasi volumenya. Cepat dan hemat kuota.
+                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Groq Whisper STT &amp; Karaoke Kata-per-Kata</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Transkripsi audio langsung pakai Groq Whisper Large V3 menghasilkan timestamp per kata akurat untuk upload MP4 lokal maupun YouTube tanpa CC, lengkap dengan sorotan karaoke &amp; terjemahan ID ↔ EN.
                 </p>
               </div>
-              <div className="mt-5 flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2.5 font-mono text-[11px] text-zinc-400">
-                <span>cobaklip-momen-terbaik.mp4</span>
-                <span className="text-emerald-400">1080p • H.264</span>
+              <div className="mt-5 flex items-center justify-between rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3.5 py-2.5 font-mono text-[11px] text-zinc-600">
+                <span>whisper-large-v3-turbo</span>
+                <span className="font-semibold text-emerald-700">Word-level sync</span>
               </div>
             </div>
 
-            {/* Bento 4 */}
-            <div className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#0D0D10] p-6">
+            {/* Bento 3: Teaser Hook & Magic Cut */}
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
               <div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300">
-                  <FileText className="h-4 w-4" />
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
+                  <Scissors className="h-4 w-4" />
                 </div>
-                <h3 className="mt-4 text-[15px] font-semibold text-white">Export .SRT & Caption AI Otomatis</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  Ingin lanjut edit di CapCut atau Premiere? Unduh file <code className="text-zinc-200">.SRT</code> yang sudah sinkron dengan kecepatan klip, plus salin caption & hashtag TikTok/Reels buatan AI.
+                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Teaser Hook 3–5d &amp; Magic Cut Hapus Hening</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Tarik perhatian penonton sejak detik 00:00 dengan cuplikan klimaks di awal klip, lalu aktifkan Magic Cut agar jeda diam terpotong otomatis sementara subtitle tetap sinkron.
                 </p>
               </div>
-              <div className="mt-5 flex items-center gap-2 font-mono text-[11px]">
-                <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-300">
-                  cobaklip-subtitle.srt
+              <div className="mt-5 flex flex-wrap gap-1.5">
+                {['Teaser Hook 3–5d', 'Magic Cut Hening', 'Kamera Statis Bersih', 'Fine-tune ±0.1d'].map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1 font-mono text-[10.5px] text-zinc-700"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Bento 4: Brand Kit, Kompilasi & Export */}
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs">
+              <div>
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
+                  <SlidersHorizontal className="h-4 w-4" />
+                </div>
+                <h3 className="mt-4 text-[15px] font-semibold text-zinc-950">Brand Kit, Kompilasi Multi-Klip &amp; Export .SRT</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                  Simpan preset channel sendiri, gabungkan beberapa klip hasil render jadi 1 video kompilasi utuh, tambahkan metadata Author/Copyright, atau ekspor <code className="text-zinc-900">.SRT</code> + Caption AI.
+                </p>
+              </div>
+              <div className="mt-5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1.5 text-zinc-700">
+                  <Film className="h-3 w-3 text-orange-600" />
+                  kompilasi-final.mp4
                 </span>
-                <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-300">
-                  Salin Caption + Hashtag
+                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1.5 text-zinc-700">
+                  <FileText className="h-3 w-3 text-orange-600" />
+                  subtitle.srt
                 </span>
               </div>
             </div>
@@ -784,18 +769,16 @@ export function LandingPage() {
       </section>
 
       {/* USE CASES */}
-      <section className="border-b border-zinc-800/80 py-20">
+      <section className="border-b border-zinc-200/80 py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-            <div>
-              <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Untuk Setiap Kreator</span>
-              <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-white sm:text-2xl">
-                Preset yang menyesuaikan jenis kontenmu
-              </h2>
-            </div>
+          <div className="mb-8">
+            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Untuk Setiap Kreator</span>
+            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
+              Preset yang menyesuaikan jenis kontenmu
+            </h2>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 border-b border-zinc-800/80 pb-4">
+          <div className="flex flex-wrap gap-2 border-b border-zinc-200 pb-4">
             {USE_CASES.map((u) => (
               <button
                 key={u.id}
@@ -803,8 +786,8 @@ export function LandingPage() {
                 onClick={() => setActiveUseCase(u.id)}
                 className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
                   activeUseCase === u.id
-                    ? 'bg-white text-zinc-950'
-                    : 'border border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                    ? 'bg-zinc-950 text-white'
+                    : 'border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-950'
                 }`}
               >
                 {u.label}
@@ -812,13 +795,13 @@ export function LandingPage() {
             ))}
           </div>
 
-          <div className="mt-6 grid gap-6 rounded-xl border border-zinc-800 bg-[#0D0D10] p-6 md:grid-cols-12">
+          <div className="mt-6 grid gap-6 rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xs md:grid-cols-12">
             <div className="md:col-span-7">
-              <h3 className="text-lg font-semibold text-white">{currentUseCase.headline}</h3>
-              <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">{currentUseCase.desc}</p>
+              <h3 className="text-lg font-semibold text-zinc-950">{currentUseCase.headline}</h3>
+              <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">{currentUseCase.desc}</p>
               <Link
                 to={user ? '/dashboard' : '/daftar'}
-                className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
+                className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-orange-700"
               >
                 Coba preset ini
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -826,9 +809,9 @@ export function LandingPage() {
             </div>
             <div className="grid grid-cols-2 gap-2.5 md:col-span-5">
               {currentUseCase.recommended.map(([k, v]) => (
-                <div key={k} className="rounded-lg border border-zinc-800/90 bg-zinc-950 p-3">
-                  <div className="text-[10px] text-zinc-500">{k}</div>
-                  <div className="mt-1 text-xs font-medium text-zinc-200">{v}</div>
+                <div key={k} className="rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3">
+                  <div className="text-[10px] font-medium text-zinc-500">{k}</div>
+                  <div className="mt-1 text-xs font-semibold text-zinc-900">{v}</div>
                 </div>
               ))}
             </div>
@@ -837,12 +820,13 @@ export function LandingPage() {
       </section>
 
       {/* PRICING */}
-      <section id="harga" className="border-b border-zinc-800/80 py-20">
+      <section id="harga" className="border-b border-zinc-200/80 py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
           <div className="mb-10 max-w-xl">
-            <h2 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">Harga transparan</h2>
-            <p className="mt-2 text-sm text-zinc-400">
-              Mulai gratis dengan 30 menit kredit. Gunakan kode <code className="text-zinc-200">COBA20</code> untuk diskon 20% lewat QRIS atau Virtual Account.
+            <span className="font-mono text-[11px] uppercase tracking-wider text-orange-600">Paket &amp; Kredit</span>
+            <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">Harga transparan</h2>
+            <p className="mt-2 text-sm text-zinc-600">
+              Mulai gratis dengan 30 menit kredit. Gunakan kode <code className="font-semibold text-zinc-900">COBA20</code> untuk diskon 20% lewat QRIS atau Virtual Account.
             </p>
           </div>
           <PricingCards />
@@ -850,16 +834,16 @@ export function LandingPage() {
       </section>
 
       {/* FAQ */}
-      <section id="faq" className="border-b border-zinc-800/80 py-20">
+      <section id="faq" className="border-b border-zinc-200/80 py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6">
           <div className="grid gap-10 md:grid-cols-12">
             <div className="md:col-span-4">
-              <h2 className="text-xl font-semibold tracking-tight text-white">Pertanyaan umum</h2>
+              <h2 className="text-xl font-semibold tracking-tight text-zinc-950">Pertanyaan umum</h2>
               <p className="mt-2 text-xs leading-relaxed text-zinc-500">
                 Hal yang paling sering ditanyakan sebelum mulai memotong klip di CobaKlip.
               </p>
             </div>
-            <div className="divide-y divide-zinc-800/80 border-y border-zinc-800/80 md:col-span-8">
+            <div className="divide-y divide-zinc-200 border-y border-zinc-200 md:col-span-8">
               {FAQS.map((item, idx) => {
                 const isOpen = openFaq === idx;
                 return (
@@ -867,14 +851,14 @@ export function LandingPage() {
                     <button
                       type="button"
                       onClick={() => setOpenFaq(isOpen ? null : idx)}
-                      className="flex w-full items-center justify-between py-4 text-left text-sm font-medium text-zinc-200 hover:text-white"
+                      className="flex w-full items-center justify-between py-4 text-left text-sm font-medium text-zinc-900 hover:text-orange-600"
                     >
                       <span className="pr-4">{item.q}</span>
                       <ChevronDown
-                        className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                        className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                       />
                     </button>
-                    {isOpen && <p className="pb-4 text-sm leading-relaxed text-zinc-400">{item.a}</p>}
+                    {isOpen && <p className="pb-4 text-sm leading-relaxed text-zinc-600">{item.a}</p>}
                   </div>
                 );
               })}
@@ -884,23 +868,23 @@ export function LandingPage() {
       </section>
 
       {/* FINAL CTA */}
-      <section className="border-b border-zinc-800/80 py-16">
+      <section className="border-b border-zinc-200/80 bg-white py-16">
         <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-6 px-4 sm:flex-row sm:items-center sm:px-6">
           <div>
-            <h2 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">
+            <h2 className="text-xl font-semibold tracking-tight text-zinc-950 sm:text-2xl">
               Siap buat klip pertamamu di CobaKlip?
             </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-600">
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-zinc-300" />
+                <Check className="h-3.5 w-3.5 text-orange-600" />
                 30 menit kredit gratis
               </span>
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-zinc-300" />
+                <Check className="h-3.5 w-3.5 text-orange-600" />
                 Tanpa kartu kredit
               </span>
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3.5 w-3.5 text-zinc-300" />
+                <Check className="h-3.5 w-3.5 text-orange-600" />
                 Bisa langsung akun demo
               </span>
             </div>
@@ -909,14 +893,14 @@ export function LandingPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <Link
               to={user ? '/dashboard' : '/daftar'}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-5 py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-5 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700"
             >
               {user ? 'Buka Dashboard' : 'Mulai Gratis'}
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <Link
               to="/harga"
-              className="rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-900"
+              className="rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50"
             >
               Lihat Paket
             </Link>
@@ -928,33 +912,33 @@ export function LandingPage() {
       <footer className="py-12">
         <div className="mx-auto grid max-w-5xl gap-8 px-4 text-xs text-zinc-500 sm:grid-cols-4 sm:px-6">
           <div className="sm:col-span-2">
-            <BrandMark />
+            <BrandMark tone="light" />
             <p className="mt-3 max-w-xs leading-relaxed text-zinc-500">
               Studio pemotong video panjang menjadi klip pendek siap unggah untuk TikTok, Reels, dan YouTube Shorts.
             </p>
-            <p className="mt-4 font-mono text-[11px] text-zinc-600">© {new Date().getFullYear()} CobaKlip</p>
+            <p className="mt-4 font-mono text-[11px] text-zinc-400">© {new Date().getFullYear()} CobaKlip</p>
           </div>
 
           <div>
-            <div className="mb-3 font-medium text-zinc-300">Produk</div>
+            <div className="mb-3 font-semibold text-zinc-900">Produk</div>
             <ul className="space-y-2">
               <li>
-                <a href="#preview" className="hover:text-zinc-200">
+                <a href="#preview" className="hover:text-zinc-950">
                   Preview Studio
                 </a>
               </li>
               <li>
-                <a href="#kemampuan" className="hover:text-zinc-200">
+                <a href="#kemampuan" className="hover:text-zinc-950">
                   Fitur Pro
                 </a>
               </li>
               <li>
-                <Link to="/harga" className="hover:text-zinc-200">
-                  Harga & Paket
+                <Link to="/harga" className="hover:text-zinc-950">
+                  Harga &amp; Paket
                 </Link>
               </li>
               <li>
-                <a href="#faq" className="hover:text-zinc-200">
+                <a href="#faq" className="hover:text-zinc-950">
                   Pertanyaan Umum
                 </a>
               </li>
@@ -962,35 +946,35 @@ export function LandingPage() {
           </div>
 
           <div>
-            <div className="mb-3 font-medium text-zinc-300">Akun</div>
+            <div className="mb-3 font-semibold text-zinc-900">Akun</div>
             <ul className="space-y-2">
               {user ? (
                 <>
                   <li>
-                    <Link to="/dashboard" className="hover:text-zinc-200">
+                    <Link to="/dashboard" className="hover:text-zinc-950">
                       Dashboard Proyek
                     </Link>
                   </li>
                   <li>
-                    <Link to="/pengaturan" className="hover:text-zinc-200">
-                      Pengaturan & AI Key
+                    <Link to="/pengaturan" className="hover:text-zinc-950">
+                      Pengaturan &amp; AI Key
                     </Link>
                   </li>
                   <li>
-                    <Link to="/billing" className="hover:text-zinc-200">
-                      Tagihan & Invoice
+                    <Link to="/billing" className="hover:text-zinc-950">
+                      Tagihan &amp; Invoice
                     </Link>
                   </li>
                 </>
               ) : (
                 <>
                   <li>
-                    <Link to="/masuk" className="hover:text-zinc-200">
+                    <Link to="/masuk" className="hover:text-zinc-950">
                       Masuk
                     </Link>
                   </li>
                   <li>
-                    <Link to="/daftar" className="hover:text-zinc-200">
+                    <Link to="/daftar" className="hover:text-zinc-950">
                       Daftar Gratis
                     </Link>
                   </li>

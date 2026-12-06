@@ -23,9 +23,13 @@ export interface User {
   credits_used: number;
   credits_remaining: number;
   avatar_color: string;
-  ai_provider?: 'gemini' | 'openai';
+  ai_provider?: 'gemini' | 'openai' | 'groq' | 'openrouter';
   has_ai_key?: boolean;
   ai_key_masked?: string;
+  has_groq_key?: boolean;
+  groq_key_masked?: string;
+  has_yt_cookies?: boolean;
+  brand_kits?: BrandKit[];
   created_at: string;
   planDetails: Plan;
   stats: {
@@ -76,11 +80,33 @@ export interface Project {
   created_at: string;
 }
 
+export interface SubtitleWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
 export interface SubtitleLine {
   id: string;
   start: number;
   end: number;
   text: string;
+  words?: SubtitleWord[];
+}
+
+export interface FacecamBox {
+  x: number; // 0..1 dari lebar 16:9
+  y: number; // 0..1 dari tinggi 16:9
+  w: number; // 0.12..0.7
+  h: number; // 0.15..0.8
+  camRatio?: number; // 0.30..0.48 proporsi tinggi layar 9:16 untuk facecam
+}
+
+export interface HookTeaser {
+  enabled: boolean;
+  startSec: number; // relatif terhadap awal klip (0..durasi)
+  durationSec: number; // 3..5 detik
+  label?: string;
 }
 
 export interface EditConfig {
@@ -90,16 +116,32 @@ export interface EditConfig {
   subPosition: 'top' | 'middle' | 'bottom';
   subOffsetSec?: number;
   highlightColor: 'yellow' | 'white' | 'green' | 'red' | 'cyan';
+  karaokeMode?: boolean;
+  autoEmoji?: boolean;
   titlePosition: 'auto' | 'near' | 'hidden';
   titleTiming?: 'full' | 'hook3s' | 'hidden';
   cameraStyle?: 'static' | 'auto_podcast' | 'punch_zoom' | 'ken_burns';
+  facecamBox?: FacecamBox;
+  hookTeaser?: HookTeaser;
+  removeSilence?: boolean;
   vignette?: boolean;
   progressBar?: boolean;
   letterbox?: boolean;
   creatorHandle: string;
+  metaAuthor?: string;
+  metaCopyright?: string;
   mirror: boolean;
   fadeInOut: boolean;
   voiceBoost: boolean;
+}
+
+export interface BrandKit {
+  id: string;
+  name: string;
+  aspect_ratio: Clip['aspect_ratio'];
+  crop_mode: Clip['crop_mode'];
+  subtitle_style: Clip['subtitle_style'];
+  edit_config: Partial<EditConfig>;
 }
 
 export interface ScoreBreakdown {
@@ -119,7 +161,7 @@ export interface Clip {
   start_sec: number;
   end_sec: number;
   aspect_ratio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
-  crop_mode: 'center' | 'left' | 'right' | 'fit' | 'split';
+  crop_mode: 'center' | 'left' | 'right' | 'fit' | 'split' | 'gaming_split';
   subtitle_style: 'podcast' | 'podcast_clean' | 'pov' | 'hormozi' | 'neon' | 'minimal' | 'none';
   subtitles: SubtitleLine[];
   edit_config?: EditConfig;

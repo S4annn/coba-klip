@@ -3,13 +3,14 @@
 @layer base {
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background-color: #09090B;
-    color: #F4F4F5;
+    background-color: #FAFAF9;
+    color: #09090B;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     letter-spacing: -0.03em;
   }
 
@@ -23,12 +24,22 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #09090B;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #27272A;
+  background: #D4D4D8;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
+  background: #A1A1AA;
+}
+
+.studio-dark ::-webkit-scrollbar-track {
+  background: #09090B;
+}
+.studio-dark ::-webkit-scrollbar-thumb {
+  background: #27272A;
+}
+.studio-dark ::-webkit-scrollbar-thumb:hover {
   background: #3F3F46;
 }

@@ -1,0 +1,12 @@
+services:
+  cobaklip:
+    build: .
+    container_name: cobaklip-studio
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./storage:/app/storage
+    restart: unless-stopped

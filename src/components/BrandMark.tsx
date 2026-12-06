@@ -1,19 +1,31 @@
-export function BrandMark() {
+export function BrandMark({ tone = 'light' }: { tone?: 'light' | 'dark' }) {
+  const isDark = tone === 'dark';
   return (
     <span className="inline-flex items-center gap-2 select-none">
       <svg
-        width="20"
-        height="20"
-        viewBox="0 0 20 20"
+        width="22"
+        height="22"
+        viewBox="0 0 22 22"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         className="shrink-0"
       >
-        <rect x="1" y="1" width="18" height="18" rx="4" stroke="#FAFAFA" strokeWidth="1.5" />
-        <rect x="4.5" y="4.5" width="5" height="11" rx="1" fill="#FAFAFA" />
-        <line x1="13" y1="4.5" x2="13" y2="15.5" stroke="#71717A" strokeWidth="1.5" strokeLinecap="round" />
+        <rect
+          x="1"
+          y="1"
+          width="20"
+          height="20"
+          rx="5"
+          fill={isDark ? '#18181B' : '#09090B'}
+          stroke={isDark ? '#3F3F46' : '#09090B'}
+          strokeWidth="1.2"
+        />
+        <rect x="5" y="5" width="5.5" height="12" rx="1.2" fill="#FAFAFA" />
+        <line x1="14.5" y1="5.5" x2="14.5" y2="16.5" stroke="#EA580C" strokeWidth="2.2" strokeLinecap="round" />
       </svg>
-      <span className="text-[15px] font-semibold tracking-tight text-white">CobaKlip</span>
+      <span className={`text-[15px] font-semibold tracking-tight ${isDark ? 'text-white' : 'text-zinc-950'}`}>
+        CobaKlip
+      </span>
     </span>
   );
 }

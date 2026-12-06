@@ -72,7 +72,7 @@ function OtpInputs({
               refs.current[Math.min(5, pasted.length)]?.focus();
             }
           }}
-          className="h-12 w-full rounded-lg border border-zinc-800 bg-zinc-950 text-center font-mono text-lg font-semibold text-white outline-none transition focus:border-white"
+          className="h-12 w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] text-center font-mono text-lg font-semibold text-zinc-950 outline-none transition focus:border-zinc-950 focus:bg-white"
         />
       ))}
     </div>
@@ -239,13 +239,13 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090B] px-4 py-12 text-zinc-100">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAFAF9] px-4 py-12 text-zinc-950">
       <div className="w-full max-w-sm">
         <Link to="/" className="mb-8 inline-block">
-          <BrandMark />
+          <BrandMark tone="light" />
         </Link>
 
-        <div className="rounded-xl border border-zinc-800 bg-[#0D0D10] p-6 sm:p-7">
+        <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-7">
           {step === 'otp' ? (
             <>
               <button
@@ -255,34 +255,34 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                   setError('');
                   setNotice('');
                 }}
-                className="mb-4 inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white"
+                className="mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-950"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Ubah email
               </button>
 
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-200">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600">
                 <Mail className="h-4 w-4" />
               </div>
 
-              <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-white">
+              <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-zinc-950">
                 {mode === 'register' ? 'Verifikasi email kamu' : 'Masukkan kode reset'}
               </h1>
-              <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                Kami telah mengirim 6 digit kode verifikasi ke <span className="font-medium text-zinc-200">{email}</span>.
+              <p className="mt-1 text-xs leading-relaxed text-zinc-500">
+                Kami telah mengirim 6 digit kode verifikasi ke <span className="font-semibold text-zinc-900">{email}</span>.
               </p>
 
               {deliveryMode === 'ethereal' && previewUrl && (
-                <div className="mt-4 rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-xs">
-                  <div className="font-medium text-zinc-200">Inbox Email Tes Aktif</div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-                    SMTP Gmail/Resend belum diisi di <code className="text-zinc-300">.env</code>, jadi email dikirim ke inbox tes Ethereal nyata:
+                <div className="mt-4 rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3 text-xs">
+                  <div className="font-semibold text-zinc-900">Inbox Email Tes Aktif</div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                    SMTP Gmail/Resend belum diisi di <code className="text-zinc-800">.env</code>, jadi email dikirim ke inbox tes Ethereal nyata:
                   </p>
                   <a
                     href={previewUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-800"
                   >
                     Buka Email Verifikasi
                     <ExternalLink className="h-3 w-3" />
@@ -297,12 +297,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               )}
 
               {error && (
-                <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                   {error}
                 </div>
               )}
               {notice && (
-                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <Check className="h-3.5 w-3.5 shrink-0" />
                   {notice}
                 </div>
@@ -310,13 +310,13 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
 
               <form onSubmit={handleOtpSubmit} className="mt-5 space-y-4">
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Kode verifikasi (6 digit)</label>
+                  <label className="mb-2 block text-xs font-medium text-zinc-700">Kode verifikasi (6 digit)</label>
                   <OtpInputs value={otpCode} onChange={setOtpCode} disabled={submitting} />
                 </div>
 
                 {mode === 'forgot' && (
                   <div>
-                    <label className="mb-1 block text-xs text-zinc-400">Kata sandi baru</label>
+                    <label className="mb-1 block text-xs font-medium text-zinc-700">Kata sandi baru</label>
                     <div className="relative">
                       <input
                         type={showPass ? 'text' : 'password'}
@@ -325,12 +325,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Minimal 6 karakter"
-                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                        className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPass(!showPass)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
                       >
                         {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -341,20 +341,20 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                 <button
                   type="submit"
                   disabled={submitting || otpCode.length < 6}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-50"
                 >
                   {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {mode === 'register' ? 'Verifikasi & Aktifkan Akun' : 'Simpan Kata Sandi Baru'}
                 </button>
               </form>
 
-              <div className="mt-4 flex items-center justify-between border-t border-zinc-800/80 pt-4 text-xs">
+              <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-4 text-xs">
                 <span className="text-zinc-500">Tidak menerima kode?</span>
                 <button
                   type="button"
                   disabled={cooldown > 0 || resending}
                   onClick={handleResend}
-                  className="font-medium text-zinc-200 hover:text-white disabled:cursor-not-allowed disabled:text-zinc-600"
+                  className="font-medium text-orange-600 hover:text-orange-700 disabled:cursor-not-allowed disabled:text-zinc-400"
                 >
                   {resending ? 'Mengirim...' : cooldown > 0 ? `Kirim ulang (${cooldown}d)` : 'Kirim ulang kode'}
                 </button>
@@ -362,7 +362,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
             </>
           ) : (
             <>
-              <h1 className="text-xl font-semibold tracking-tight text-white">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-950">
                 {mode === 'login' ? 'Masuk' : mode === 'register' ? 'Buat akun' : 'Reset kata sandi'}
               </h1>
               <p className="mt-1 text-xs text-zinc-500">
@@ -374,12 +374,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               </p>
 
               {error && (
-                <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                   {error}
                 </div>
               )}
               {notice && (
-                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <Check className="h-3.5 w-3.5 shrink-0" />
                   {notice}
                 </div>
@@ -388,7 +388,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               <form onSubmit={handleFormSubmit} className="mt-5 space-y-3.5">
                 {mode === 'register' && (
                   <div>
-                    <label className="mb-1 block text-xs text-zinc-400">Nama lengkap</label>
+                    <label className="mb-1 block text-xs font-medium text-zinc-700">Nama lengkap</label>
                     <input
                       type="text"
                       required
@@ -396,29 +396,29 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Budi Santoso"
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="mb-1 block text-xs text-zinc-400">Email</label>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700">Email</label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="nama@email.com"
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                    className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                   />
                 </div>
 
                 {mode !== 'forgot' && (
                   <div>
                     <div className="mb-1 flex items-center justify-between">
-                      <label className="text-xs text-zinc-400">Kata sandi</label>
+                      <label className="text-xs font-medium text-zinc-700">Kata sandi</label>
                       {mode === 'login' && (
-                        <Link to="/lupa-sandi" className="text-[11px] text-zinc-400 hover:text-white">
+                        <Link to="/lupa-sandi" className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950">
                           Lupa kata sandi?
                         </Link>
                       )}
@@ -431,12 +431,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Minimal 6 karakter"
-                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                        className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPass(!showPass)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
                       >
                         {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -449,11 +449,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                             className={`h-1 flex-1 rounded-full ${
                               passwordStrength >= lvl
                                 ? lvl === 1
-                                  ? 'bg-rose-400'
+                                  ? 'bg-rose-500'
                                   : lvl === 2
-                                    ? 'bg-amber-400'
-                                    : 'bg-emerald-400'
-                                : 'bg-zinc-800'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                : 'bg-zinc-200'
                             }`}
                           />
                         ))}
@@ -465,7 +465,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
                 >
                   {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {mode === 'login'
@@ -479,16 +479,16 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               {mode !== 'forgot' && (
                 <>
                   <div className="my-5 flex items-center gap-3">
-                    <div className="h-px flex-1 bg-zinc-800" />
-                    <span className="text-[11px] text-zinc-600">atau</span>
-                    <div className="h-px flex-1 bg-zinc-800" />
+                    <div className="h-px flex-1 bg-zinc-200" />
+                    <span className="text-[11px] text-zinc-400">atau</span>
+                    <div className="h-px flex-1 bg-zinc-200" />
                   </div>
 
                   <button
                     type="button"
                     onClick={handleDemo}
                     disabled={submitting}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
+                    className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] py-2 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-950"
                   >
                     Masuk dengan Akun Demo
                   </button>
@@ -502,14 +502,14 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
           {mode === 'login' ? (
             <>
               Belum punya akun?{' '}
-              <Link to="/daftar" className="text-zinc-200 underline underline-offset-4 hover:text-white">
+              <Link to="/daftar" className="font-medium text-zinc-900 underline underline-offset-4 hover:text-orange-600">
                 Daftar
               </Link>
             </>
           ) : (
             <>
               Sudah punya akun?{' '}
-              <Link to="/masuk" className="text-zinc-200 underline underline-offset-4 hover:text-white">
+              <Link to="/masuk" className="font-medium text-zinc-900 underline underline-offset-4 hover:text-orange-600">
                 Masuk
               </Link>
             </>
