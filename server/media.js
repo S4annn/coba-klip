@@ -551,8 +551,7 @@ export async function inspectYoutubeInstant(url) {
           '--no-warnings',
           '--skip-download',
           '--dump-single-json',
-          '--js-runtimes',
-          'node',
+          ...ytdlpBaseArgs(),
           canonicalUrl,
         ],
         { timeoutMs: 30000 }
@@ -635,6 +634,33 @@ export async function inspectYoutubeInstant(url) {
   };
 }
 
+/**
+ * Argumen dasar yt-dlp yang dipakai semua panggilan:
+ * - pemecah tantangan JS YouTube (node + yt-dlp-ejs)
+ * - PO Token provider (bgutil) agar server tidak dianggap bot, tanpa cookies
+ * - proxy opsional (YTDLP_PROXY) bila IP server diblokir
+ */
+function ytdlpBaseArgs() {
+  const args = ['--js-runtimes', 'node'];
+  const pot = String(process.env.YTDLP_POT_URL || '').trim();
+  if (pot) args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${pot}`);
+  const proxy = String(process.env.YTDLP_PROXY || '').trim();
+  if (proxy) args.push('--proxy', proxy);
+  return args;
+}
+
+function serverCookieFile() {
+  const f = path.join(DATA_DIR, 'cookies.txt');
+  try {
+    return fs.existsSync(f) && fs.statSync(f).size > 50 ? f : null;
+  } catch {
+    return null;
+  }
+}
+
+const YT_BLOCKED_MSG =
+  'Server belum bisa mengambil video YouTube ini karena dibatasi YouTube. Coba lagi beberapa menit lagi, atau unggah file MP4-nya langsung lewat tombol Unggah MP4.';
+
 export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cookiesText = '') {
   const runner = process.env.VERCEL ? null : await detectYtDlpRunner();
   if (!runner) {
@@ -646,21 +672,16 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cooki
   const safeEnd = Math.max(safeStart + 2, Math.round((Number(endSec) || safeStart + 15) * 100) / 100);
   const sectionSpec = `*${safeStart.toFixed(2)}-${safeEnd.toFixed(2)}`;
 
+  // Cookies hanya cadangan: dicoba SETELAH percobaan tanpa cookies
   let tempCookiePath = null;
-  let activeCookiePath = null;
   const cleanCookies = String(cookiesText || '').trim();
   if (cleanCookies.length > 20) {
     tempCookiePath = path.join(SUBS_DIR, `yt_ck_${crypto.randomBytes(6).toString('hex')}.txt`);
     fs.writeFileSync(tempCookiePath, cleanCookies, 'utf8');
-    activeCookiePath = tempCookiePath;
-  } else {
-    const defaultCookieFile = path.join(DATA_DIR, 'cookies.txt');
-    if (fs.existsSync(defaultCookieFile)) {
-      activeCookiePath = defaultCookieFile;
-    }
   }
+  const cookiePath = tempCookiePath || serverCookieFile();
 
-  const commonArgs = [
+  const common = (withCookies) => [
     ...runner.prefixArgs,
     '--no-playlist',
     '--no-warnings',
@@ -668,48 +689,34 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cooki
     '--no-part',
     '--retries',
     '3',
-    ...(activeCookiePath ? ['--cookies', activeCookiePath] : []),
+    ...ytdlpBaseArgs(),
+    ...(withCookies && cookiePath ? ['--cookies', cookiePath] : []),
     ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
   ];
 
   const formatSelector =
     'bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=720]/b[height<=720]/best';
+  const sliced = (withCookies, extra = []) => [
+    ...common(withCookies),
+    ...extra,
+    '--download-sections',
+    sectionSpec,
+    '--force-keyframes-at-cuts',
+    '-f',
+    formatSelector,
+    '--merge-output-format',
+    'mp4',
+    '-o',
+    outPath,
+    url,
+  ];
 
-  const attempts = [
-    [
-      ...commonArgs,
-      '--js-runtimes',
-      'node',
-      '--download-sections',
-      sectionSpec,
-      '--force-keyframes-at-cuts',
-      '-f',
-      formatSelector,
-      '--merge-output-format',
-      'mp4',
-      '-o',
-      outPath,
-      url,
-    ],
-    [
-      ...commonArgs,
-      '--extractor-args',
-      'youtube:player_client=android,ios,tv_embedded',
-      '--download-sections',
-      sectionSpec,
-      '--force-keyframes-at-cuts',
-      '-f',
-      formatSelector,
-      '--merge-output-format',
-      'mp4',
-      '-o',
-      outPath,
-      url,
-    ],
-    [
-      ...commonArgs,
-      '--extractor-args',
-      'youtube:player_client=tv,web',
+  const attempts = [{ args: sliced(false), sliced: true }];
+  if (cookiePath) attempts.push({ args: sliced(true), sliced: true });
+  attempts.push({ args: sliced(false, ['--extractor-args', 'youtube:player_client=tv,mweb,web_safari']), sliced: true });
+  attempts.push({
+    args: [
+      ...common(Boolean(cookiePath)),
       '-f',
       'b[ext=mp4][height<=720]/best[height<=720]/best',
       '--merge-output-format',
@@ -718,15 +725,16 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cooki
       outPath,
       url,
     ],
-  ];
+    sliced: false,
+  });
 
   let lastErr = null;
   try {
-    for (let i = 0; i < attempts.length; i++) {
+    for (const at of attempts) {
       try {
-        await runProcess(runner.bin, attempts[i], { timeoutMs: 180000 });
+        await runProcess(runner.bin, at.args, { timeoutMs: 180000 });
         if (fs.existsSync(outPath) && fs.statSync(outPath).size > 5000) {
-          return { outPath, alreadySliced: i < 2 };
+          return { outPath, alreadySliced: at.sliced };
         }
       } catch (err) {
         lastErr = err;
@@ -742,9 +750,8 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cooki
     }
   }
 
-  throw new Error(
-    `YouTube membatasi unduhan segmen video ini (${lastErr?.message?.split('\n').pop() || '403'}). Tambahkan cookies.txt di Pengaturan atau unggah file MP4 lokal.`
-  );
+  console.warn('[CobaKlip yt-dlp] Semua percobaan unduh gagal:', lastErr?.message);
+  throw new Error(YT_BLOCKED_MSG);
 }
 
 /**
@@ -1416,42 +1423,42 @@ export async function downloadYoutubeAudioSlice(url, outPath, startSec, endSec, 
   const sectionSpec = `*${safeStart}-${safeEnd}`;
 
   let tempCookiePath = null;
-  let activeCookiePath = null;
   const cleanCookies = String(cookiesText || '').trim();
   if (cleanCookies.length > 20) {
     tempCookiePath = path.join(SUBS_DIR, `yt_ack_${crypto.randomBytes(6).toString('hex')}.txt`);
     fs.writeFileSync(tempCookiePath, cleanCookies, 'utf8');
-    activeCookiePath = tempCookiePath;
-  } else {
-    const defaultCookieFile = path.join(DATA_DIR, 'cookies.txt');
-    if (fs.existsSync(defaultCookieFile)) activeCookiePath = defaultCookieFile;
   }
+  const cookiePath = tempCookiePath || serverCookieFile();
+
+  const build = (withCookies) => [
+    ...runner.prefixArgs,
+    '--no-playlist',
+    '--no-warnings',
+    '--force-overwrites',
+    '--no-part',
+    ...ytdlpBaseArgs(),
+    ...(withCookies && cookiePath ? ['--cookies', cookiePath] : []),
+    ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
+    '--download-sections',
+    sectionSpec,
+    '-f',
+    'ba[ext=m4a]/ba/bestaudio',
+    '-o',
+    outPath,
+    url,
+  ];
 
   try {
-    await runProcess(
-      runner.bin,
-      [
-        ...runner.prefixArgs,
-        '--no-playlist',
-        '--no-warnings',
-        '--force-overwrites',
-        '--no-part',
-        ...(activeCookiePath ? ['--cookies', activeCookiePath] : []),
-        ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
-        '--download-sections',
-        sectionSpec,
-        '-f',
-        'ba[ext=m4a]/ba/bestaudio',
-        '-o',
-        outPath,
-        url,
-      ],
-      { timeoutMs: 90000 }
-    );
-    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2000) {
-      return outPath;
+    for (const withCookies of cookiePath ? [false, true] : [false]) {
+      try {
+        await runProcess(runner.bin, build(withCookies), { timeoutMs: 90000 });
+        if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2000) {
+          return outPath;
+        }
+      } catch {
+        // coba varian berikutnya
+      }
     }
-  } catch {
     return null;
   } finally {
     if (tempCookiePath && fs.existsSync(tempCookiePath)) {

@@ -280,12 +280,16 @@ export function SettingsPage() {
             />
           </div>
 
-          {/* YouTube cookies.txt */}
-          <div className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3.5">
+          {/* YouTube cookies.txt — opsional, disembunyikan untuk pengguna biasa */}
+          <details className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3.5">
+            <summary className="cursor-pointer text-xs font-medium text-zinc-600">
+              Pengaturan lanjutan (opsional) — tidak perlu diisi
+            </summary>
+            <div className="mt-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
                 <Cookie className="h-3.5 w-3.5 text-orange-600" />
-                YouTube cookies.txt (Anti-Blokir yt-dlp)
+                YouTube cookies.txt pribadi
               </div>
               <div className="flex items-center gap-1.5">
                 {user?.has_yt_cookies && (
@@ -307,7 +311,7 @@ export function SettingsPage() {
               </div>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
-              Jika render klip YouTube terkendala verifikasi bot/usia, unggah atau tempel file Netscape <code className="text-zinc-700">cookies.txt</code> di sini.
+              Server CobaKlip sudah mengurus akses YouTube. Isi ini hanya jika diminta tim bantuan, misalnya untuk video yang dibatasi usia.
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50">
@@ -326,7 +330,8 @@ export function SettingsPage() {
                 </span>
               )}
             </div>
-          </div>
+            </div>
+          </details>
 
           {aiErr && <p className="text-xs text-rose-600">{aiErr}</p>}
           {aiMsg && (
