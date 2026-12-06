@@ -4,7 +4,7 @@ emoji: 🎬
 colorFrom: gray
 colorTo: gray
 sdk: docker
-app_port: 7860
+app_port: 3000
 pinned: false
 short_description: AI Video Clipper Studio Bahasa Indonesia (YouTube & MP4 + FFmpeg)
 ---
