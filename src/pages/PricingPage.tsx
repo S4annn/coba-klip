@@ -1,80 +1,80 @@
+import { Check, Minus } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { PricingCards } from '../components/PricingCards';
-import { Check, Minus } from 'lucide-react';
+import { SiteFooter } from '../components/SiteFooter';
 
-const COMPARISON_ROWS = [
-  { label: 'Kredit proses video / bulan', gratis: '30 menit', kreator: '180 menit', pro: '600 menit', agensi: '2.000 menit' },
-  { label: 'Batas proyek aktif', gratis: '3 proyek', kreator: '30 proyek', pro: '200 proyek', agensi: '1.000 proyek' },
-  { label: 'Resolusi export maksimal', gratis: '720p', kreator: '1080p HD', pro: '1080p 60fps', agensi: '1080p / 4K' },
-  { label: 'Tanpa Watermark', gratis: false, kreator: true, pro: true, agensi: true },
-  { label: 'Impor YouTube Instan + Transkrip', gratis: true, kreator: true, pro: true, agensi: true },
-  { label: 'AI Director + Groq Whisper + OpenRouter', gratis: true, kreator: true, pro: true, agensi: true },
-  { label: 'Gaming Split, Karaoke Kata & Teaser Hook', gratis: true, kreator: true, pro: true, agensi: true },
-  { label: 'Invoice Resmi', gratis: false, kreator: true, pro: true, agensi: true },
+const COMPARISON_ROWS: { label: string; gratis: string | boolean; kreator: string | boolean; pro: string | boolean; agensi: string | boolean }[] = [
+  { label: 'Menit render per bulan', gratis: '30', kreator: '180', pro: '600', agensi: '2.000' },
+  { label: 'Proyek aktif', gratis: '3', kreator: '30', pro: '200', agensi: '1.000' },
+  { label: 'Resolusi ekspor', gratis: '1080p', kreator: '1080p', pro: '1080p', agensi: '1080p' },
+  { label: 'Tanpa watermark', gratis: false, kreator: true, pro: true, agensi: true },
+  { label: 'Link YouTube & unggah MP4', gratis: true, kreator: true, pro: true, agensi: true },
+  { label: 'Pemilihan momen & subtitle otomatis', gratis: true, kreator: true, pro: true, agensi: true },
+  { label: 'Facecam + gameplay, cuplikan pembuka', gratis: true, kreator: true, pro: true, agensi: true },
+  { label: 'Gabung klip jadi satu video', gratis: true, kreator: true, pro: true, agensi: true },
+  { label: 'Pemakaian untuk klien komersial', gratis: false, kreator: false, pro: true, agensi: true },
 ];
 
 function CellVal({ val }: { val: string | boolean }) {
   if (typeof val === 'boolean') {
     return val ? (
-      <Check className="mx-auto h-3.5 w-3.5 text-orange-600" />
+      <Check aria-label="Ya" className="mx-auto h-4 w-4 text-cut" />
     ) : (
-      <Minus className="mx-auto h-3.5 w-3.5 text-zinc-300" />
+      <Minus aria-label="Tidak" className="mx-auto h-4 w-4 text-zinc-300" />
     );
   }
-  return <span className="font-mono text-xs text-zinc-700">{val}</span>;
+  return <span className="text-[14px] font-medium text-zinc-800">{val}</span>;
 }
 
 export function PricingPage() {
   return (
-    <div className="min-h-screen bg-[#FAFAF9] text-zinc-950">
+    <div className="min-h-screen bg-paper text-ink">
       <Navbar />
-      <main className="mx-auto max-w-5xl px-4 py-16 sm:px-6">
-        <div className="mb-10 max-w-xl">
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">Paket &amp; Kredit</div>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-950 sm:text-4xl">Harga Transparan</h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">
-            Pilih kuota sesuai kebutuhan produksi. Upgrade kapan saja dengan pembayaran QRIS atau Virtual Account.
+      <main className="mx-auto max-w-6xl px-4 pb-24 pt-14 sm:px-6">
+        <div className="mb-12 max-w-2xl">
+          <h1 className="font-display text-[clamp(36px,5.4vw,64px)] font-extrabold leading-[0.95]" style={{ fontStretch: '80%' }}>
+            Bayar sesuai menit yang kamu render.
+          </h1>
+          <p className="mt-4 text-[16px] leading-relaxed text-zinc-600">
+            Semua fitur editor ada di setiap paket. Yang membedakan hanya jumlah menit render, jumlah proyek, dan
+            watermark. Tidak ada tagihan otomatis, perpanjang hanya kalau kamu mau.
           </p>
         </div>
 
         <PricingCards />
 
-        <div className="mt-16">
-          <h2 className="mb-5 text-lg font-semibold text-zinc-950">Rincian fitur</h2>
-          <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-2xs">
-            <table className="w-full min-w-[600px] text-left text-xs">
+        <div className="mt-20">
+          <h2 className="mb-5 font-display text-[26px] font-bold">Perbandingan lengkap</h2>
+          <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white">
+            <table className="w-full min-w-[640px] text-left">
               <thead>
-                <tr className="border-b border-zinc-200 bg-[#FAFAF9] text-zinc-500">
-                  <th className="px-5 py-3.5 font-medium">Fitur</th>
-                  <th className="px-4 py-3.5 text-center font-medium">Gratis</th>
-                  <th className="px-4 py-3.5 text-center font-medium">Kreator</th>
-                  <th className="px-4 py-3.5 text-center font-semibold text-orange-600">Pro</th>
-                  <th className="px-4 py-3.5 text-center font-medium">Agensi</th>
+                <tr className="border-b border-zinc-200 text-[14px] text-zinc-500">
+                  <th className="px-5 py-4 font-medium">Fitur</th>
+                  <th className="px-4 py-4 text-center font-medium">Gratis</th>
+                  <th className="px-4 py-4 text-center font-medium">Kreator</th>
+                  <th className="px-4 py-4 text-center font-semibold text-cut">Pro</th>
+                  <th className="px-4 py-4 text-center font-medium">Agensi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {COMPARISON_ROWS.map((row) => (
-                  <tr key={row.label} className="hover:bg-zinc-50/70">
-                    <td className="px-5 py-3 font-medium text-zinc-800">{row.label}</td>
-                    <td className="px-4 py-3 text-center">
-                      <CellVal val={row.gratis} />
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <CellVal val={row.kreator} />
-                    </td>
-                    <td className="bg-orange-50/40 px-4 py-3 text-center">
-                      <CellVal val={row.pro} />
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <CellVal val={row.agensi} />
-                    </td>
+                  <tr key={row.label}>
+                    <td className="px-5 py-3.5 text-[15px] text-zinc-800">{row.label}</td>
+                    <td className="px-4 py-3.5 text-center"><CellVal val={row.gratis} /></td>
+                    <td className="px-4 py-3.5 text-center"><CellVal val={row.kreator} /></td>
+                    <td className="bg-orange-50/50 px-4 py-3.5 text-center"><CellVal val={row.pro} /></td>
+                    <td className="px-4 py-3.5 text-center"><CellVal val={row.agensi} /></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          <p className="mt-4 text-[14px] text-zinc-500">
+            Harga dalam Rupiah, sudah termasuk biaya transaksi. Lihat juga Kebijakan Refund di bagian bawah halaman.
+          </p>
         </div>
       </main>
+      <SiteFooter />
     </div>
   );
 }

@@ -59,6 +59,13 @@ export default async function handler(req, res) {
       res.end(JSON.stringify({ error: 'Invalid Gemini relay path' }));
       return;
     }
+    const relaySecret = String(process.env.GEMINI_RELAY_SECRET || '').trim();
+    if (relaySecret && req.headers['x-relay-secret'] !== relaySecret) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'Relay ditolak' }));
+      return;
+    }
     try {
       const hasBody = !['GET', 'HEAD'].includes(String(req.method || 'GET').toUpperCase());
       const bodyBuf = hasBody ? await readRawBody(req) : undefined;

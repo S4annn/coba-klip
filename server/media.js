@@ -44,8 +44,12 @@ async function fetchGeminiUrl(fullUrl, init) {
     return fetch(fullUrl, init);
   }
   const relayUrl = `${GEMINI_RELAY_BASE}${fullUrl.slice(GEMINI_DIRECT_ORIGIN.length)}`;
+  const relaySecret = String(process.env.GEMINI_RELAY_SECRET || '').trim();
+  const relayInit = relaySecret
+    ? { ...init, headers: { ...(init?.headers || {}), 'x-relay-secret': relaySecret } }
+    : init;
   if (preferGeminiRelay) {
-    return fetch(relayUrl, init);
+    return fetch(relayUrl, relayInit);
   }
   const resp = await fetch(fullUrl, init);
   if (resp.status === 400) {
@@ -53,7 +57,7 @@ async function fetchGeminiUrl(fullUrl, init) {
     if (/location is not supported/i.test(bodyTxt)) {
       preferGeminiRelay = true;
       console.warn('[CobaKlip] Region VPS diblokir Gemini API -> otomatis relay lewat Vercel!');
-      return fetch(relayUrl, init);
+      return fetch(relayUrl, relayInit);
     }
   }
   return resp;

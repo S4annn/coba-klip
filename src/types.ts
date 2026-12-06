@@ -215,6 +215,6 @@ export interface Invoice {
   promo_code?: string | null;
   total_idr: number;
   payment_method: string;
-  status: 'paid' | 'pending';
+  status: 'paid' | 'pending' | 'expired' | 'failed' | 'refunded';
   created_at: string;
 }

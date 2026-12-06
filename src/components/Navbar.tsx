@@ -20,20 +20,20 @@ export function Navbar() {
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-zinc-200/80 bg-[#FAFAF9]/90 backdrop-blur-md">
-      <div className="mx-auto flex h-15 max-w-6xl items-center justify-between px-4 sm:px-6">
+    <header className={`sticky top-0 z-50 backdrop-blur-md ${isLanding ? 'bg-sun/90' : 'bg-paper/85'}`}>
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
         <Link to="/" className="transition-opacity hover:opacity-80">
           <BrandMark tone="light" />
         </Link>
 
-        <nav className="hidden items-center gap-6 text-[13px] font-medium text-zinc-600 md:flex">
+        <nav className="hidden items-center gap-6 text-[14px] font-medium text-zinc-600 md:flex">
           {isLanding ? (
             <>
-              <a href="#preview" className="transition-colors hover:text-zinc-950">
+              <a href="#studio" className="transition-colors hover:text-zinc-950">
                 Studio
               </a>
-              <a href="#kemampuan" className="transition-colors hover:text-zinc-950">
-                Fitur
+              <a href="#cara-kerja" className="transition-colors hover:text-zinc-950">
+                Cara kerja
               </a>
               <a href="#harga" className="transition-colors hover:text-zinc-950">
                 Harga
@@ -59,7 +59,7 @@ export function Navbar() {
             <>
               <Link
                 to="/dashboard"
-                className="rounded-lg bg-zinc-950 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800"
+                className="rounded-lg bg-zinc-950 px-3.5 py-1.5 text-[14px] font-medium text-white transition hover:bg-zinc-800"
               >
                 Dashboard
               </Link>
@@ -69,15 +69,15 @@ export function Navbar() {
             <>
               <Link
                 to="/masuk"
-                className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950"
+                className="rounded-lg px-3 py-1.5 text-[14px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950"
               >
                 Masuk
               </Link>
               <Link
                 to="/daftar"
-                className="rounded-lg bg-orange-600 px-3.5 py-1.5 text-[13px] font-medium text-white shadow-sm transition hover:bg-orange-700"
+                className="rounded-lg border-2 border-ink bg-ink px-3.5 py-1.5 text-[14px] font-semibold text-white transition hover:bg-cut"
               >
-                Daftar Gratis
+                Coba gratis
               </Link>
             </>
           )}
@@ -96,7 +96,7 @@ export function Navbar() {
       </div>
 
       {mobileOpen && (
-        <div className="border-t border-zinc-200 bg-[#FAFAF9] px-4 py-4 md:hidden">
+        <div className="border-t border-zinc-200 bg-[#EEF0F4] px-4 py-4 md:hidden">
           <div className="flex flex-col gap-3 text-sm text-zinc-700">
             <Link to="/" onClick={() => setMobileOpen(false)} className="py-1 font-medium">
               Beranda
@@ -144,7 +144,7 @@ export function Navbar() {
                     onClick={() => setMobileOpen(false)}
                     className="rounded-lg bg-orange-600 py-2 text-center text-xs font-medium text-white"
                   >
-                    Daftar Gratis
+                    Coba gratis
                   </Link>
                 </>
               )}
