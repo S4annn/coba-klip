@@ -1,0 +1,1876 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Film,
+  Loader2,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Search,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { api, formatDurationShort, formatTimecode } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
+import { UserMenu } from '../components/UserMenu';
+import type { Clip, EditConfig, Project, SubtitleLine, TranscriptCue, User } from '../types';
+
+const DEFAULT_EDIT_CONFIG: EditConfig = {
+  colorPreset: 'crisp',
+  speed: 1,
+  subScale: 1,
+  subPosition: 'bottom',
+  highlightColor: 'yellow',
+  titlePosition: 'auto',
+  creatorHandle: '',
+  mirror: false,
+  fadeInOut: true,
+  voiceBoost: true,
+};
+
+const COLOR_FILTERS: Record<EditConfig['colorPreset'], string> = {
+  natural: 'none',
+  crisp: 'contrast(1.06) saturate(1.08)',
+  vivid: 'contrast(1.12) saturate(1.32) brightness(1.03)',
+  cinema: 'contrast(1.16) saturate(0.88) brightness(0.97) sepia(0.08)',
+  bw: 'grayscale(1) contrast(1.18)',
+};
+
+const HIGHLIGHT_HEX: Record<EditConfig['highlightColor'], string> = {
+  yellow: '#FFE600',
+  white: '#FFFFFF',
+  green: '#8CF73E',
+  red: '#FF4D5E',
+  cyan: '#38BDF8',
+};
+
+function mergeEditConfig(cfg?: Partial<EditConfig>): EditConfig {
+  return {
+    ...DEFAULT_EDIT_CONFIG,
+    ...(cfg || {}),
+  };
+}
+
+export function StudioPage() {
+  const { projectId } = useParams();
+  const { user, setUser } = useAuth();
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const [project, setProject] = useState<Project | null>(null);
+  const [clips, setClips] = useState<Clip[]>([]);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<'virality' | 'time'>('virality');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
+
+  const [draft, setDraft] = useState<Clip | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [polishingSubs, setPolishingSubs] = useState(false);
+  const [generatingCaption, setGeneratingCaption] = useState(false);
+  const [copiedCaption, setCopiedCaption] = useState(false);
+  const [fetchingTranscript, setFetchingTranscript] = useState(false);
+  const [transcriptQuery, setTranscriptQuery] = useState('');
+  const [transcriptLimit, setTranscriptLimit] = useState(100);
+
+  const [reanalyzing, setReanalyzing] = useState(false);
+  const [reanalyzeFocus, setReanalyzeFocus] = useState<'auto' | 'funny' | 'informative' | 'debate'>('auto');
+  const [reanalyzeLength, setReanalyzeLength] = useState<'auto' | 'short' | 'medium' | 'long' | 'xl'>('auto');
+  const [reanalyzePrompt, setReanalyzePrompt] = useState('');
+
+  const [viewMode, setViewMode] = useState<'edit' | 'rendered'>('edit');
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [ytSeek, setYtSeek] = useState<{ sec: number; nonce: number } | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'edit' | 'subtitles' | 'transcript' | 'publish'>('edit');
+  const [showSafeZone, setShowSafeZone] = useState(false);
+
+  const isYoutubeStream = Boolean(project && project.source_type === 'youtube' && !project.video_url && project.youtube_id);
+  const editCfg = useMemo(() => mergeEditConfig(draft?.edit_config), [draft?.edit_config]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3400);
+  };
+
+  useEffect(() => {
+    if (!projectId) return;
+    setLoading(true);
+    api
+      .get<{ project: Project; clips: Clip[] }>(`/api/projects/${projectId}`)
+      .then((res) => {
+        setProject(res.project);
+        setClips(res.clips);
+        if (res.clips.length > 0) {
+          setSelectedClipId(res.clips[0].id);
+          setDraft(res.clips[0]);
+          setCurrentTime(res.clips[0].start_sec);
+        }
+      })
+      .catch((err: any) => setError(err.message || 'Gagal memuat proyek.'))
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  // Sync local HTML5 video playbackRate with edit_config.speed
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = editCfg.speed || 1;
+    }
+  }, [editCfg.speed, selectedClipId, viewMode]);
+
+  const sortedClips = useMemo(() => {
+    const list = [...clips];
+    if (sortBy === 'virality') list.sort((a, b) => b.viral_score - a.viral_score);
+    else list.sort((a, b) => a.start_sec - b.start_sec);
+    return list;
+  }, [clips, sortBy]);
+
+  const selectClip = (clip: Clip) => {
+    setSelectedClipId(clip.id);
+    setDraft(JSON.parse(JSON.stringify(clip)));
+    setDirty(false);
+    setViewMode('edit');
+    setPlaying(false);
+    setError('');
+    setCurrentTime(clip.start_sec);
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.currentTime = clip.start_sec;
+    } else {
+      setYtSeek({ sec: clip.start_sec, nonce: Date.now() });
+    }
+  };
+
+  const updateDraft = (patch: Partial<Clip>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setDirty(true);
+  };
+
+  const updateEditConfig = (patch: Partial<EditConfig>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        edit_config: {
+          ...mergeEditConfig(prev.edit_config),
+          ...patch,
+        },
+      };
+    });
+    setDirty(true);
+  };
+
+  const handleLocalTimeUpdate = () => {
+    const v = videoRef.current;
+    if (!v || !draft) return;
+    const t = v.currentTime;
+    setCurrentTime(t);
+    if (t >= draft.end_sec) {
+      v.currentTime = draft.start_sec;
+      setCurrentTime(draft.start_sec);
+    }
+  };
+
+  const togglePlay = () => {
+    if (!draft) return;
+    if (isYoutubeStream) {
+      setPlaying((p) => !p);
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      if (v.currentTime < draft.start_sec || v.currentTime >= draft.end_sec) {
+        v.currentTime = draft.start_sec;
+      }
+      v.playbackRate = editCfg.speed || 1;
+      v.play().catch(() => {});
+      setPlaying(true);
+    } else {
+      v.pause();
+      setPlaying(false);
+    }
+  };
+
+  const seekTo = (sec: number) => {
+    if (!project) return;
+    const clamped = Math.max(0, Math.min(project.duration_sec, sec));
+    setCurrentTime(clamped);
+    if (isYoutubeStream) {
+      setYtSeek({ sec: clamped, nonce: Date.now() });
+    } else if (videoRef.current) {
+      videoRef.current.currentTime = clamped;
+    }
+  };
+
+  const handleSave = async (): Promise<Clip | null> => {
+    if (!draft) return null;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await api.patch<{ clip: Clip }>(`/api/clips/${draft.id}`, {
+        title: draft.title,
+        hook_text: draft.hook_text,
+        category: draft.category,
+        enable_zoom: draft.enable_zoom ? 1 : 0,
+        edit_config: mergeEditConfig(draft.edit_config),
+        social_caption: draft.social_caption || '',
+        start_sec: draft.start_sec,
+        end_sec: draft.end_sec,
+        aspect_ratio: draft.aspect_ratio,
+        crop_mode: draft.crop_mode,
+        subtitle_style: draft.subtitle_style,
+        subtitles: draft.subtitles,
+      });
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setDirty(false);
+      showToast('Klip tersimpan.');
+      return res.clip;
+    } catch (err: any) {
+      setError(err.message || 'Gagal menyimpan klip.');
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (dirty && !saving) handleSave();
+        return;
+      }
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (!draft || !project || viewMode !== 'edit') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === '[') {
+        e.preventDefault();
+        const nextStart = Math.min(currentTime, draft.end_sec - 1);
+        updateDraft({ start_sec: Math.max(0, Math.round(nextStart * 10) / 10) });
+      } else if (e.key === ']') {
+        e.preventDefault();
+        const nextEnd = Math.max(currentTime, draft.start_sec + 1);
+        updateDraft({ end_sec: Math.min(project.duration_sec, Math.round(nextEnd * 10) / 10) });
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seekTo(currentTime - (e.shiftKey ? 5 : 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekTo(currentTime + (e.shiftKey ? 5 : 1));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const handleRender = async () => {
+    if (!draft) return;
+    setError('');
+    setPlaying(false);
+    let activeClip = draft;
+    if (dirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+      activeClip = saved;
+    }
+
+    setRendering(true);
+    try {
+      const res = await api.post<{ clip: Clip; user: User; creditCostMinutes: number }>(
+        `/api/clips/${activeClip.id}/render`
+      );
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setUser(res.user);
+      setViewMode('rendered');
+      showToast(`Export MP4 selesai (-${res.creditCostMinutes} mnt kredit).`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal merender klip.');
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const handleAddManualClip = async (customStart?: number, customTitle?: string) => {
+    if (!project) return;
+    setError('');
+    try {
+      const start = Math.min(
+        Math.max(0, customStart !== undefined ? customStart : currentTime),
+        Math.max(0, project.duration_sec - 5)
+      );
+      const end = Math.min(project.duration_sec, start + 30);
+      const res = await api.post<{ clip: Clip }>(`/api/projects/${project.id}/clips`, {
+        title: customTitle || `Klip Manual #${clips.length + 1}`,
+        start_sec: Math.round(start * 10) / 10,
+        end_sec: Math.round(end * 10) / 10,
+      });
+      setClips((prev) => [...prev, res.clip]);
+      selectClip(res.clip);
+      showToast('Klip baru dibuat beserta subtitlenya.');
+    } catch (err: any) {
+      setError(err.message || 'Gagal menambah klip.');
+    }
+  };
+
+  const handleDuplicateClip = async (clipId: string) => {
+    setError('');
+    try {
+      const res = await api.post<{ clip: Clip }>(`/api/clips/${clipId}/duplicate`);
+      setClips((prev) => [...prev, res.clip]);
+      selectClip(res.clip);
+      showToast('Klip diduplikasi.');
+    } catch (err: any) {
+      setError(err.message || 'Gagal menduplikasi klip.');
+    }
+  };
+
+  const handleReanalyze = async () => {
+    if (!project) return;
+    setReanalyzing(true);
+    setError('');
+    try {
+      const res = await api.post<{ clips: Clip[]; engine?: string; aiError?: string | null }>(
+        `/api/projects/${project.id}/reanalyze`,
+        {
+          clipFocus: reanalyzeFocus,
+          clipLength: reanalyzeLength,
+          customPrompt: reanalyzePrompt.trim(),
+          replaceExisting: true,
+        }
+      );
+      const renderedOnes = clips.filter((c) => c.status === 'rendered');
+      const merged = [...res.clips, ...renderedOnes];
+      setClips(merged);
+      if (res.clips.length > 0) selectClip(res.clips[0]);
+      if (res.aiError) {
+        setError(`AI Director gagal (${res.aiError}) — sementara memakai ${res.engine || 'Mode Lokal'}.`);
+      } else {
+        showToast(`${res.clips.length} momen ditemukan oleh ${res.engine || 'AI Director'}.`);
+      }
+    } catch (err: any) {
+      setError(err.message || 'Gagal menganalisis ulang.');
+    } finally {
+      setReanalyzing(false);
+    }
+  };
+
+  const handlePolishSubtitles = async () => {
+    if (!draft) return;
+    setPolishingSubs(true);
+    setError('');
+    try {
+      const res = await api.post<{ clip: Clip }>(`/api/clips/${draft.id}/polish-subtitles`, {
+        subtitles: draft.subtitles,
+      });
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setDirty(false);
+      showToast('Subtitle dirapikan oleh AI.');
+    } catch (err: any) {
+      setError(err.message || 'Gagal merapikan subtitle.');
+    } finally {
+      setPolishingSubs(false);
+    }
+  };
+
+  const handleGenerateCaption = async () => {
+    if (!draft) return;
+    setGeneratingCaption(true);
+    setError('');
+    try {
+      const res = await api.post<{ clip: Clip }>(`/api/clips/${draft.id}/generate-caption`);
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      showToast('Caption & hashtag siap posting dibuat.');
+    } catch (err: any) {
+      setError(err.message || 'Gagal membuat caption.');
+    } finally {
+      setGeneratingCaption(false);
+    }
+  };
+
+  const handleCopyCaption = async () => {
+    if (!draft?.social_caption) return;
+    try {
+      await navigator.clipboard.writeText(draft.social_caption);
+      setCopiedCaption(true);
+      setTimeout(() => setCopiedCaption(false), 2000);
+    } catch {
+      showToast('Salin manual dari kotak caption.');
+    }
+  };
+
+  const handleFetchTranscript = async () => {
+    if (!project) return;
+    setFetchingTranscript(true);
+    setError('');
+    try {
+      const res = await api.post<{ transcript: TranscriptCue[] }>(`/api/projects/${project.id}/fetch-transcript`);
+      setProject((prev) => (prev ? { ...prev, transcript: res.transcript } : prev));
+      showToast(`${res.transcript.length} baris transkrip dimuat.`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal memuat transkrip YouTube.');
+    } finally {
+      setFetchingTranscript(false);
+    }
+  };
+
+  const handleDeleteClip = async (clipId: string) => {
+    if (!window.confirm('Hapus klip ini?')) return;
+    try {
+      await api.delete(`/api/clips/${clipId}`);
+      const next = clips.filter((c) => c.id !== clipId);
+      setClips(next);
+      if (selectedClipId === clipId) {
+        if (next.length > 0) selectClip(next[0]);
+        else {
+          setSelectedClipId(null);
+          setDraft(null);
+        }
+      }
+    } catch (err: any) {
+      setError(err.message || 'Gagal menghapus klip.');
+    }
+  };
+
+  const karaokeCue = useMemo(() => {
+    if (!draft || draft.subtitle_style === 'none') return null;
+    const relTime = currentTime - draft.start_sec;
+    const hit = draft.subtitles.find((s) => relTime >= s.start && relTime <= s.end);
+    if (!hit) return null;
+
+    if (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov') {
+      return { mode: 'line' as const, lines: [hit.text], activeIndex: 0 };
+    }
+
+    const allWords = hit.text.trim().split(/\s+/).filter(Boolean);
+    if (allWords.length === 0) return null;
+    const dur = Math.max(0.2, hit.end - hit.start);
+    const progress = Math.max(0, Math.min(0.999, (relTime - hit.start) / dur));
+
+    if (draft.subtitle_style === 'podcast') {
+      const lines: string[] = [];
+      for (let i = 0; i < allWords.length; i += 2) {
+        lines.push(allWords.slice(i, i + 2).join(' ').toUpperCase());
+      }
+      const activeIdx = Math.floor(progress * lines.length);
+      return { mode: 'stack' as const, lines, activeIndex: activeIdx };
+    }
+
+    const groupSize = allWords.length <= 3 ? allWords.length : 3;
+    const globalWordIdx = Math.floor(progress * allWords.length);
+    const groupStart = Math.floor(globalWordIdx / groupSize) * groupSize;
+    const words = allWords.slice(groupStart, groupStart + groupSize);
+    return { mode: 'karaoke' as const, lines: words, activeIndex: globalWordIdx - groupStart };
+  }, [draft, currentTime]);
+
+  const showPovText = useMemo(() => {
+    if (!draft || !draft.hook_text?.trim() || draft.subtitle_style === 'none') return false;
+    if (editCfg.titlePosition === 'hidden') return false;
+    return true;
+  }, [draft, editCfg.titlePosition]);
+
+  const filteredTranscript = useMemo(() => {
+    const list = project?.transcript || [];
+    const q = transcriptQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((cue) => cue.text.toLowerCase().includes(q));
+  }, [project?.transcript, transcriptQuery]);
+
+  const updateSubtitleLine = (idx: number, patch: Partial<SubtitleLine>) => {
+    if (!draft) return;
+    updateDraft({
+      subtitles: draft.subtitles.map((line, i) => (i === idx ? { ...line, ...patch } : line)),
+    });
+  };
+
+  const addSubtitleLine = () => {
+    if (!draft) return;
+    const clipDur = Math.max(2, draft.end_sec - draft.start_sec);
+    const lastEnd = draft.subtitles.length > 0 ? draft.subtitles[draft.subtitles.length - 1].end : 0;
+    const nextStart = Math.min(clipDur - 0.5, Math.round(lastEnd * 10) / 10);
+    const nextEnd = Math.min(clipDur, Math.round((nextStart + 3) * 10) / 10);
+    updateDraft({
+      subtitles: [
+        ...draft.subtitles,
+        {
+          id: `sub_${Date.now()}`,
+          start: Math.max(0, nextStart),
+          end: Math.max(nextStart + 0.5, nextEnd),
+          text: 'Teks subtitle baru...',
+        },
+      ],
+    });
+  };
+
+  const removeSubtitleLine = (idx: number) => {
+    if (!draft) return;
+    updateDraft({ subtitles: draft.subtitles.filter((_, i) => i !== idx) });
+  };
+
+  const aspectClass = useMemo(() => {
+    switch (draft?.aspect_ratio) {
+      case '1:1':
+        return 'aspect-square max-w-[360px]';
+      case '4:5':
+        return 'aspect-[4/5] max-w-[330px]';
+      case '4:3':
+        return 'aspect-[4/3] max-w-[460px]';
+      case '16:9':
+        return 'aspect-video max-w-[560px]';
+      case '9:16':
+      default:
+        return 'aspect-[9/16] max-w-[275px]';
+    }
+  }, [draft?.aspect_ratio]);
+
+  const videoObjectClass = useMemo(() => {
+    if (draft?.crop_mode === 'fit') return 'object-contain';
+    if (draft?.crop_mode === 'left') return 'object-cover object-left';
+    if (draft?.crop_mode === 'right') return 'object-cover object-right';
+    return 'object-cover object-center';
+  }, [draft?.crop_mode]);
+
+  const subtitlePositionClass = useMemo(() => {
+    if (editCfg.subPosition === 'top') return 'top-[27%]';
+    if (editCfg.subPosition === 'middle') return 'top-1/2 -translate-y-1/2';
+    return karaokeCue?.mode === 'stack'
+      ? draft?.aspect_ratio === '16:9' || draft?.aspect_ratio === '4:3'
+        ? 'top-[32%]'
+        : 'bottom-[24%]'
+      : 'bottom-[21%]';
+  }, [editCfg.subPosition, karaokeCue?.mode, draft?.aspect_ratio]);
+
+  const titleTopClass = useMemo(() => {
+    if (editCfg.titlePosition === 'near') {
+      return draft?.crop_mode === 'fit' ? 'top-[25%]' : 'top-[17%]';
+    }
+    return draft?.crop_mode === 'fit' ? 'top-[16%]' : 'top-[12%]';
+  }, [editCfg.titlePosition, draft?.crop_mode]);
+
+  const activeHighlightColor = useMemo(() => {
+    if (editCfg.highlightColor && HIGHLIGHT_HEX[editCfg.highlightColor]) {
+      return HIGHLIGHT_HEX[editCfg.highlightColor];
+    }
+    return draft?.subtitle_style === 'neon' ? '#8CF73E' : '#FFE600';
+  }, [editCfg.highlightColor, draft?.subtitle_style]);
+
+  const previewFilterCss = COLOR_FILTERS[editCfg.colorPreset] || 'none';
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+        <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
+      </div>
+    );
+  }
+
+  if (!project) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090B] p-6 text-center text-zinc-100">
+        <p className="text-sm text-rose-400">{error || 'Proyek tidak ditemukan.'}</p>
+        <Link to="/dashboard" className="mt-4 rounded-lg border border-zinc-800 px-4 py-2 text-xs">
+          Kembali ke Dashboard
+        </Link>
+      </div>
+    );
+  }
+
+  const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
+  const effectiveDuration = clipDuration / (editCfg.speed || 1);
+  const breakdown = draft?.score_breakdown || {
+    hook: draft?.viral_score || 85,
+    retention: Math.max(70, (draft?.viral_score || 85) - 2),
+    shareability: Math.max(70, (draft?.viral_score || 85) - 1),
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#09090B] text-zinc-100">
+      {/* Studio Top Bar */}
+      <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#0B0B0D]/95 px-4 py-2.5 backdrop-blur">
+        <div className="flex min-w-0 items-center gap-3">
+          <Link
+            to="/dashboard"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-white"
+            title="Kembali ke Dashboard"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="hidden font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500 md:inline">
+                CobaKlip
+              </span>
+              <span className="hidden text-zinc-700 md:inline">/</span>
+              <h1 className="truncate text-sm font-medium text-white">{project.title}</h1>
+              <span className="hidden rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 sm:inline">
+                {formatDurationShort(project.duration_sec)}
+              </span>
+            </div>
+            <div className="font-mono text-[10px] text-zinc-500">
+              Kredit {user?.credits_remaining.toFixed(1)} mnt • {user?.planDetails.name}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {draft && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleDuplicateClip(draft.id)}
+                title="Duplikat klip ini"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-white"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Duplikat</span>
+              </button>
+
+              <a
+                href={`/api/clips/${draft.id}/srt`}
+                title="Unduh file subtitle .SRT"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-white"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">.SRT</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving || !dirty}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-900 disabled:opacity-40"
+              >
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                {dirty ? 'Simpan' : 'Tersimpan'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRender}
+                disabled={rendering}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+              >
+                {rendering ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Rendering...
+                  </>
+                ) : (
+                  <>
+                    <Film className="h-3.5 w-3.5" />
+                    Export MP4
+                  </>
+                )}
+              </button>
+
+              {draft.status === 'rendered' && draft.output_url && (
+                <a
+                  href={`/api/clips/${draft.id}/download`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Unduh
+                </a>
+              )}
+            </>
+          )}
+          <UserMenu compact />
+        </div>
+      </header>
+
+      {error && (
+        <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-center text-xs text-rose-300">
+          {error}{' '}
+          {error.includes('Kredit') && (
+            <Link to="/harga" className="ml-2 underline hover:text-white">
+              Upgrade
+            </Link>
+          )}
+        </div>
+      )}
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-100 shadow-xl">
+          <Check className="h-3.5 w-3.5 text-emerald-400" />
+          {toast}
+        </div>
+      )}
+
+      {/* 3-Pane Studio */}
+      <div className="grid flex-1 lg:grid-cols-12">
+        {/* LEFT: Clip Bin */}
+        <aside className="flex flex-col border-b border-zinc-800/80 bg-[#0B0B0D] lg:col-span-3 lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-2.5">
+            <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setSortBy('virality')}
+                className={`rounded px-2 py-0.5 font-medium transition ${
+                  sortBy === 'virality' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                Skor
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortBy('time')}
+                className={`rounded px-2 py-0.5 font-medium transition ${
+                  sortBy === 'time' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                Waktu
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleAddManualClip()}
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 hover:text-white"
+            >
+              <Plus className="h-3 w-3" />
+              Baru
+            </button>
+          </div>
+
+          {/* Re-analyze bar */}
+          <div className="space-y-1.5 border-b border-zinc-800/80 bg-zinc-950/60 p-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={reanalyzeFocus}
+                onChange={(e) => setReanalyzeFocus(e.target.value as any)}
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-zinc-600"
+              >
+                <option value="auto">Fokus: Otomatis</option>
+                <option value="funny">Fokus: Lucu</option>
+                <option value="informative">Fokus: Informatif</option>
+                <option value="debate">Fokus: Opini</option>
+              </select>
+              <select
+                value={reanalyzeLength}
+                onChange={(e) => setReanalyzeLength(e.target.value as any)}
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-[11px] text-zinc-200 outline-none focus:border-zinc-600"
+              >
+                <option value="auto">Durasi: Auto</option>
+                <option value="short">Durasi: &lt; 30 dtk</option>
+                <option value="medium">Durasi: 30–60 dtk</option>
+                <option value="long">Durasi: 60–90 dtk</option>
+                <option value="xl">Durasi: 90–180 dtk</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={reanalyzePrompt}
+                onChange={(e) => setReanalyzePrompt(e.target.value)}
+                placeholder="Topik khusus (opsional)..."
+                className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-600"
+              />
+              <button
+                type="button"
+                onClick={handleReanalyze}
+                disabled={reanalyzing}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-40"
+              >
+                <RefreshCw className={`h-3 w-3 ${reanalyzing ? 'animate-spin' : ''}`} />
+                Analisa
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-[260px] divide-y divide-zinc-800/60 overflow-y-auto lg:max-h-[calc(100vh-195px)]">
+            {sortedClips.map((c, idx) => {
+              const active = c.id === selectedClipId;
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => selectClip(c)}
+                  className={`cursor-pointer px-3.5 py-3 transition ${
+                    active ? 'bg-zinc-900' : 'hover:bg-zinc-900/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-zinc-100">
+                        {idx + 1}. {c.title}
+                      </div>
+                      <div className="mt-1 font-mono text-[10.5px] text-zinc-500">
+                        {formatTimecode(c.start_sec)} → {formatTimecode(c.end_sec)} ({(c.end_sec - c.start_sec).toFixed(1)}s)
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-zinc-400">{c.viral_score}</span>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between text-[10px]">
+                    <div className="flex items-center gap-1.5 font-mono text-zinc-500">
+                      {c.category && (
+                        <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300">
+                          {c.category}
+                        </span>
+                      )}
+                      <span>{c.aspect_ratio}</span>
+                      {c.status === 'rendered' && <span className="text-emerald-400">● MP4</span>}
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        title="Duplikat"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDuplicateClip(c.id);
+                        }}
+                        className="rounded p-1 text-zinc-600 hover:text-zinc-200"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Hapus"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteClip(c.id);
+                        }}
+                        className="rounded p-1 text-zinc-600 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* CENTER: Viewport & Timeline */}
+        <section className="flex flex-col justify-between bg-[#070709] p-4 sm:p-5 lg:col-span-5">
+          {!draft ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+              Pilih atau buat klip baru.
+            </div>
+          ) : (
+            <>
+              <div className="mb-3 flex items-center justify-between">
+                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('edit')}
+                    className={`rounded-md px-3 py-1 font-medium transition ${
+                      viewMode === 'edit' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!draft.output_url}
+                    onClick={() => setViewMode('rendered')}
+                    className={`rounded-md px-3 py-1 font-medium transition disabled:opacity-35 ${
+                      viewMode === 'rendered' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    Hasil MP4
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {editCfg.speed !== 1 && (
+                    <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10px] text-zinc-300">
+                      {editCfg.speed}x
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowSafeZone((s) => !s)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
+                      showSafeZone
+                        ? 'border-zinc-500 bg-zinc-800 text-white'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    Zona aman
+                  </button>
+                </div>
+              </div>
+
+              {/* Viewport */}
+              <div className="flex flex-1 items-center justify-center py-2">
+                {viewMode === 'rendered' && draft.output_url ? (
+                  <div className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-black ${aspectClass}`}>
+                    <video
+                      key={draft.output_url}
+                      src={draft.output_url}
+                      controls
+                      autoPlay
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-black ${aspectClass}`}>
+                    {draft.crop_mode === 'fit' && (
+                      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                        {project.thumbnail_url ? (
+                          <img
+                            src={project.thumbnail_url}
+                            alt=""
+                            className="h-full w-full scale-125 object-cover opacity-70 blur-2xl brightness-75"
+                          />
+                        ) : (
+                          <div className="h-full w-full bg-zinc-950" />
+                        )}
+                      </div>
+                    )}
+
+                    {isYoutubeStream && project.youtube_id ? (
+                      <YoutubePreviewPlayer
+                        videoId={project.youtube_id}
+                        startSec={draft.start_sec}
+                        endSec={draft.end_sec}
+                        playing={playing}
+                        muted={muted}
+                        speed={editCfg.speed}
+                        filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
+                        mirror={editCfg.mirror}
+                        seekTrigger={ytSeek}
+                        aspectRatio={draft.aspect_ratio}
+                        cropMode={draft.crop_mode}
+                        onTimeUpdate={setCurrentTime}
+                        onPlayStateChange={setPlaying}
+                      />
+                    ) : (
+                      <div className="relative z-10 flex h-full w-full items-center justify-center">
+                        <video
+                          ref={videoRef}
+                          src={project.video_url || undefined}
+                          muted={muted}
+                          playsInline
+                          onTimeUpdate={handleLocalTimeUpdate}
+                          onLoadedMetadata={() => {
+                            if (videoRef.current && draft) {
+                              videoRef.current.currentTime = draft.start_sec;
+                              videoRef.current.playbackRate = editCfg.speed || 1;
+                              setCurrentTime(draft.start_sec);
+                            }
+                          }}
+                          onClick={togglePlay}
+                          style={{
+                            filter: previewFilterCss !== 'none' ? previewFilterCss : undefined,
+                            transform: editCfg.mirror ? 'scaleX(-1)' : undefined,
+                          }}
+                          className={`cursor-pointer ${
+                            draft.crop_mode === 'fit'
+                              ? 'w-full object-contain'
+                              : `h-full w-full ${videoObjectClass}`
+                          }`}
+                        />
+                      </div>
+                    )}
+
+                    {showPovText && (
+                      <div className={`pointer-events-none absolute inset-x-5 z-20 text-center ${titleTopClass}`}>
+                        <p
+                          className="mx-auto max-w-[230px] text-balance text-sm font-bold leading-snug text-white sm:text-[15px]"
+                          style={{
+                            textShadow:
+                              '0 2px 8px rgba(0,0,0,0.9), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
+                          }}
+                        >
+                          {draft.hook_text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}]/gu, '').trim()}
+                        </p>
+                      </div>
+                    )}
+
+                    {editCfg.creatorHandle.trim() && (
+                      <div
+                        className={`pointer-events-none absolute z-20 font-mono text-[10px] font-medium tracking-wide text-white/75 ${
+                          draft.crop_mode === 'fit' && draft.aspect_ratio === '9:16'
+                            ? 'inset-x-0 bottom-[29%] text-center'
+                            : 'left-2.5 top-2.5'
+                        }`}
+                        style={{ textShadow: '0 1px 4px rgba(0,0,0,0.9)' }}
+                      >
+                        {editCfg.creatorHandle.trim().startsWith('@')
+                          ? editCfg.creatorHandle.trim()
+                          : `@${editCfg.creatorHandle.trim()}`}
+                      </div>
+                    )}
+
+                    {user?.planDetails.watermark && (
+                      <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 font-mono text-[10px] text-white/60">
+                        CobaKlip.id
+                      </div>
+                    )}
+
+                    {karaokeCue && draft.subtitle_style !== 'none' && (
+                      <div
+                        className={`pointer-events-none absolute inset-x-3 z-20 text-center ${subtitlePositionClass}`}
+                        style={{
+                          transform: `${editCfg.subPosition === 'middle' ? 'translateY(-50%) ' : ''}scale(${editCfg.subScale || 1})`,
+                        }}
+                      >
+                        {karaokeCue.mode === 'stack' ? (
+                          <div className="flex flex-col items-center leading-[1.08]">
+                            {karaokeCue.lines.map((ln, lIdx) => (
+                              <span
+                                key={`${ln}_${lIdx}`}
+                                className={`text-lg font-black uppercase tracking-tight transition-all duration-100 sm:text-xl ${
+                                  lIdx === karaokeCue.activeIndex
+                                    ? 'scale-105'
+                                    : lIdx < karaokeCue.activeIndex
+                                      ? 'text-zinc-300/75'
+                                      : 'text-zinc-400/50'
+                                }`}
+                                style={{
+                                  color: lIdx === karaokeCue.activeIndex ? activeHighlightColor : undefined,
+                                  textShadow: '0 4px 12px rgba(0,0,0,0.9)',
+                                }}
+                              >
+                                {ln}
+                              </span>
+                            ))}
+                          </div>
+                        ) : karaokeCue.mode === 'line' ? (
+                          <span
+                            className="inline-block text-sm font-semibold leading-snug text-white"
+                            style={{
+                              textShadow:
+                                '0 2px 6px rgba(0,0,0,0.9), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
+                            }}
+                          >
+                            {karaokeCue.lines[0]}
+                          </span>
+                        ) : (
+                          <div className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+                            {karaokeCue.lines.map((word, wIdx) => {
+                              const isActive = wIdx === karaokeCue.activeIndex;
+                              return (
+                                <span
+                                  key={`${word}_${wIdx}`}
+                                  className={`inline-block text-lg font-black uppercase leading-none transition-transform duration-75 sm:text-xl ${
+                                    isActive ? 'scale-110' : 'text-white'
+                                  }`}
+                                  style={{
+                                    color: isActive ? activeHighlightColor : '#FFFFFF',
+                                    textShadow:
+                                      '0 3px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000',
+                                  }}
+                                >
+                                  {word}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {showSafeZone && (
+                      <div className="pointer-events-none absolute inset-0 z-25">
+                        <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-dashed border-rose-500/70 bg-rose-500/15 px-2 pt-1 font-mono text-[9px] text-rose-300">
+                          AREA CAPTION TIKTOK/REELS
+                        </div>
+                        <div className="absolute bottom-[20%] right-0 top-[38%] w-[16%] border-l border-dashed border-rose-500/70 bg-rose-500/15" />
+                      </div>
+                    )}
+
+                    {rendering && (
+                      <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 p-5 text-center">
+                        <Loader2 className="h-5 w-5 animate-spin text-white" />
+                        <p className="mt-3 text-xs font-medium text-white">Merender MP4...</p>
+                        <p className="mt-1 font-mono text-[10px] text-zinc-400">
+                          {formatTimecode(draft.start_sec)}–{formatTimecode(draft.end_sec)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Transport & Scrubber */}
+              {viewMode === 'edit' && (
+                <div className="mt-3 space-y-3 rounded-xl border border-zinc-800/90 bg-[#0D0D10] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={togglePlay}
+                        title="Putar / Jeda (Space)"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-zinc-950 hover:bg-zinc-200"
+                      >
+                        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => seekTo(currentTime - 1)}
+                        title="Mundur 1 detik (←)"
+                        className="flex h-8 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => seekTo(currentTime + 1)}
+                        title="Maju 1 detik (→)"
+                        className="flex h-8 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white"
+                      >
+                        <RotateCw className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMuted(!muted)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white"
+                      >
+                        {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                      </button>
+                      <span className="ml-1 font-mono text-xs text-zinc-200">
+                        {formatTimecode(currentTime)}{' '}
+                        <span className="text-zinc-600">/ {formatTimecode(project.duration_sec)}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextStart = Math.min(currentTime, draft.end_sec - 1);
+                          updateDraft({ start_sec: Math.max(0, Math.round(nextStart * 10) / 10) });
+                        }}
+                        className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+                      >
+                        Awal [
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextEnd = Math.max(currentTime, draft.start_sec + 1);
+                          updateDraft({ end_sec: Math.min(project.duration_sec, Math.round(nextEnd * 10) / 10) });
+                        }}
+                        className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+                      >
+                        Akhir ]
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Timeline Track */}
+                  <div
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      seekTo(ratio * project.duration_sec);
+                    }}
+                    className="relative h-8 cursor-pointer overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
+                  >
+                    <div
+                      className="absolute inset-y-0 bg-white/15 ring-1 ring-inset ring-white/50"
+                      style={{
+                        left: `${(draft.start_sec / Math.max(1, project.duration_sec)) * 100}%`,
+                        width: `${((draft.end_sec - draft.start_sec) / Math.max(1, project.duration_sec)) * 100}%`,
+                      }}
+                    />
+                    <div
+                      className="absolute inset-y-0 w-0.5 bg-white"
+                      style={{ left: `${(currentTime / Math.max(1, project.duration_sec)) * 100}%` }}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] text-zinc-500">Mulai (dtk)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={Math.max(0, draft.end_sec - 1)}
+                        value={draft.start_sec}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(draft.end_sec - 1, Number(e.target.value) || 0));
+                          updateDraft({ start_sec: v });
+                          seekTo(v);
+                        }}
+                        className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] text-zinc-500">Selesai (dtk)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={draft.start_sec + 1}
+                        max={project.duration_sec}
+                        value={draft.end_sec}
+                        onChange={(e) => {
+                          const v = Math.min(
+                            project.duration_sec,
+                            Math.max(draft.start_sec + 1, Number(e.target.value) || draft.start_sec + 1)
+                          );
+                          updateDraft({ end_sec: v });
+                        }}
+                        className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                    <div className="flex flex-col justify-end">
+                      <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                        <span>Durasi</span>
+                        <span className="text-zinc-200">
+                          {effectiveDuration.toFixed(1)}d{editCfg.speed !== 1 ? ` (${editCfg.speed}x)` : ''}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[15, 30, 60, 90].map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() =>
+                              updateDraft({
+                                end_sec: Math.min(project.duration_sec, Math.round((draft.start_sec + sec) * 10) / 10),
+                              })
+                            }
+                            className="rounded border border-zinc-800 bg-zinc-950 py-1 font-mono text-[10px] text-zinc-400 hover:border-zinc-600 hover:text-white"
+                          >
+                            {sec}d
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* RIGHT: Pro Inspector (4 Tabs) */}
+        <aside className="flex flex-col border-t border-zinc-800/80 bg-[#0B0B0D] lg:col-span-4 lg:border-l lg:border-t-0">
+          <div className="grid grid-cols-4 border-b border-zinc-800/80 text-[11px]">
+            {[
+              { id: 'edit', label: 'Edit' },
+              { id: 'subtitles', label: `Subtitle (${draft?.subtitles.length || 0})` },
+              { id: 'transcript', label: 'Transkrip' },
+              { id: 'publish', label: 'Posting' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setInspectorTab(tab.id as any)}
+                className={`truncate border-b-2 px-1 py-2.5 font-medium transition ${
+                  inspectorTab === tab.id
+                    ? 'border-white text-white'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="max-h-[560px] flex-1 space-y-5 overflow-y-auto p-4 lg:max-h-[calc(100vh-105px)]">
+            {inspectorTab === 'edit' && draft && (
+              <>
+                {/* Score Breakdown */}
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-300">Skor Analisa</span>
+                    <span className="font-mono font-semibold text-white">{draft.viral_score}/100</span>
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-3 gap-2">
+                    {[
+                      { label: 'Hook', val: breakdown.hook },
+                      { label: 'Retensi', val: breakdown.retention },
+                      { label: 'Share', val: breakdown.shareability },
+                    ].map((m) => (
+                      <div key={m.label}>
+                        <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                          <span>{m.label}</span>
+                          <span className="text-zinc-300">{m.val}</span>
+                        </div>
+                        <div className="mt-1 h-1 overflow-hidden rounded-full bg-zinc-800">
+                          <div className="h-full bg-zinc-200" style={{ width: `${Math.min(100, Math.max(10, m.val))}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {draft.viral_reason && (
+                    <p className="mt-2.5 border-t border-zinc-800/80 pt-2 text-[11px] leading-relaxed text-zinc-400">
+                      {draft.viral_reason}
+                    </p>
+                  )}
+                </div>
+
+                {/* Titles */}
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-zinc-400">Judul klip</label>
+                    <input
+                      type="text"
+                      value={draft.title}
+                      onChange={(e) => updateDraft({ title: e.target.value })}
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-xs text-zinc-400">Judul atas video</label>
+                      <div className="flex gap-1 text-[10px]">
+                        {[
+                          { id: 'auto', label: 'Atas' },
+                          { id: 'near', label: 'Dekat' },
+                          { id: 'hidden', label: 'Off' },
+                        ].map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => updateEditConfig({ titlePosition: pos.id as EditConfig['titlePosition'] })}
+                            className={`rounded px-1.5 py-0.5 transition ${
+                              editCfg.titlePosition === pos.id
+                                ? 'bg-zinc-800 text-white'
+                                : 'text-zinc-500 hover:text-zinc-300'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={draft.hook_text}
+                      onChange={(e) => updateDraft({ hook_text: e.target.value })}
+                      placeholder="Kosongkan untuk menyembunyikan judul atas..."
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Aspect Ratio */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Rasio aspek</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: '9:16', label: '9:16', sub: 'Vertikal' },
+                      { id: '4:3', label: '4:3', sub: 'Streamer' },
+                      { id: '16:9', label: '16:9', sub: 'Landscape' },
+                      { id: '4:5', label: '4:5', sub: 'IG Feed' },
+                      { id: '1:1', label: '1:1', sub: 'Persegi' },
+                    ].map((ar) => (
+                      <button
+                        key={ar.id}
+                        type="button"
+                        onClick={() => updateDraft({ aspect_ratio: ar.id as Clip['aspect_ratio'] })}
+                        className={`rounded-lg border p-2 text-left transition ${
+                          draft.aspect_ratio === ar.id
+                            ? 'border-white bg-zinc-900 text-white'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
+                        }`}
+                      >
+                        <div className="font-mono text-xs font-medium">{ar.label}</div>
+                        <div className="text-[10px] text-zinc-500">{ar.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Layout Frame */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Layout frame</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { id: 'fit', label: 'Blur BG penuh' },
+                      { id: 'center', label: 'Crop tengah' },
+                      { id: 'split', label: 'Split 2 pembicara' },
+                      { id: 'left', label: 'Fokus kiri' },
+                      { id: 'right', label: 'Fokus kanan' },
+                    ].map((cm) => (
+                      <button
+                        key={cm.id}
+                        type="button"
+                        onClick={() => updateDraft({ crop_mode: cm.id as Clip['crop_mode'] })}
+                        className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
+                          draft.crop_mode === cm.id
+                            ? 'border-white bg-white text-zinc-950'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {cm.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Subtitle Style + Color + Scale + Position */}
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-2 block text-xs text-zinc-400">Gaya subtitle</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {[
+                        { id: 'podcast', label: 'Podcast Kinetic' },
+                        { id: 'pov', label: 'Meme / POV' },
+                        { id: 'hormozi', label: 'Hormozi Bold' },
+                        { id: 'neon', label: 'CapCut Pop' },
+                        { id: 'minimal', label: 'Subtitle bersih' },
+                        { id: 'none', label: 'Tanpa teks' },
+                      ].map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => updateDraft({ subtitle_style: st.id as Clip['subtitle_style'] })}
+                          className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
+                            draft.subtitle_style === st.id
+                              ? 'border-white bg-zinc-900 text-white'
+                              : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {draft.subtitle_style !== 'none' && (
+                    <div className="space-y-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-zinc-400">Warna sorotan</span>
+                        <div className="flex items-center gap-1.5">
+                          {(Object.keys(HIGHLIGHT_HEX) as EditConfig['highlightColor'][]).map((col) => (
+                            <button
+                              key={col}
+                              type="button"
+                              onClick={() => updateEditConfig({ highlightColor: col })}
+                              title={col}
+                              className={`h-5 w-5 rounded-full border transition ${
+                                editCfg.highlightColor === col ? 'scale-110 border-white ring-2 ring-white/30' : 'border-zinc-700'
+                              }`}
+                              style={{ backgroundColor: HIGHLIGHT_HEX[col] }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="mb-1 block text-[11px] text-zinc-500">Ukuran teks</span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {[
+                              { val: 0.85, label: 'S' },
+                              { val: 1, label: 'M' },
+                              { val: 1.2, label: 'L' },
+                            ].map((s) => (
+                              <button
+                                key={s.label}
+                                type="button"
+                                onClick={() => updateEditConfig({ subScale: s.val })}
+                                className={`rounded border py-1 font-mono text-[10px] transition ${
+                                  Math.abs((editCfg.subScale || 1) - s.val) < 0.05
+                                    ? 'border-white bg-zinc-800 text-white'
+                                    : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                                }`}
+                              >
+                                {s.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <span className="mb-1 block text-[11px] text-zinc-500">Posisi subtitle</span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {[
+                              { id: 'top', label: 'Atas' },
+                              { id: 'middle', label: 'Tgh' },
+                              { id: 'bottom', label: 'Bwh' },
+                            ].map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => updateEditConfig({ subPosition: p.id as EditConfig['subPosition'] })}
+                                className={`rounded border py-1 text-[10px] transition ${
+                                  editCfg.subPosition === p.id
+                                    ? 'border-white bg-zinc-800 text-white'
+                                    : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Color Grading Preset */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Color grading</label>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[
+                      { id: 'natural', label: 'Natural' },
+                      { id: 'crisp', label: 'Crisp' },
+                      { id: 'vivid', label: 'Vivid' },
+                      { id: 'cinema', label: 'Cinema' },
+                      { id: 'bw', label: 'B&W' },
+                    ].map((cp) => (
+                      <button
+                        key={cp.id}
+                        type="button"
+                        onClick={() => updateEditConfig({ colorPreset: cp.id as EditConfig['colorPreset'] })}
+                        className={`rounded-md border py-1.5 text-[11px] font-medium transition ${
+                          editCfg.colorPreset === cp.id
+                            ? 'border-white bg-zinc-900 text-white'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                        }`}
+                      >
+                        {cp.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Playback Speed */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Kecepatan klip</label>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[0.9, 1, 1.08, 1.15, 1.25].map((sp) => (
+                      <button
+                        key={sp}
+                        type="button"
+                        onClick={() => updateEditConfig({ speed: sp })}
+                        className={`rounded-md border py-1.5 font-mono text-[11px] transition ${
+                          Math.abs((editCfg.speed || 1) - sp) < 0.01
+                            ? 'border-white bg-zinc-900 text-white'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                        }`}
+                      >
+                        {sp}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Creator Handle Watermark */}
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Handle kreator (watermark pribadi)</label>
+                  <input
+                    type="text"
+                    value={editCfg.creatorHandle}
+                    onChange={(e) => updateEditConfig({ creatorHandle: e.target.value })}
+                    placeholder="Contoh: @namachannel"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                {/* Pro Toggles */}
+                <div className="space-y-1.5">
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Dynamic punch-in zoom</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.enable_zoom)}
+                      onChange={(e) => updateDraft({ enable_zoom: e.target.checked ? 1 : 0 })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Mirror / Flip horizontal</span>
+                    <input
+                      type="checkbox"
+                      checked={editCfg.mirror}
+                      onChange={(e) => updateEditConfig({ mirror: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Fade In / Fade Out halus</span>
+                    <input
+                      type="checkbox"
+                      checked={editCfg.fadeInOut}
+                      onChange={(e) => updateEditConfig({ fadeInOut: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Voice Boost (kompresor vokal)</span>
+                    <input
+                      type="checkbox"
+                      checked={editCfg.voiceBoost}
+                      onChange={(e) => updateEditConfig({ voiceBoost: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                </div>
+              </>
+            )}
+
+            {inspectorTab === 'subtitles' && draft && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] text-zinc-500">0.0 – {clipDuration.toFixed(1)} dtk</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handlePolishSubtitles}
+                      disabled={polishingSubs || draft.subtitles.length === 0}
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                    >
+                      {polishingSubs && <Loader2 className="h-3 w-3 animate-spin" />}
+                      Rapikan AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addSubtitleLine}
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Baris
+                    </button>
+                  </div>
+                </div>
+
+                {draft.subtitles.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
+                    Belum ada subtitle.
+                  </div>
+                ) : (
+                  draft.subtitles.map((line, idx) => (
+                    <div key={line.id || idx} className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 font-mono text-[11px]">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            value={line.start}
+                            onChange={(e) => updateSubtitleLine(idx, { start: Number(e.target.value) || 0 })}
+                            className="w-16 rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                          />
+                          <span className="text-zinc-600">→</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            value={line.end}
+                            onChange={(e) => updateSubtitleLine(idx, { end: Number(e.target.value) || 0 })}
+                            className="w-16 rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => seekTo(draft.start_sec + line.start)}
+                            className="rounded p-1 text-zinc-500 hover:text-white"
+                          >
+                            <Play className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeSubtitleLine(idx)}
+                            className="rounded p-1 text-zinc-600 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={line.text}
+                        onChange={(e) => updateSubtitleLine(idx, { text: e.target.value })}
+                        className="w-full rounded border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {inspectorTab === 'transcript' && (
+              <div className="space-y-3">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={transcriptQuery}
+                    onChange={(e) => {
+                      setTranscriptQuery(e.target.value);
+                      setTranscriptLimit(100);
+                    }}
+                    placeholder="Cari kata di seluruh transkrip..."
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-3 text-xs text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                {(!project.transcript || project.transcript.length === 0) ? (
+                  <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center">
+                    <p className="text-xs text-zinc-400">Transkrip penuh belum tersimpan untuk proyek ini.</p>
+                    {project.source_type === 'youtube' && (
+                      <button
+                        type="button"
+                        onClick={handleFetchTranscript}
+                        disabled={fetchingTranscript}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+                      >
+                        {fetchingTranscript && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        Muat Transkrip YouTube
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                      <span>{filteredTranscript.length} baris ditemukan</span>
+                      <span>Klik + Klip untuk potong 30d</span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {filteredTranscript.slice(0, transcriptLimit).map((cue, idx) => (
+                        <div
+                          key={`${cue.start}_${idx}`}
+                          className="group flex items-start gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2.5 transition hover:border-zinc-700"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => seekTo(cue.start)}
+                            className="shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                          >
+                            {formatTimecode(cue.start)}
+                          </button>
+                          <p
+                            onClick={() => seekTo(cue.start)}
+                            className="flex-1 cursor-pointer text-xs leading-relaxed text-zinc-300"
+                          >
+                            {cue.text}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleAddManualClip(
+                                Math.max(0, cue.start - 2),
+                                cue.text.slice(0, 42) + (cue.text.length > 42 ? '...' : '')
+                              )
+                            }
+                            className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-zinc-300 opacity-80 transition hover:border-white hover:bg-white hover:text-zinc-950 group-hover:opacity-100"
+                          >
+                            + Klip
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {filteredTranscript.length > transcriptLimit && (
+                      <button
+                        type="button"
+                        onClick={() => setTranscriptLimit((n) => n + 150)}
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs text-zinc-400 hover:text-white"
+                      >
+                        Tampilkan lebih banyak ({filteredTranscript.length - transcriptLimit} lagi)
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {inspectorTab === 'publish' && draft && (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-200">Caption TikTok / Reels / Shorts</span>
+                    <button
+                      type="button"
+                      onClick={handleGenerateCaption}
+                      disabled={generatingCaption}
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+                    >
+                      {generatingCaption && <Loader2 className="h-3 w-3 animate-spin" />}
+                      Generate AI
+                    </button>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={draft.social_caption || ''}
+                    onChange={(e) => updateDraft({ social_caption: e.target.value })}
+                    placeholder="Klik Generate AI untuk membuat caption & hashtag otomatis dari isi klip..."
+                    className="mt-2.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] p-2.5 text-xs leading-relaxed text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                  <div className="mt-2.5 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      {(draft.social_caption || '').length} karakter
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCaption}
+                      disabled={!draft.social_caption}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                    >
+                      {copiedCaption ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedCaption ? 'Tersalin' : 'Salin Caption'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="text-xs font-medium text-zinc-200">Ekspor & Aset Klip</div>
+                  <p className="text-[11px] leading-relaxed text-zinc-500">
+                    Unduh video MP4 jadi (dengan subtitle & color grading terpasang) atau file .SRT terpisah untuk diimpor ke CapCut / Premiere.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    {draft.status === 'rendered' && draft.output_url ? (
+                      <a
+                        href={`/api/clips/${draft.id}/download`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-medium text-zinc-950 hover:bg-zinc-200"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Unduh MP4
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRender}
+                        disabled={rendering}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+                      >
+                        <Film className="h-3.5 w-3.5" />
+                        Export MP4
+                      </button>
+                    )}
+                    <a
+                      href={`/api/clips/${draft.id}/srt`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      Unduh .SRT
+                    </a>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 font-mono text-[10px] text-zinc-500">
+                  Shortcut Studio: Space (Putar/Jeda) • ←/→ (±1d) • [ / ] (Set Awal/Akhir) • Ctrl+S (Simpan)
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Database & user media (JANGAN dipush — berisi akun & API key lokal)
+data/
+storage/
+
+# Temporary & debug files
+*-player-script.js
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1780 @@
+import { spawn, execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { SUBS_DIR } from './db.js';
+
+function resolveBinary(name) {
+  const wingetBase = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
+  if (fs.existsSync(wingetBase)) {
+    try {
+      const pkgs = fs.readdirSync(wingetBase).filter((d) => d.toLowerCase().includes('ffmpeg'));
+      for (const pkg of pkgs) {
+        const pkgDir = path.join(wingetBase, pkg);
+        const subdirs = fs.readdirSync(pkgDir);
+        for (const sub of subdirs) {
+          const candidate = path.join(pkgDir, sub, 'bin', `${name}.exe`);
+          if (fs.existsSync(candidate)) {
+            return candidate;
+          }
+        }
+      }
+    } catch {
+      // fallback to PATH
+    }
+  }
+  return name;
+}
+
+export const FFMPEG_BIN = resolveBinary('ffmpeg');
+export const FFPROBE_BIN = resolveBinary('ffprobe');
+
+function runProcess(bin, args, { timeoutMs = 300000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`Proses ${path.basename(bin)} melewati batas waktu.`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        reject(new Error(stderr.slice(-700) || `Proses gagal dengan kode ${code}`));
+      }
+    });
+  });
+}
+
+export function extractYoutubeId(url) {
+  const str = String(url || '').trim();
+  const patterns = [
+    /[?&]v=([a-zA-Z0-9_-]{11})/,
+    /youtu\.be\/([a-zA-Z0-9_-]{11})/,
+    /youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/,
+    /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/,
+    /youtube\.com\/live\/([a-zA-Z0-9_-]{11})/,
+  ];
+  for (const re of patterns) {
+    const m = str.match(re);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+function detectYtDlpRunner() {
+  return new Promise((resolve) => {
+    execFile('python', ['-m', 'yt_dlp', '--version'], { windowsHide: true }, (pyErr) => {
+      if (!pyErr) {
+        return resolve({ bin: 'python', prefixArgs: ['-m', 'yt_dlp'] });
+      }
+      execFile('yt-dlp', ['--version'], { windowsHide: true }, (binErr) => {
+        if (!binErr) {
+          return resolve({ bin: 'yt-dlp', prefixArgs: [] });
+        }
+        resolve(null);
+      });
+    });
+  });
+}
+
+// ======================= STRICT NON-OVERLAPPING TRANSCRIPT ENGINE =======================
+
+const REACTION_TAG_RE = /\[(tawa|tertawa|laughter|laughing|applause|tepuk tangan|sorak|cheers)\]/i;
+
+/**
+ * Normalisasi ketat anti-tumpang-tindih (CRITICAL untuk rolling caption YouTube json3 & vtt!):
+ * Memastikan setiap cue terurut, tidak ada start/end bertumpuk, tidak ada duplikasi kata rolling.
+ */
+export function normalizeTimelineCues(rawCues) {
+  if (!Array.isArray(rawCues) || rawCues.length === 0) return [];
+  const sorted = rawCues
+    .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && (c.text?.trim() || c.hasReaction))
+    .map((c) => ({
+      ...c,
+      start: Math.max(0, Math.round(c.start * 100) / 100),
+      end: Math.max(c.start + 0.1, Math.round(c.end * 100) / 100),
+      text: String(c.text || '').replace(/\s+/g, ' ').trim(),
+    }))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  // Gabungkan cue dengan waktu mulai identik (selisih < 0.15s) agar tidak pernah bertumpuk!
+  const deduped = [];
+  for (const cue of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(cue.start - prev.start) < 0.15) {
+      if (cue.text && !prev.text.toLowerCase().includes(cue.text.toLowerCase())) {
+        prev.text = `${prev.text} ${cue.text}`.trim();
+      }
+      prev.end = Math.max(prev.end, cue.end);
+      prev.hasReaction = Boolean(prev.hasReaction || cue.hasReaction);
+    } else if (prev && cue.text && prev.text.toLowerCase() === cue.text.toLowerCase() && cue.start < prev.end + 0.5) {
+      prev.end = Math.max(prev.end, cue.end);
+    } else {
+      deduped.push({ ...cue });
+    }
+  }
+
+  // Potong end setiap cue tepat sebelum cue berikutnya mulai (ZERO overlap!)
+  const clean = [];
+  for (let i = 0; i < deduped.length; i++) {
+    const cur = { ...deduped[i] };
+    const next = deduped[i + 1];
+    if (next) {
+      const maxEnd = Math.round((next.start - 0.04) * 100) / 100;
+      if (cur.end > maxEnd) {
+        cur.end = Math.max(cur.start + 0.2, maxEnd);
+      }
+    }
+    // Pastikan durasi tiap baris wajar (maks 4.5 detik)
+    if (cur.end - cur.start > 4.5) {
+      cur.end = Math.round((cur.start + 4.5) * 100) / 100;
+    }
+    if (cur.end > cur.start + 0.12) {
+      clean.push({
+        ...cur,
+        start: Math.round(cur.start * 10) / 10,
+        end: Math.round(cur.end * 10) / 10,
+      });
+    }
+  }
+
+  // Final pass monotonic guard
+  for (let i = 1; i < clean.length; i++) {
+    if (clean[i].start < clean[i - 1].end) {
+      clean[i - 1].end = Math.max(clean[i - 1].start + 0.1, clean[i].start);
+    }
+  }
+  return clean;
+}
+
+function parseJson3Captions(json3Data) {
+  const cues = [];
+  const events = json3Data?.events || [];
+  for (const ev of events) {
+    if (!ev.segs || typeof ev.tStartMs !== 'number') continue;
+    const raw = ev.segs.map((s) => s.utf8 || '').join('');
+    const hasReaction = REACTION_TAG_RE.test(raw);
+    const text = raw
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text && !hasReaction) continue;
+    const start = ev.tStartMs / 1000;
+    const dur = ev.dDurationMs ? ev.dDurationMs / 1000 : 2.2;
+    const end = start + Math.max(0.4, Math.min(5, dur));
+    cues.push({ start, end, text, hasReaction });
+  }
+  return normalizeTimelineCues(cues);
+}
+
+function parseVttTime(str) {
+  const parts = str.trim().split(':').map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return 0;
+}
+
+function parseVttCaptions(vttText) {
+  const lines = String(vttText || '').split(/\r?\n/);
+  const cues = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (line.includes('-->')) {
+      const [sPart, ePart] = line.split('-->');
+      const start = parseVttTime(sPart.split(' ')[0]);
+      const end = parseVttTime(ePart.trim().split(' ')[0]);
+      const textLines = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== '') {
+        textLines.push(lines[i].trim());
+        i++;
+      }
+      const raw = textLines.join(' ').replace(/<[^>]+>/g, '');
+      const hasReaction = REACTION_TAG_RE.test(raw);
+      const text = raw
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if ((text || hasReaction) && end > start) {
+        cues.push({ start, end, text, hasReaction });
+      }
+    }
+    i++;
+  }
+  return normalizeTimelineCues(cues);
+}
+
+async function fetchTranscriptFromYtDlpInfo(info) {
+  const pools = [info?.subtitles, info?.automatic_captions].filter(Boolean);
+
+  for (const pool of pools) {
+    const allKeys = Object.keys(pool);
+    const orderedKeys = [
+      ...allKeys.filter((k) => /^id(-|$)/i.test(k) || /^in(-|$)/i.test(k)),
+      ...allKeys.filter((k) => /^en(-|$)/i.test(k)),
+      ...allKeys.filter((k) => !/^(id|in|en)(-|$)/i.test(k)),
+    ];
+
+    for (const lang of orderedKeys.slice(0, 8)) {
+      const tracks = pool[lang];
+      if (!Array.isArray(tracks)) continue;
+
+      const json3 = tracks.find((t) => t.ext === 'json3' && t.url);
+      if (json3) {
+        try {
+          const resp = await fetch(json3.url, { signal: AbortSignal.timeout(9000) });
+          if (resp.ok) {
+            const parsed = parseJson3Captions(await resp.json());
+            if (parsed.length > 0) return parsed;
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      const vtt = tracks.find((t) => t.ext === 'vtt' && t.url);
+      if (vtt) {
+        try {
+          const resp = await fetch(vtt.url, { signal: AbortSignal.timeout(9000) });
+          if (resp.ok) {
+            const parsed = parseVttCaptions(await resp.text());
+            if (parsed.length > 0) return parsed;
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+  }
+  return [];
+}
+
+export async function inspectYoutubeInstant(url) {
+  const videoId = extractYoutubeId(url);
+  if (!videoId) {
+    throw new Error('Link YouTube tidak valid. Contoh: https://www.youtube.com/watch?v=... atau https://youtu.be/...');
+  }
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const defaultThumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  const runner = await detectYtDlpRunner();
+  if (runner) {
+    try {
+      const { stdout } = await runProcess(
+        runner.bin,
+        [
+          ...runner.prefixArgs,
+          '--no-playlist',
+          '--no-warnings',
+          '--skip-download',
+          '--dump-single-json',
+          '--js-runtimes',
+          'node',
+          canonicalUrl,
+        ],
+        { timeoutMs: 30000 }
+      );
+      const info = JSON.parse(stdout);
+      const transcript = await fetchTranscriptFromYtDlpInfo(info);
+      const chapters = Array.isArray(info.chapters) ? info.chapters : [];
+      const heatmap = Array.isArray(info.heatmap) ? info.heatmap : [];
+
+      return {
+        videoId,
+        canonicalUrl,
+        title: info.title || 'Video YouTube',
+        durationSec: Math.max(10, Math.round(Number(info.duration || 60) * 10) / 10),
+        width: Number(info.width || 1280),
+        height: Number(info.height || 720),
+        thumbnailUrl: info.thumbnail || defaultThumb,
+        chapters,
+        heatmap,
+        transcript,
+      };
+    } catch {
+      // Fallback ke oEmbed
+    }
+  }
+
+  let title = `Video YouTube (${videoId})`;
+  let thumbnailUrl = defaultThumb;
+  let durationSec = 180;
+
+  try {
+    const oembedResp = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (oembedResp.ok) {
+      const oembed = await oembedResp.json();
+      if (oembed.title) title = oembed.title;
+      if (oembed.thumbnail_url) thumbnailUrl = oembed.thumbnail_url;
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const pageResp = await fetch(canonicalUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (pageResp.ok) {
+      const html = await pageResp.text();
+      const durMatch = html.match(/"lengthSeconds":"(\d+)"/);
+      if (durMatch) {
+        const parsed = parseInt(durMatch[1], 10);
+        if (parsed > 5) durationSec = parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return {
+    videoId,
+    canonicalUrl,
+    title,
+    durationSec,
+    width: 1280,
+    height: 720,
+    thumbnailUrl,
+    chapters: [],
+    heatmap: [],
+    transcript: [],
+  };
+}
+
+export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
+  const runner = await detectYtDlpRunner();
+  if (!runner) {
+    throw new Error('Engine yt-dlp tidak ditemukan di server. Upload file MP4 langsung untuk merender.');
+  }
+
+  const ffmpegDir = path.isAbsolute(FFMPEG_BIN) ? path.dirname(FFMPEG_BIN) : null;
+  const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
+  const safeEnd = Math.max(safeStart + 2, Math.ceil(Number(endSec) || safeStart + 15));
+  const sectionSpec = `*${safeStart}-${safeEnd}`;
+
+  const commonArgs = [
+    ...runner.prefixArgs,
+    '--no-playlist',
+    '--no-warnings',
+    '--force-overwrites',
+    '--no-part',
+    '--retries',
+    '3',
+    ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
+  ];
+
+  const formatSelector =
+    'bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=720]/b[height<=720]/best';
+
+  const attempts = [
+    [
+      ...commonArgs,
+      '--js-runtimes',
+      'node',
+      '--download-sections',
+      sectionSpec,
+      '--force-keyframes-at-cuts',
+      '-f',
+      formatSelector,
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      outPath,
+      url,
+    ],
+    [
+      ...commonArgs,
+      '--extractor-args',
+      'youtube:player_client=android,ios,tv_embedded',
+      '--download-sections',
+      sectionSpec,
+      '-f',
+      formatSelector,
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      outPath,
+      url,
+    ],
+    [
+      ...commonArgs,
+      '--extractor-args',
+      'youtube:player_client=tv,web',
+      '-f',
+      'b[ext=mp4][height<=720]/best[height<=720]/best',
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      outPath,
+      url,
+    ],
+  ];
+
+  let lastErr = null;
+  for (let i = 0; i < attempts.length; i++) {
+    try {
+      await runProcess(runner.bin, attempts[i], { timeoutMs: 180000 });
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 5000) {
+        return { outPath, alreadySliced: i < 2 };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw new Error(
+    `YouTube membatasi unduhan segmen video ini (${lastErr?.message?.split('\n').pop() || '403'}). Kamu tetap bisa preview di Studio atau unggah file MP4 lokal.`
+  );
+}
+
+export async function probeVideo(filePath) {
+  const { stdout } = await runProcess(FFPROBE_BIN, [
+    '-v',
+    'quiet',
+    '-print_format',
+    'json',
+    '-show_format',
+    '-show_streams',
+    filePath,
+  ]);
+
+  const parsed = JSON.parse(stdout || '{}');
+  const videoStream = (parsed.streams || []).find((s) => s.codec_type === 'video');
+  const audioStream = (parsed.streams || []).find((s) => s.codec_type === 'audio');
+  const durationSec = Number(parsed.format?.duration || videoStream?.duration || 0);
+
+  return {
+    durationSec: Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 10) / 10 : 10,
+    width: Number(videoStream?.width || 1280),
+    height: Number(videoStream?.height || 720),
+    hasAudio: Boolean(audioStream),
+    fileSizeBytes: Number(parsed.format?.size || fs.statSync(filePath).size || 0),
+  };
+}
+
+export async function generateThumbnail(videoPath, outPath, atSec = 1) {
+  const safeSec = Math.max(0, Math.min(atSec, 10));
+  await runProcess(FFMPEG_BIN, [
+    '-y',
+    '-ss',
+    String(safeSec),
+    '-i',
+    videoPath,
+    '-vframes',
+    '1',
+    '-vf',
+    'scale=640:-2',
+    '-q:v',
+    '3',
+    outPath,
+  ]);
+  return outPath;
+}
+
+export async function generateSampleVideo(outPath) {
+  await runProcess(FFMPEG_BIN, [
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=1280x720:rate=30:duration=42',
+    '-f',
+    'lavfi',
+    '-i',
+    "aevalsrc='0.18*sin(2*PI*220*t)*gt(mod(t,7),0.8)+0.12*sin(2*PI*330*t)*gt(mod(t,11),1.2)':d=42:s=44100",
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-movflags',
+    '+faststart',
+    outPath,
+  ]);
+  return outPath;
+}
+
+// ======================= UNIVERSAL LLM CALLER (Vertex AI AQ. / AI Studio AIza / Groq / OpenAI) =======================
+
+export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeoutMs = 45000 }) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('API Key kosong.');
+
+  // Auto-deteksi endpoint berdasarkan prefix key!
+  const isVertexKey = key.startsWith('AQ.');
+  const isGroqKey = key.startsWith('gsk_');
+  const isOpenRouterKey = key.startsWith('sk-or-');
+  const isOpenAiKey = key.startsWith('sk-') && !isOpenRouterKey;
+
+  if (isGroqKey) {
+    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: 'llama-3.3-70b-versatile',
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.35,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) throw new Error(`Groq API ${resp.status}: ${(await resp.text()).slice(0, 180)}`);
+    const data = await resp.json();
+    return { text: data?.choices?.[0]?.message?.content || '', modelUsed: 'Groq Llama 3.3 70B' };
+  }
+
+  if (isOpenRouterKey) {
+    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.35,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) throw new Error(`OpenRouter API ${resp.status}: ${(await resp.text()).slice(0, 180)}`);
+    const data = await resp.json();
+    return { text: data?.choices?.[0]?.message?.content || '', modelUsed: 'OpenRouter Gemini 2.5 Flash' };
+  }
+
+  if (provider === 'openai' || isOpenAiKey) {
+    const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.35,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) throw new Error(`OpenAI API ${resp.status}: ${(await resp.text()).slice(0, 180)}`);
+    const data = await resp.json();
+    return { text: data?.choices?.[0]?.message?.content || '', modelUsed: 'OpenAI GPT-4o-mini' };
+  }
+
+  // Google Gemini: dukung Vertex AI Express Mode (AQ....) DAN Google AI Studio (AIza...) dengan model terbaru!
+  const modelCandidates = [
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-flash-latest',
+  ];
+
+  const vertexBase = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
+  const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+  const bases = isVertexKey
+    ? [
+        { base: vertexBase, tag: 'Vertex AI' },
+        { base: studioBase, tag: 'Gemini' },
+      ]
+    : [
+        { base: studioBase, tag: 'Gemini' },
+        { base: vertexBase, tag: 'Vertex AI' },
+      ];
+
+  const endpoints = [];
+  for (const b of bases) {
+    for (const m of modelCandidates) {
+      endpoints.push({
+        url: `${b.base}/${m}:generateContent?key=${encodeURIComponent(key)}`,
+        label: `${b.tag} ${m}`,
+      });
+    }
+  }
+
+  let lastErr = null;
+  for (const ep of endpoints) {
+    try {
+      const resp = await fetch(ep.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.35,
+          },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (text) return { text, modelUsed: ep.label };
+      } else {
+        const errBody = await resp.text();
+        lastErr = new Error(`${ep.label} (${resp.status}): ${errBody.slice(0, 180)}`);
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Gagal menghubungi API AI.');
+}
+
+// ======================= SMART HIGHLIGHT ENGINE (FULL-VIDEO SAMPLING + AI DIRECTOR) =======================
+
+const FUNNY_KEYWORDS = [
+  'haha', 'wkwk', 'ngakak', 'kocak', 'lucu', 'ketawa', 'lawak', 'bercanda', 'konyol',
+  'anjir', 'anjay', 'gokil', 'parah', 'astaga', 'ya ampun', 'waduh', 'mampus', 'mati',
+  'nabrak', 'meledak', 'kabur', 'tolol', 'bego', 'gila', 'aneh', 'sumpah', 'cringe',
+  'funny', 'hilarious', 'laugh', 'lmao', 'wtf', 'bro what',
+];
+
+const INFORMATIVE_KEYWORDS = [
+  'cara', 'tips', 'trik', 'strategi', 'langkah', 'pertama', 'kedua', 'ketiga', 'kuncinya',
+  'rahasia', 'rumus', 'contohnya', 'fakta', 'riset', 'data', 'terbukti', 'belajar', 'skill',
+  'investasi', 'bisnis', 'cuan', 'omzet', 'gaji', 'persen', 'juta', 'miliar', 'algoritma',
+  'how to', 'step', 'mistake', 'lesson', 'secret', 'framework', 'percent',
+];
+
+const DEBATE_KEYWORDS = [
+  'jujur', 'menurut gue', 'menurut gua', 'menurut saya', 'masalahnya', 'salah besar',
+  'jangan pernah', 'padahal', 'kenapa orang', 'bohong', 'mitos', 'bahaya', 'overrated',
+  'gak setuju', 'tidak setuju', 'fakta pahit', 'unpopular', 'truth is', 'problem is',
+];
+
+const BORING_KEYWORDS = [
+  'selamat datang', 'welcome back', 'jangan lupa subscribe', 'like comment', 'halo teman',
+  'halo semuanya', 'sponsor', 'terima kasih sudah menonton', 'sampai jumpa',
+];
+
+function findDistinctHeatmapPeaks(heatmap, minSeparationSec = 30) {
+  if (!Array.isArray(heatmap) || heatmap.length < 3) return [];
+  const locals = [];
+  for (let i = 0; i < heatmap.length; i++) {
+    const val = Number(heatmap[i].value || 0);
+    const prev = i > 0 ? Number(heatmap[i - 1].value || 0) : 0;
+    const next = i < heatmap.length - 1 ? Number(heatmap[i + 1].value || 0) : 0;
+    if (val >= 0.4 && val >= prev && val >= next) {
+      locals.push({
+        start: Number(heatmap[i].start_time || 0),
+        end: Number(heatmap[i].end_time || 0),
+        value: val,
+      });
+    }
+  }
+  locals.sort((a, b) => b.value - a.value);
+  const distinct = [];
+  for (const p of locals) {
+    if (!distinct.some((d) => Math.abs(d.start - p.start) < minSeparationSec)) {
+      distinct.push(p);
+    }
+  }
+  return distinct.slice(0, 10);
+}
+
+/**
+ * Potong transkrip untuk 1 klip + pecah ke 2–4 kata + NORMALISASI KETAT ANTI-OVERLAP!
+ */
+export function sliceTranscriptForClip(transcript, startSec, endSec) {
+  if (!Array.isArray(transcript) || transcript.length === 0) return [];
+  const clipDur = Math.max(2, endSec - startSec);
+  const inWindow = transcript
+    .filter((cue) => cue.end > startSec && cue.start < endSec && cue.text?.trim())
+    .map((cue) => ({
+      start: Math.max(0, cue.start - startSec),
+      end: Math.min(clipDur, cue.end - startSec),
+      text: cue.text.trim(),
+    }));
+
+  // Pastikan bebas overlap sebelum dipecah
+  const normalized = normalizeTimelineCues(inWindow);
+
+  // Pecah baris panjang (> 4 kata) jadi potongan pendek 3 kata yang terurut rapi tanpa tumpang tindih!
+  const chunked = [];
+  let idCounter = 1;
+  for (const cue of normalized) {
+    const words = cue.text.split(/\s+/).filter(Boolean);
+    if (words.length <= 4) {
+      chunked.push({ id: `sub_${idCounter++}`, start: cue.start, end: cue.end, text: cue.text });
+      continue;
+    }
+    const numParts = Math.ceil(words.length / 3);
+    const partDur = (cue.end - cue.start) / numParts;
+    for (let p = 0; p < numParts; p++) {
+      const sliceWords = words.slice(p * 3, (p + 1) * 3);
+      if (sliceWords.length === 0) continue;
+      const pStart = cue.start + p * partDur;
+      const pEnd = p === numParts - 1 ? cue.end : cue.start + (p + 1) * partDur - 0.03;
+      if (pEnd > pStart + 0.1) {
+        chunked.push({
+          id: `sub_${idCounter++}`,
+          start: Math.round(pStart * 10) / 10,
+          end: Math.round(pEnd * 10) / 10,
+          text: sliceWords.join(' '),
+        });
+      }
+    }
+  }
+  return normalizeTimelineCues(chunked).slice(0, 60);
+}
+
+/**
+ * Untuk video super panjang (1–5 jam livestream!), pilih 12 jendela 90-detik TERBAIK tersebar di seluruh durasi
+ * berdasarkan heatmap + kepadatan tawa/reaksi/kata kunci agar AI Director membaca momen terbaik dari AWAL s.d. AKHIR!
+ */
+function resolveLengthRange(clipLength, totalDur) {
+  const ranges = {
+    short: { minSec: 12, maxSec: 30, targetSec: 22, label: '12–30 detik (singkat & padat)' },
+    medium: { minSec: 30, maxSec: 60, targetSec: 45, label: '30–60 detik (standar TikTok/Reels/Shorts)' },
+    long: { minSec: 60, maxSec: 90, targetSec: 75, label: '60–90 detik (1–1,5 menit, cocok monetisasi >1 menit)' },
+    xl: { minSec: 90, maxSec: 180, targetSec: 125, label: '90–180 detik (1,5–3 menit cerita/podcast mendalam)' },
+    auto: { minSec: 20, maxSec: 60, targetSec: 38, label: '20–60 detik (otomatis sesuai alur momen)' },
+  };
+  const chosen = ranges[clipLength] || ranges.auto;
+  const maxSafe = Math.max(8, Math.min(chosen.maxSec, totalDur));
+  const minSafe = Math.max(5, Math.min(chosen.minSec, maxSafe - 2));
+  const targetSafe = Math.max(minSafe, Math.min(maxSafe, chosen.targetSec));
+  return { minSec: minSafe, maxSec: maxSafe, targetSec: targetSafe, label: chosen.label };
+}
+
+function buildSmartTranscriptDigest(transcript, heatmap, durationSec, clipFocus, customPrompt, maxClipSec = 60) {
+  const fullTextLines = transcript
+    .filter((c) => c.text || c.hasReaction)
+    .map((c) => `[${Math.floor(c.start)}s] ${c.hasReaction ? '(TAWA/REAKSI) ' : ''}${c.text}`);
+  const joined = fullTextLines.join('\n');
+
+  if (joined.length <= 38000) {
+    return joined;
+  }
+
+  const bucketSec = maxClipSec >= 90 ? 180 : maxClipSec >= 60 ? 110 : 75;
+  const numBuckets = Math.ceil(durationSec / bucketSec);
+  const buckets = [];
+  const promptWords = String(customPrompt || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  for (let b = 0; b < numBuckets; b++) {
+    const bStart = b * bucketSec;
+    const bEnd = Math.min(durationSec, (b + 1) * bucketSec);
+    const cues = transcript.filter((c) => c.start >= bStart && c.start < bEnd);
+    if (cues.length < 3) continue;
+    const text = cues.map((c) => c.text).join(' ').toLowerCase();
+
+    let score = 0;
+    const reactions = cues.filter((c) => c.hasReaction).length;
+    score += reactions * 20;
+
+    // Heatmap overlap
+    for (const h of heatmap || []) {
+      if (Number(h.end_time) > bStart && Number(h.start_time) < bEnd) {
+        score += Number(h.value || 0) * 35;
+      }
+    }
+    const kwPool =
+      clipFocus === 'funny'
+        ? FUNNY_KEYWORDS
+        : clipFocus === 'informative'
+          ? INFORMATIVE_KEYWORDS
+          : clipFocus === 'debate'
+            ? DEBATE_KEYWORDS
+            : [...FUNNY_KEYWORDS, ...INFORMATIVE_KEYWORDS, ...DEBATE_KEYWORDS];
+
+    for (const kw of kwPool) if (text.includes(kw)) score += 6;
+    for (const pw of promptWords) if (text.includes(pw)) score += 25;
+    // Bonus kepadatan percakapan (seru / cepat)
+    score += Math.min(18, cues.length * 0.45);
+    // Hindari menit awal/akhir intro/outro
+    if (b === 0 || b === numBuckets - 1) score -= 12;
+
+    buckets.push({ bStart, bEnd, cues, score });
+  }
+
+  buckets.sort((a, b) => b.score - a.score);
+  const topBuckets = buckets.slice(0, 14).sort((a, b) => a.bStart - b.bStart);
+
+  return topBuckets
+    .map((bk) => {
+      const header = `--- SEGMEN ${Math.floor(bk.bStart)}s s/d ${Math.floor(bk.bEnd)}s ---`;
+      const body = bk.cues
+        .map((c) => `[${Math.floor(c.start)}s] ${c.hasReaction ? '(TAWA/REAKSI) ' : ''}${c.text}`)
+        .join('\n');
+      return `${header}\n${body}`;
+    })
+    .join('\n\n')
+    .slice(0, 38000);
+}
+
+async function analyzeClipsWithLLM({
+  videoTitle,
+  durationSec,
+  transcript,
+  heatmap,
+  clipFocus = 'auto',
+  clipLength = 'auto',
+  customPrompt = '',
+  apiKey,
+  provider = 'gemini',
+}) {
+  if (!apiKey || !Array.isArray(transcript) || transcript.length < 3) return null;
+
+  const lenRange = resolveLengthRange(clipLength, durationSec);
+  const transcriptDigest = buildSmartTranscriptDigest(
+    transcript,
+    heatmap,
+    durationSec,
+    clipFocus,
+    customPrompt,
+    lenRange.maxSec
+  );
+  const peaks = findDistinctHeatmapPeaks(heatmap, 30);
+  const peaksSummary =
+    peaks.length > 0
+      ? peaks.map((p) => `${Math.round(p.start)}s (${Math.round(p.value * 100)}%)`).join(', ')
+      : 'Tidak tersedia';
+
+  const focusMap = {
+    auto: 'Sesuaikan dengan jenis videonya! Jika video gaming/streamer (seperti Windah/komedi), ambil momen paling LUCU/kocak/kaget/absurd. Jika podcast/edukasi (seperti Raditya Dika/Raymond Chin/bisnis), ambil insight paling tajam, storytelling kuat, atau opini berani.',
+    funny: 'PRIORITAS UTAMA: Cari momen paling LUCU, absurd, kaget, salah paham, roasting, atau setup-punchline yang benar-benar bikin ketawa!',
+    informative: 'PRIORITAS UTAMA: Cari momen paling INFORMATIF, edukatif, tips konkret, fakta mengejutkan, atau penjelasan daging yang layak di-save.',
+    debate: 'PRIORITAS UTAMA: Cari opini paling BERANI, fakta pahit, atau argumen tajam yang memancing diskusi di komentar.',
+  };
+
+  const prompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia (seperti editor klip Hclip, WindahClaus, Podhub, PWK).
+Analisa transkrip video berikut dan pilih 4 potongan klip TERBAIK yang benar-benar berkualitas (BUKAN potongan random!).
+
+Judul Video: "${videoTitle}"
+Durasi Total: ${Math.round(durationSec)} detik
+Target Durasi Setiap Klip: WAJIB sekitar ${lenRange.label} (end_sec - start_sec antara ${lenRange.minSec} sampai ${lenRange.maxSec} detik!)
+Puncak Most-Replayed YouTube: ${peaksSummary}
+Fokus Pilihan User: ${focusMap[clipFocus] || focusMap.auto}
+${customPrompt ? `Permintaan Khusus User: "${customPrompt}"` : ''}
+
+ATURAN KETAT CLIPPER PROFESIONAL:
+1. SELALU buatkan "top_title" (judul singkat 4–8 kata yang menarik perhatian di bagian atas video, huruf normal/title-case natural seperti "Ketik 1 kalo lu kaget liat tempatnya", "Alasan kenapa pemula sering gagal di sini", atau "Detik-detik sadar salah masuk ruangan"). DILARANG memakai emoji (seperti 😭😂🔥) karena merusak rendering font video!
+2. Kenali tipe videonya (gaming/streamer, podcast edukasi, review film, atau komedi) lalu pilih gaya subtitle yang cocok:
+   - Gaming/streamer lucu: "recommended_style": "pov" (subtitle putih bersih rapi di bawah + judul atas santai).
+   - Podcast/edukasi/storytelling: "recommended_style": "podcast" (gaya teks bold putih bertumpuk ala Hclip + judul atas informatif).
+   - Talking-head cepat / opini tajam: "recommended_style": "hormozi".
+3. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik.
+4. start_sec HARUS mulai tepat di awal kalimat/setup, dan end_sec HARUS selesai tepat setelah punchline/reaksi/kesimpulan tuntas.
+5. DILARANG pakai kalimat generik atau memotong kata mentah dari transkrip! Tulis "title" & "viral_reason" yang spesifik menjelaskan isi momen tersebut.
+
+Balas HANYA JSON valid:
+{
+  "clips": [
+    {
+      "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
+      "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
+      "category": "Lucu | Informatif | Opini & Debat | Cerita",
+      "recommended_style": "pov | podcast | hormozi | minimal",
+      "start_sec": 120,
+      "end_sec": 155,
+      "viral_score": 95,
+      "hook_score": 96,
+      "retention_score": 93,
+      "share_score": 94,
+      "social_caption": "Caption singkat siap posting untuk TikTok/Reels + 4 hashtag relevan",
+      "viral_reason": "Penjelasan spesifik kenapa momen ini lucu/informatif/layak FYP"
+    }
+  ]
+}
+
+TRANSKRIP VIDEO:
+${transcriptDigest}`;
+
+  const { text: rawJsonText, modelUsed } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 45000 });
+  const parsed = JSON.parse(rawJsonText);
+  const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
+  if (items.length === 0) return null;
+
+  const clips = items
+    .map((item) => {
+      const s = Math.max(0, Math.min(durationSec - lenRange.minSec, Number(item.start_sec) || 0));
+      const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
+      const e = Math.min(durationSec, Math.max(s + lenRange.minSec, Math.min(s + lenRange.maxSec + 5, rawEnd)));
+      const subs = sliceTranscriptForClip(transcript, s, e);
+      const recStyle = ['pov', 'podcast', 'hormozi', 'neon', 'minimal', 'none'].includes(item.recommended_style)
+        ? item.recommended_style
+        : item.category === 'Lucu'
+          ? 'pov'
+          : 'podcast';
+
+      const topTitle = stripEmoji(String(item.top_title || item.pov_caption || item.title || '').trim()).slice(0, 62);
+      const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
+      const scoreBreakdown = {
+        hook: Math.max(70, Math.min(99, Math.round(Number(item.hook_score) || vScore))),
+        retention: Math.max(70, Math.min(99, Math.round(Number(item.retention_score) || vScore - 2))),
+        shareability: Math.max(70, Math.min(99, Math.round(Number(item.share_score) || vScore - 1))),
+      };
+
+      return {
+        title: stripEmoji(String(item.title || 'Klip AI Pilihan')).slice(0, 72),
+        hook_text: topTitle,
+        category: String(item.category || 'Sorotan'),
+        start_sec: Math.round(s * 10) / 10,
+        end_sec: Math.round(e * 10) / 10,
+        aspect_ratio: '9:16',
+        crop_mode: 'fit',
+        subtitle_style: recStyle,
+        enable_zoom: 0,
+        subtitles: subs,
+        viral_score: vScore,
+        score_breakdown: scoreBreakdown,
+        social_caption: String(item.social_caption || `${topTitle} #cobaklip #fyp #shorts`).slice(0, 260),
+        viral_reason: `${modelUsed} • ${String(item.viral_reason || 'Momen pilihan AI dengan alur lengkap.')}`,
+      };
+    })
+    .slice(0, 6);
+
+  return { clips, modelUsed };
+}
+
+export async function buildYoutubeClipsPlan({
+  videoTitle = '',
+  durationSec,
+  chapters = [],
+  heatmap = [],
+  transcript = [],
+  clipFocus = 'auto',
+  clipLength = 'auto',
+  customPrompt = '',
+  aiApiKey = '',
+  aiProvider = 'gemini',
+}) {
+  const effectiveKey = aiApiKey || process.env.GEMINI_API_KEY || '';
+  const lenRange = resolveLengthRange(clipLength, durationSec);
+  let aiError = null;
+
+  if (effectiveKey && transcript.length >= 3) {
+    try {
+      const aiRes = await analyzeClipsWithLLM({
+        videoTitle,
+        durationSec,
+        transcript,
+        heatmap,
+        clipFocus,
+        clipLength,
+        customPrompt,
+        apiKey: effectiveKey,
+        provider: aiApiKey ? aiProvider : 'gemini',
+      });
+      if (aiRes && aiRes.clips.length > 0) {
+        return { clips: aiRes.clips, engine: aiRes.modelUsed, aiError: null };
+      }
+    } catch (err) {
+      aiError = err.message;
+      console.warn('[KlipKilat AI Director error]:', err.message);
+    }
+  }
+
+  // ===== FALLBACK LOKAL (Heatmap Local-Maxima + Pause-Snapped Multi-Category Scorer) =====
+  const total = Math.max(10, durationSec);
+  const candidates = [];
+
+  const pauseStarts = [];
+  for (let i = 0; i < transcript.length; i++) {
+    const prev = i > 0 ? transcript[i - 1] : null;
+    const gap = prev ? transcript[i].start - prev.end : 1;
+    if (i === 0 || gap >= 0.45 || (prev && /[.!?]$/.test(prev.text))) {
+      pauseStarts.push(i);
+    }
+  }
+
+  function snapWindow(rawStart, rawEnd) {
+    if (transcript.length < 3) return { start: rawStart, end: rawEnd };
+    let start = rawStart;
+    for (const idx of pauseStarts) {
+      const ts = transcript[idx].start;
+      if (ts >= rawStart - 5 && ts <= rawStart + 5) {
+        start = ts;
+        break;
+      }
+    }
+    let end = rawEnd;
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      const te = transcript[i].end;
+      if (te >= start + 14 && te <= rawEnd + 6) {
+        end = te;
+        break;
+      }
+    }
+    return {
+      start: Math.max(0, Math.round(start * 10) / 10),
+      end: Math.min(total, Math.max(start + 8, Math.round(end * 10) / 10)),
+    };
+  }
+
+  const distinctPeaks = findDistinctHeatmapPeaks(heatmap, Math.max(25, lenRange.minSec));
+  for (const peak of distinctPeaks) {
+    const pre = Math.min(10, Math.round(lenRange.targetSec * 0.25));
+    const snapped = snapWindow(Math.max(0, peak.start - pre), Math.min(total, peak.start - pre + lenRange.targetSec));
+    candidates.push({ ...snapped, peakVal: peak.value, chapterTitle: null });
+  }
+
+  if (pauseStarts.length >= 2) {
+    const stride = Math.max(1, Math.floor(pauseStarts.length / 45));
+    for (let p = 0; p < pauseStarts.length; p += stride) {
+      const s = transcript[pauseStarts[p]].start;
+      if (s > total - lenRange.minSec) break;
+      const snapped = snapWindow(s, Math.min(total, s + lenRange.targetSec));
+      if (snapped.end - snapped.start >= lenRange.minSec - 2) {
+        candidates.push({ ...snapped, peakVal: 0, chapterTitle: null });
+      }
+    }
+  }
+
+  for (const ch of chapters) {
+    const chTitle = String(ch.title || '').trim();
+    if (/^(intro|opening|outro|closing|penutup|sponsor)/i.test(chTitle)) continue;
+    const s = Math.max(0, Number(ch.start_time || 0));
+    const e = Math.min(total, Math.min(s + lenRange.maxSec, Math.max(s + lenRange.minSec, Number(ch.end_time || s + lenRange.targetSec))));
+    candidates.push({ start: s, end: e, peakVal: 0, chapterTitle: chTitle });
+  }
+
+  const promptWords = String(customPrompt || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  const scored = candidates.map((cand) => {
+    const windowCues = transcript.filter((c) => c.end > cand.start && c.start < cand.end);
+    const fullText = windowCues.map((c) => c.text).join(' ');
+    const lower = fullText.toLowerCase();
+    const firstFive = windowCues
+      .filter((c) => c.start - cand.start <= 5.5)
+      .map((c) => c.text)
+      .join(' ')
+      .toLowerCase();
+    const reactionCount = windowCues.filter((c) => c.hasReaction).length;
+    const wps = fullText.split(/\s+/).filter(Boolean).length / Math.max(1, cand.end - cand.start);
+
+    let funnyScore = reactionCount * 16;
+    for (const kw of FUNNY_KEYWORDS) if (lower.includes(kw)) funnyScore += 8;
+
+    let infoScore = 0;
+    for (const kw of INFORMATIVE_KEYWORDS) if (lower.includes(kw)) infoScore += 8;
+    if (/\b\d+[.,]?\d*\s*(%|persen|juta|miliar|ribu|kali|langkah|cara)\b/i.test(lower)) infoScore += 10;
+
+    let debateScore = 0;
+    for (const kw of DEBATE_KEYWORDS) if (lower.includes(kw)) debateScore += 9;
+    if (fullText.includes('?')) debateScore += 5;
+
+    const cats = [
+      { name: 'Lucu', val: funnyScore },
+      { name: 'Informatif', val: infoScore },
+      { name: 'Opini & Debat', val: debateScore },
+    ].sort((a, b) => b.val - a.val);
+
+    let bestCat = cats[0].val >= 8 ? cats[0].name : cand.peakVal >= 0.55 ? 'Most Replayed' : 'Sorotan';
+    let totalScore = 56;
+    const reasons = [];
+
+    if (cand.peakVal >= 0.6) {
+      totalScore += 22;
+      reasons.push(`Puncak Most-Replayed (${Math.round(cand.peakVal * 100)}%)`);
+    }
+
+    if (clipFocus === 'funny') totalScore += Math.min(30, funnyScore * 1.4);
+    else if (clipFocus === 'informative') totalScore += Math.min(30, infoScore * 1.4);
+    else if (clipFocus === 'debate') totalScore += Math.min(30, debateScore * 1.4);
+    else totalScore += Math.min(24, cats[0].val);
+
+    if (promptWords.length > 0) {
+      let hits = 0;
+      for (const pw of promptWords) if (lower.includes(pw)) hits++;
+      if (hits > 0) {
+        totalScore += Math.min(25, hits * 12);
+        reasons.unshift(`Cocok dengan topik "${customPrompt}"`);
+      }
+    }
+
+    if (wps >= 2.0 && wps <= 4.3) {
+      totalScore += 6;
+      reasons.push(`Tempo padat (${wps.toFixed(1)} kata/dtk)`);
+    }
+    for (const b of BORING_KEYWORDS) if (firstFive.includes(b)) totalScore -= 20;
+
+    const subs = sliceTranscriptForClip(transcript, cand.start, cand.end);
+    const titleBase = cand.chapterTitle || `${bestCat} (${Math.floor(cand.start / 60)}:${String(Math.floor(cand.start % 60)).padStart(2, '0')})`;
+
+    return {
+      ...cand,
+      subs,
+      category: bestCat,
+      score: Math.max(68, Math.min(96, Math.round(totalScore))),
+      reason: reasons.slice(0, 2).join(' • ') || 'Mode lokal (pasangkan AI Director di Pengaturan untuk pemahaman konteks penuh).',
+      title: titleBase.slice(0, 68),
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const desiredCount = total < 30 ? 2 : total < 120 ? 3 : 4;
+  const picked = [];
+  for (const item of scored) {
+    if (picked.length >= desiredCount) break;
+    if (!picked.some((p) => Math.min(p.end, item.end) - Math.max(p.start, item.start) > 8)) {
+      picked.push(item);
+    }
+  }
+
+  if (picked.length === 0) {
+    picked.push({
+      start: 0,
+      end: Math.min(total, 25),
+      subs: [],
+      category: 'Sorotan',
+      score: 78,
+      reason: 'Tidak ditemukan transkrip publik — atur titik potong manual di timeline.',
+      title: 'Sorotan #1',
+    });
+  }
+
+  return {
+    engine: distinctPeaks.length > 0 ? 'Heatmap + NLP Lokal' : 'NLP Lokal',
+    aiError,
+    clips: picked.map((p) => ({
+      title: p.title,
+      hook_text: p.title,
+      category: p.category,
+      start_sec: Math.round(p.start * 10) / 10,
+      end_sec: Math.round(p.end * 10) / 10,
+      aspect_ratio: '9:16',
+      crop_mode: 'fit',
+      subtitle_style: p.category === 'Lucu' ? 'pov' : 'podcast',
+      enable_zoom: 0,
+      subtitles: p.subs,
+      viral_score: p.score,
+      score_breakdown: {
+        hook: Math.min(98, p.score + 1),
+        retention: Math.max(70, p.score - 2),
+        shareability: Math.max(70, p.score - 1),
+      },
+      social_caption: `${p.title} — menurut kamu gimana? Tulis di komentar! #fyp #reels #shorts #cobaklip`,
+      viral_reason: p.reason,
+    })),
+  };
+}
+
+export async function analyzeVideoForClips(videoPath, durationSec, clipLength = 'auto') {
+  const activeSegments = [];
+  try {
+    const { stderr } = await runProcess(
+      FFMPEG_BIN,
+      ['-i', videoPath, '-af', 'silencedetect=noise=-28dB:d=0.45', '-f', 'null', '-'],
+      { timeoutMs: 45000 }
+    );
+    const starts = [...stderr.matchAll(/silence_start:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+    const ends = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+    let cursor = 0;
+    for (let i = 0; i < starts.length; i++) {
+      if (starts[i] - cursor >= 2) activeSegments.push({ start: cursor, end: starts[i] });
+      cursor = ends[i] ?? durationSec;
+    }
+    if (durationSec - cursor >= 2) activeSegments.push({ start: cursor, end: durationSec });
+  } catch {
+    // ignore
+  }
+
+  const total = Math.max(5, durationSec);
+  const lenRange = resolveLengthRange(clipLength, total);
+  const targetCount = total < 22 ? 2 : total < 75 ? 3 : 4;
+  const clipLen = lenRange.targetSec;
+
+  const windows = [];
+  const step = Math.max(3, Math.floor(total / 16));
+  for (let s = total > 45 ? 3 : 0; s <= Math.max(0, total - clipLen); s += step) {
+    const e = Math.min(total, s + clipLen);
+    let speechSec = 0;
+    for (const seg of activeSegments) {
+      const ov = Math.min(e, seg.end) - Math.max(s, seg.start);
+      if (ov > 0) speechSec += ov;
+    }
+    const density = activeSegments.length > 0 ? speechSec / Math.max(1, e - s) : 0.7;
+    windows.push({ start: Math.round(s * 10) / 10, end: Math.round(e * 10) / 10, density });
+  }
+
+  windows.sort((a, b) => b.density - a.density);
+  const picked = [];
+  for (const w of windows) {
+    if (picked.length >= targetCount) break;
+    if (!picked.some((p) => Math.min(p.end, w.end) - Math.max(p.start, w.start) > 4)) picked.push(w);
+  }
+  if (picked.length === 0) picked.push({ start: 0, end: Math.min(total, 15), density: 0.75 });
+
+  return picked.map((w, i) => ({
+    title: `Sorotan Audio Aktif #${i + 1}`,
+    hook_text: '',
+    category: 'Sorotan',
+    start_sec: w.start,
+    end_sec: w.end,
+    aspect_ratio: '9:16',
+    crop_mode: 'fit',
+    subtitle_style: 'podcast',
+    enable_zoom: 0,
+    subtitles: [],
+    viral_score: Math.max(80, Math.min(95, Math.round(76 + w.density * 18 - i * 2))),
+    viral_reason: `Kepadatan suara aktif ${Math.round(w.density * 100)}% — minim jeda kosong.`,
+  }));
+}
+
+// ======================= PRO CLIPPER .ASS & FFMPEG RENDER ENGINE =======================
+
+function formatAssTime(sec) {
+  const clamped = Math.max(0, sec);
+  const hours = Math.floor(clamped / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  const seconds = Math.floor(clamped % 60);
+  const centis = Math.floor((clamped - Math.floor(clamped)) * 100);
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
+}
+
+function stripEmoji(text) {
+  return String(text || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanSubtitleDisplayText(text) {
+  let s = stripEmoji(text)
+    .replace(/^[,.;:!? ]+/, '')
+    .replace(/[,;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * Bagi kalimat panjang menjadi 2 baris yang SEIMBANG jumlah karakternya
+ * (tidak lagi 6 kata di atas + 1 kata pincang di bawah!)
+ */
+function balanceWrapLines(text, maxCharsPerLine = 22) {
+  const clean = stripEmoji(text);
+  if (clean.length <= maxCharsPerLine) return clean;
+  const words = clean.split(' ');
+  if (words.length <= 2) return clean;
+
+  let bestSplit = 1;
+  let bestDiff = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const l1 = words.slice(0, i).join(' ');
+    const l2 = words.slice(i).join(' ');
+    const diff = Math.abs(l1.length - l2.length);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestSplit = i;
+    }
+  }
+  return `${words.slice(0, bestSplit).join(' ')}\\N${words.slice(bestSplit).join(' ')}`;
+}
+
+/**
+ * AI Subtitle Polisher (Gemini 3.5 / Groq / OpenAI):
+ * Merapikan typo transkrip otomatis YouTube, membuang tanda baca acak, dan menyusun frasa alami 2–4 kata.
+ */
+export async function polishSubtitlesWithAI({ subtitles, videoTitle = '', clipTitle = '', apiKey, provider = 'gemini' }) {
+  const safeSubs = normalizeTimelineCues(subtitles || []);
+  if (!apiKey || safeSubs.length === 0) {
+    return safeSubs.map((s, idx) => ({
+      id: s.id || `sub_${idx + 1}`,
+      start: s.start,
+      end: s.end,
+      text: cleanSubtitleDisplayText(s.text),
+    }));
+  }
+
+  const linesText = safeSubs.map((s, i) => `${i}|${s.start}|${s.end}|${s.text}`).join('\n');
+  const prompt = `Kamu adalah editor subtitle CapCut profesional Indonesia.
+Rapikan daftar subtitle hasil auto-caption YouTube berikut untuk klip "${clipTitle}" (dari video "${videoTitle}").
+
+ATURAN WAJIB:
+1. Perbaiki typo speech-to-text YouTube menjadi bahasa Indonesia/slang gamer/podcast yang benar dan alami sesuai konteks (misal "grinch grua" -> "cringe gua", "loros" -> "boros", "n scop" -> "no scope").
+2. Rapikan kapitalisasi dan buang tanda baca acak yang mengganggu di tengah kalimat. JANGAN pakai emoji!
+3. Buat setiap baris pendek, padat, dan enak dibaca (maksimal 4–5 kata per baris).
+4. PERTAHANKAN timestamp start dan end yang ketat (tidak boleh tumpang tindih: baris i end <= baris i+1 start).
+
+Balas HANYA JSON valid:
+{
+  "subtitles": [
+    { "start": 0.0, "end": 1.8, "text": "Teks rapi di sini" }
+  ]
+}
+
+INPUT SUBTITLE (index|start|end|teks):
+${linesText}`;
+
+  try {
+    const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 30000 });
+    const parsed = JSON.parse(text);
+    const items = Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
+    if (items.length === 0) throw new Error('Empty AI subtitle response');
+    const cleaned = normalizeTimelineCues(
+      items.map((item, idx) => ({
+        id: `ai_sub_${idx + 1}`,
+        start: Number(item.start) || 0,
+        end: Number(item.end) || (Number(item.start) || 0) + 1.5,
+        text: cleanSubtitleDisplayText(item.text),
+      }))
+    );
+    return cleaned.length > 0 ? cleaned : safeSubs;
+  } catch (err) {
+    console.warn('[KlipKilat Subtitle Polish fallback]:', err.message);
+    return safeSubs.map((s, idx) => ({
+      id: s.id || `sub_${idx + 1}`,
+      start: s.start,
+      end: s.end,
+      text: cleanSubtitleDisplayText(s.text),
+    }));
+  }
+}
+
+export async function generateSocialCaptionWithAI({
+  videoTitle = '',
+  clipTitle = '',
+  subtitles = [],
+  apiKey,
+  provider = 'gemini',
+}) {
+  const snippet = (subtitles || []).map((s) => s.text).join(' ').slice(0, 1200);
+  if (!apiKey) {
+    return `${clipTitle} — tonton sampai habis! Menurut kamu gimana? #fyp #reels #shorts #viral #cobaklip`;
+  }
+  const prompt = `Tulis 1 caption TikTok/Reels/Shorts Bahasa Indonesia yang natural, singkat (1–2 kalimat), memancing komentar, dan akhiri dengan 5 hashtag relevan untuk klip berjudul "${clipTitle}" dari video "${videoTitle}".
+Isi klip: "${snippet}"
+Balas HANYA JSON: {"caption": "..."}`;
+  try {
+    const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 20000 });
+    const parsed = JSON.parse(text);
+    if (parsed?.caption) return String(parsed.caption).trim().slice(0, 320);
+  } catch {
+    // fallback
+  }
+  return `${clipTitle} — tonton sampai habis! #fyp #reels #shorts #cobaklip`;
+}
+
+function formatSrtTime(sec) {
+  const clamped = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = Math.floor(clamped % 60);
+  const ms = Math.floor((clamped - Math.floor(clamped)) * 1000);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+export function buildSrtContent(subtitles = [], speed = 1) {
+  const safeSpeed = Math.max(0.5, Math.min(2, Number(speed) || 1));
+  const clean = normalizeTimelineCues(subtitles);
+  return clean
+    .map((cue, idx) => {
+      const st = formatSrtTime(cue.start / safeSpeed);
+      const en = formatSrtTime(cue.end / safeSpeed);
+      return `${idx + 1}\n${st} --> ${en}\n${cleanSubtitleDisplayText(cue.text)}\n`;
+    })
+    .join('\n');
+}
+
+function escapeAssText(text) {
+  return String(text || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\{/g, '(')
+    .replace(/\}/g, ')')
+    .replace(/\r?\n/g, '\\N');
+}
+
+function escapeFfmpegFilterPath(filePath) {
+  return filePath
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'");
+}
+
+function getTargetDimensions(aspectRatio) {
+  switch (aspectRatio) {
+    case '1:1':
+      return { w: 1080, h: 1080 };
+    case '4:5':
+      return { w: 1080, h: 1350 };
+    case '4:3':
+      return { w: 960, h: 720 };
+    case '16:9':
+      return { w: 1280, h: 720 };
+    case '9:16':
+    default:
+      return { w: 1080, h: 1920 };
+  }
+}
+
+function buildProClipperAssFile({
+  subtitles,
+  subtitleStyle,
+  hookText,
+  cropMode,
+  watermark,
+  editConfig = {},
+  width,
+  height,
+  clipDuration,
+}) {
+  const isVertical = height > width;
+  const subScale = Math.max(0.75, Math.min(1.35, Number(editConfig.subScale) || 1));
+  const titleFontSize = Math.round(width * (isVertical ? 0.056 : 0.044));
+  const subFontSize = Math.round(width * (isVertical ? 0.058 : 0.046) * subScale);
+  const boldSubSize = Math.round(width * (isVertical ? 0.072 : 0.054) * subScale);
+  const wmFontSize = Math.round(Math.min(width, height) * 0.024);
+
+  const titlePos = editConfig.titlePosition || 'auto'; // 'auto' | 'near' | 'hidden'
+  const titleY = isVertical
+    ? titlePos === 'near'
+      ? Math.round(height * 0.285)
+      : cropMode === 'fit'
+        ? Math.round(height * 0.205)
+        : Math.round(height * 0.155)
+    : Math.round(height * 0.14);
+
+  const subPos = editConfig.subPosition || 'bottom'; // 'top' | 'middle' | 'bottom'
+  const subY =
+    subPos === 'top'
+      ? Math.round(height * (isVertical ? 0.27 : 0.2))
+      : subPos === 'middle'
+        ? Math.round(height * 0.52)
+        : isVertical
+          ? cropMode === 'fit'
+            ? Math.round(height * 0.725)
+            : Math.round(height * 0.73)
+          : Math.round(height * 0.84);
+
+  const highlightHexMap = {
+    yellow: '&H0000E6FF&',
+    white: '&H00FFFFFF&',
+    green: '&H0060D71E&',
+    red: '&H004444EF&',
+    cyan: '&H00F8BD38&',
+  };
+  const chosenHighlightHex =
+    highlightHexMap[editConfig.highlightColor] ||
+    (subtitleStyle === 'neon' ? '&H0060D71E&' : '&H0000E6FF&');
+
+  let mainStyleLine = '';
+  if (subtitleStyle === 'podcast') {
+    mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
+  } else if (subtitleStyle === 'pov' || subtitleStyle === 'minimal') {
+    mainStyleLine = `Style: Main,Futura Md BT,${subFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.4,0,1,2.6,3,5,76,76,0,1`;
+  } else {
+    mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,5.5,3.5,5,70,70,0,1`;
+  }
+
+  const povStyleLine = `Style: TopTitle,Futura Md BT,${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
+  const handleStyleLine = `Style: Handle,Futura Md BT,${Math.round(wmFontSize * 1.15)},&H55FFFFFF,&H55FFFFFF,&H66000000,&H77000000,0,0,0,0,100,100,0.5,0,1,1.6,1.5,5,32,32,0,1`;
+  const wmStyleLine = `Style: Watermark,Futura Md BT,${wmFontSize},&H77FFFFFF,&H77FFFFFF,&H44000000,&H66000000,0,0,0,0,100,100,0,0,1,1.5,1,9,32,32,32,1`;
+
+  const events = [];
+  const centerX = Math.round(width / 2);
+
+  // 1) Judul Atas
+  const cleanHook = stripEmoji(hookText);
+  if (cleanHook && subtitleStyle !== 'none' && titlePos !== 'hidden') {
+    const balancedTitle = balanceWrapLines(cleanHook, isVertical ? 24 : 36);
+    const escapedTitle = balancedTitle
+      .split('\\N')
+      .map((part) => escapeAssText(part))
+      .join('\\N');
+    events.push(
+      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(140,180)}${escapedTitle}`
+    );
+  }
+
+  // 2) Custom Creator Handle (mis. @windahclaus) tepat di bawah tepi frame video
+  const cleanHandle = stripEmoji(editConfig.creatorHandle || '').slice(0, 32);
+  if (cleanHandle) {
+    const handleY = isVertical ? Math.round(height * 0.645) : Math.round(height * 0.92);
+    events.push(
+      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},Handle,,0,0,0,,{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`
+    );
+  }
+
+  // 3) Subtitles (sudah di-scale sesuai speed di pemanggil!)
+  const safeSubs = subtitleStyle !== 'none' ? normalizeTimelineCues(subtitles || []) : [];
+
+  for (const sub of safeSubs) {
+    const start = sub.start;
+    const end = sub.end;
+    const rawText = cleanSubtitleDisplayText(sub.text);
+    if (!rawText || end <= start + 0.08) continue;
+
+    if (subtitleStyle === 'podcast') {
+      const allWords = rawText.split(/\s+/).filter(Boolean);
+      const lines = [];
+      for (let i = 0; i < allWords.length; i += 2) {
+        lines.push(allWords.slice(i, i + 2).join(' ').toUpperCase());
+      }
+      const lineDur = (end - start) / Math.max(1, lines.length);
+      const podY = isVertical ? subY : subPos === 'middle' ? Math.round(height * 0.45) : Math.round(height * 0.36);
+
+      for (let lIdx = 0; lIdx < lines.length; lIdx++) {
+        const lStart = start + lIdx * lineDur;
+        const lEnd = lIdx === lines.length - 1 ? end : start + (lIdx + 1) * lineDur;
+        const stacked = lines
+          .map((ln, idx) => {
+            const safe = escapeAssText(ln);
+            if (idx === lIdx) return `{\\1c&H00FFFFFF&\\alpha&H00&\\fscx105\\fscy105\\t(0,75,\\fscx100\\fscy100)}${safe}{\\r}`;
+            if (idx < lIdx) return `{\\1c&H00D4D4D8&\\alpha&H48&}${safe}{\\r}`;
+            return `{\\1c&H00A1A1AA&\\alpha&H7A&}${safe}{\\r}`;
+          })
+          .join('\\N');
+
+        events.push(
+          `Dialogue: 1,${formatAssTime(lStart)},${formatAssTime(lEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${podY})\\blur0.6}${stacked}`
+        );
+      }
+      continue;
+    }
+
+    if (subtitleStyle === 'minimal' || subtitleStyle === 'pov') {
+      const balanced = balanceWrapLines(rawText, isVertical ? 22 : 34)
+        .split('\\N')
+        .map((part) => escapeAssText(part))
+        .join('\\N');
+      events.push(
+        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.6\\fscx95\\fscy95\\t(0,65,\\fscx100\\fscy100)}${balanced}`
+      );
+      continue;
+    }
+
+    const allWords = rawText.split(/\s+/).filter(Boolean);
+    const groupSize = allWords.length <= 3 ? allWords.length : 3;
+    const groups = [];
+    for (let i = 0; i < allWords.length; i += groupSize) {
+      groups.push(allWords.slice(i, i + groupSize));
+    }
+
+    let cursor = start;
+    const totalDur = end - start;
+    for (const grp of groups) {
+      const grpDur = (grp.length / allWords.length) * totalDur;
+      const wordDur = grpDur / grp.length;
+      for (let wIdx = 0; wIdx < grp.length; wIdx++) {
+        const wStart = cursor + wIdx * wordDur;
+        const wEnd = wIdx === grp.length - 1 ? cursor + grpDur : cursor + (wIdx + 1) * wordDur;
+        const renderedLine = grp
+          .map((word, idx) => {
+            const safeWord = escapeAssText(word.toUpperCase());
+            if (idx === wIdx) {
+              return `{\\1c${chosenHighlightHex}\\fscx112\\fscy112\\t(0,70,\\fscx100\\fscy100)}${safeWord}{\\r}`;
+            }
+            return safeWord;
+          })
+          .join(' ');
+        events.push(
+          `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(wEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5}${renderedLine}`
+        );
+      }
+      cursor += grpDur;
+    }
+  }
+
+  if (watermark) {
+    events.push(
+      `Dialogue: 3,${formatAssTime(0)},${formatAssTime(Math.max(1, clipDuration))},Watermark,,0,0,0,,CobaKlip.id`
+    );
+  }
+
+  if (events.length === 0) return null;
+
+  return `[Script Info]
+Title: CobaKlip Export
+ScriptType: v4.00+
+PlayResX: ${width}
+PlayResY: ${height}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+${mainStyleLine}
+${povStyleLine}
+${handleStyleLine}
+${wmStyleLine}
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+${events.join('\n')}
+`;
+}
+
+function getColorFilterExpr(preset) {
+  switch (preset) {
+    case 'vivid':
+      return 'eq=contrast=1.08:saturation=1.22:brightness=0.02,unsharp=5:5:0.5';
+    case 'cinema':
+      return 'eq=contrast=1.12:saturation=0.92:brightness=-0.02,colorbalance=rs=0.03:bs=-0.03,unsharp=5:5:0.35';
+    case 'crisp':
+      return 'eq=contrast=1.05:saturation=1.08:brightness=0.01,unsharp=5:5:0.55';
+    case 'bw':
+      return 'hue=s=0,eq=contrast=1.15';
+    case 'natural':
+    default:
+      return 'eq=contrast=1.02:saturation=1.04';
+  }
+}
+
+export async function renderClipVideo({
+  clipId,
+  inputPath,
+  outputPath,
+  startSec,
+  endSec,
+  aspectRatio = '9:16',
+  cropMode = 'fit',
+  subtitleStyle = 'podcast',
+  subtitles = [],
+  hookText = '',
+  enableZoom = false,
+  editConfig = {},
+  watermark = false,
+  alreadySliced = false,
+}) {
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const rawDuration = Math.max(1, (Number(endSec) || safeStart + 5) - safeStart);
+  const speed = Math.max(0.75, Math.min(1.5, Number(editConfig.speed) || 1));
+  const outDuration = Math.max(0.8, rawDuration / speed);
+  const { w, h } = getTargetDimensions(aspectRatio);
+
+  let hasAudio = true;
+  try {
+    const meta = await probeVideo(inputPath);
+    hasAudio = meta.hasAudio;
+  } catch {
+    hasAudio = true;
+  }
+
+  // Sesuaikan timestamp subtitle dengan kecepatan video agar 100% sinkron!
+  const speedSyncedSubs = (subtitles || []).map((s) => ({
+    ...s,
+    start: Math.round((Number(s.start || 0) / speed) * 100) / 100,
+    end: Math.round((Number(s.end || 0) / speed) * 100) / 100,
+  }));
+
+  const assContent = buildProClipperAssFile({
+    subtitles: speedSyncedSubs,
+    subtitleStyle,
+    hookText,
+    cropMode,
+    watermark,
+    editConfig,
+    width: w,
+    height: h,
+    clipDuration: outDuration,
+  });
+
+  let assFilePath = null;
+  if (assContent) {
+    assFilePath = path.join(SUBS_DIR, `${clipId}.ass`);
+    fs.writeFileSync(assFilePath, assContent, 'utf8');
+  }
+
+  const assFilter = assFilePath ? `ass='${escapeFfmpegFilterPath(assFilePath)}'` : null;
+  const colorGrade = getColorFilterExpr(editConfig.colorPreset || 'crisp');
+  const mirrorFilter = editConfig.mirror ? ',hflip' : '';
+  const speedFilter = speed !== 1 ? `,setpts=PTS/${speed.toFixed(3)}` : '';
+  const fadeFilter =
+    editConfig.fadeInOut !== false
+      ? `,fade=t=in:st=0:d=0.2,fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`
+      : '';
+
+  const punchZoom = (tw, th) =>
+    enableZoom
+      ? `,scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.05)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.05)/2)*2':eval=frame,crop=${tw}:${th}`
+      : '';
+
+  const args = ['-y'];
+  if (!alreadySliced) {
+    args.push('-ss', String(safeStart), '-t', String(rawDuration));
+  } else {
+    args.push('-t', String(rawDuration));
+  }
+  args.push('-i', inputPath);
+
+  if (cropMode === 'fit') {
+    const fgAndBg = `[0:v]split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=42:12,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${speedFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}[vout]`;
+    args.push('-filter_complex', fgAndBg, '-map', '[vout]');
+    if (hasAudio) args.push('-map', '0:a?');
+  } else if (cropMode === 'split' && h > w) {
+    const halfH = Math.floor(h / 2);
+    const splitGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${punchZoom(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${punchZoom(w, halfH)}[bot];[top][bot]vstack=inputs=2${speedFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}[vout]`;
+    args.push('-filter_complex', splitGraph, '-map', '[vout]');
+    if (hasAudio) args.push('-map', '0:a?');
+  } else {
+    let cropExpr = `crop=${w}:${h}`;
+    if (cropMode === 'left') {
+      cropExpr = `crop=${w}:${h}:0:(ih-${h})/2`;
+    } else if (cropMode === 'right') {
+      cropExpr = `crop=${w}:${h}:iw-${w}:(ih-${h})/2`;
+    }
+    const vfParts = [
+      `scale=${w}:${h}:force_original_aspect_ratio=increase`,
+      cropExpr,
+      colorGrade,
+      ...(editConfig.mirror ? ['hflip'] : []),
+      ...(enableZoom
+        ? [`scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.05)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.05)/2)*2':eval=frame`, `crop=${w}:${h}`]
+        : []),
+      ...(speed !== 1 ? [`setpts=PTS/${speed.toFixed(3)}`] : []),
+      ...(editConfig.fadeInOut !== false
+        ? [`fade=t=in:st=0:d=0.2`, `fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`]
+        : []),
+    ];
+    if (assFilter) vfParts.push(assFilter);
+    args.push('-vf', vfParts.join(','));
+  }
+
+  args.push('-r', '30', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p');
+
+  if (hasAudio) {
+    const afParts = [];
+    if (speed !== 1) afParts.push(`atempo=${speed.toFixed(3)}`);
+    if (editConfig.voiceBoost !== false) {
+      afParts.push('highpass=f=70', 'acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120', 'dynaudnorm=f=150:g=15:p=0.92');
+    }
+    if (editConfig.fadeInOut !== false) {
+      afParts.push('afade=t=in:st=0:d=0.18', `afade=t=out:st=${Math.max(0.25, outDuration - 0.2).toFixed(2)}:d=0.2`);
+    }
+    if (afParts.length > 0) {
+      args.push('-af', afParts.join(','));
+    }
+    args.push('-c:a', 'aac', '-b:a', '160k');
+  } else {
+    args.push('-an');
+  }
+
+  args.push('-movflags', '+faststart', outputPath);
+
+  await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+  return outputPath;
+}
