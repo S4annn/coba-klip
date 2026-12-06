@@ -1052,6 +1052,27 @@ export function StudioPage() {
     return 'object-cover object-center';
   }, [draft?.crop_mode]);
 
+  const effectiveFocalX = useMemo(() => {
+    if (typeof editCfg.focalX === 'number' && Number.isFinite(editCfg.focalX)) {
+      return Math.max(0, Math.min(100, editCfg.focalX));
+    }
+    if (draft?.crop_mode === 'left') return 0;
+    if (draft?.crop_mode === 'right') return 100;
+    return 50;
+  }, [editCfg.focalX, draft?.crop_mode]);
+
+  const hasCoarseSubtitles = useMemo(() => {
+    if (!draft || draft.subtitles.length === 0) return false;
+    return draft.subtitles.every((s) => String(s.id || '').startsWith('gem_sub_'));
+  }, [draft?.subtitles]);
+
+  const handleYoutubeDurationDetected = (realDur: number) => {
+    if (!project || !Number.isFinite(realDur) || realDur <= 10) return;
+    if (Math.abs(realDur - project.duration_sec) < 5) return;
+    setProject((prev) => (prev ? { ...prev, duration_sec: realDur } : prev));
+    api.patch(`/api/projects/${project.id}`, { duration_sec: realDur }).catch(() => {});
+  };
+
   const facecamBox = editCfg.facecamBox || DEFAULT_FACECAM;
   const hookTeaser = editCfg.hookTeaser || DEFAULT_TEASER;
   const camRatioPct = Math.round(Math.max(0.28, Math.min(0.48, Number(facecamBox.camRatio) || 0.38)) * 100);
@@ -1307,8 +1328,8 @@ export function StudioPage() {
               </button>
             </div>
             {/* Rentang Scan Menit (untuk livestream panjang) */}
-            <div className="flex items-center justify-between gap-1.5 text-[10px] text-zinc-500">
-              <span>Scan menit:</span>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
+              <span className="shrink-0">Scan menit:</span>
               <div className="flex items-center gap-1 font-mono">
                 <input
                   type="number"
@@ -1316,16 +1337,16 @@ export function StudioPage() {
                   placeholder="0"
                   value={reanalyzeStartMin}
                   onChange={(e) => setReanalyzeStartMin(e.target.value)}
-                  className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  className="w-11 rounded border border-zinc-800 bg-zinc-950 px-1 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
-                <span>s/d</span>
+                <span>–</span>
                 <input
                   type="number"
                   min="0"
                   placeholder="Auto"
                   value={reanalyzeEndMin}
                   onChange={(e) => setReanalyzeEndMin(e.target.value)}
-                  className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
             </div>
@@ -1464,6 +1485,18 @@ export function StudioPage() {
                       {editCfg.speed}x
                     </span>
                   )}
+                  {hasCoarseSubtitles && (
+                    <button
+                      type="button"
+                      onClick={handleWhisperTranscribe}
+                      disabled={whispering}
+                      title="Klip ini masih memakai subtitle analisa awal — klik untuk sinkron presisi per 10 detik"
+                      className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-600/15 px-2 py-1 text-[10.5px] font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-50"
+                    >
+                      {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
+                      {whispering ? 'Sinkronisasi...' : 'Sinkronkan Audio'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowSafeZone((s) => !s)}
@@ -1520,11 +1553,14 @@ export function StudioPage() {
                           speed={editCfg.speed}
                           filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
                           mirror={editCfg.mirror}
+                          focalX={effectiveFocalX}
                           seekTrigger={ytSeek}
                           aspectRatio={draft.aspect_ratio}
                           cropMode={liveCameraMode.crop}
                           onTimeUpdate={setCurrentTime}
                           onPlayStateChange={setPlaying}
+                          onDurationDetected={handleYoutubeDurationDetected}
+                          onTogglePlay={togglePlay}
                         />
                       </div>
                     ) : (
@@ -1545,6 +1581,8 @@ export function StudioPage() {
                           onClick={togglePlay}
                           style={{
                             filter: previewFilterCss !== 'none' ? previewFilterCss : undefined,
+                            objectPosition:
+                              liveCameraMode.crop !== 'fit' ? `${effectiveFocalX}% 50%` : undefined,
                             transform: `${editCfg.mirror ? 'scaleX(-1) ' : ''}${liveCameraMode.zoom !== 1 ? `scale(${liveCameraMode.zoom})` : ''}`.trim() || undefined,
                           }}
                           className={`cursor-pointer transition-transform duration-300 ${
@@ -2183,7 +2221,12 @@ export function StudioPage() {
                       <button
                         key={cm.id}
                         type="button"
-                        onClick={() => updateDraft({ crop_mode: cm.id as Clip['crop_mode'] })}
+                        onClick={() => {
+                          updateDraft({ crop_mode: cm.id as Clip['crop_mode'] });
+                          if (cm.id === 'left') updateEditConfig({ focalX: 0 });
+                          else if (cm.id === 'center') updateEditConfig({ focalX: 50 });
+                          else if (cm.id === 'right') updateEditConfig({ focalX: 100 });
+                        }}
                         className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
                           draft.crop_mode === cm.id
                             ? 'border-orange-500 bg-orange-600 text-white'
@@ -2194,6 +2237,31 @@ export function StudioPage() {
                       </button>
                     ))}
                   </div>
+
+                  {/* Geser Fokus Horizontal (Kiri <-> Kanan) untuk Crop 9:16 agar wajah speaker tepat di tengah! */}
+                  {(draft.crop_mode === 'center' || draft.crop_mode === 'left' || draft.crop_mode === 'right') &&
+                    draft.aspect_ratio !== '16:9' && (
+                      <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                        <div className="mb-1 flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">Geser fokus kamera (Kiri ↔ Kanan)</span>
+                          <span className="font-mono text-zinc-200">{Math.round(effectiveFocalX)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={Math.round(effectiveFocalX)}
+                          onChange={(e) => updateEditConfig({ focalX: Number(e.target.value) })}
+                          className="w-full accent-orange-500"
+                        />
+                        <div className="mt-0.5 flex justify-between font-mono text-[9.5px] text-zinc-500">
+                          <span>Kiri (0%)</span>
+                          <span>Tengah (50%)</span>
+                          <span>Kanan (100%)</span>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Gaming Mode Facecam Box Controller */}
                   {draft.crop_mode === 'gaming_split' && (
@@ -2304,7 +2372,7 @@ export function StudioPage() {
                           key={st.id}
                           type="button"
                           onClick={() => updateDraft({ subtitle_style: st.id as Clip['subtitle_style'] })}
-                          className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
+                          className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition last:odd:col-span-2 ${
                             draft.subtitle_style === st.id
                               ? 'border-white bg-zinc-900 text-white'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'

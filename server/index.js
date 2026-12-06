@@ -1276,6 +1276,18 @@ app.get('/api/projects/:id', requireAuth, async (req, res) => {
   res.json({ project: formatProjectRow(project, true), clips });
 });
 
+app.patch('/api/projects/:id', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  const dur = Number(req.body?.duration_sec);
+  if (Number.isFinite(dur) && dur >= 10 && dur <= 43200) {
+    await dbRun('UPDATE projects SET duration_sec = ? WHERE id = ?', [Math.round(dur * 10) / 10, project.id]);
+  }
+  const updated = await dbGet('SELECT * FROM projects WHERE id = ?', [project.id]);
+  res.json({ project: formatProjectRow(updated, true) });
+});
+
 app.post('/api/projects/:id/fetch-transcript', requireAuth, async (req, res) => {
   const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   if (!project || project.source_type !== 'youtube' || !project.source_url) {

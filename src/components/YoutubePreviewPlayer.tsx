@@ -39,11 +39,14 @@ interface Props {
   speed?: number;
   filterCss?: string;
   mirror?: boolean;
+  focalX?: number;
   seekTrigger: { sec: number; nonce: number } | null;
   aspectRatio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
   cropMode: 'center' | 'left' | 'right' | 'fit' | 'split' | 'gaming_split';
   onTimeUpdate: (sec: number) => void;
   onPlayStateChange?: (isPlaying: boolean) => void;
+  onDurationDetected?: (sec: number) => void;
+  onTogglePlay?: () => void;
 }
 
 export function YoutubePreviewPlayer({
@@ -55,11 +58,14 @@ export function YoutubePreviewPlayer({
   speed = 1,
   filterCss,
   mirror = false,
+  focalX,
   seekTrigger,
   aspectRatio,
   cropMode,
   onTimeUpdate,
   onPlayStateChange,
+  onDurationDetected,
+  onTogglePlay,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<any>(null);
@@ -72,6 +78,8 @@ export function YoutubePreviewPlayer({
   onTimeUpdateRef.current = onTimeUpdate;
   const onPlayStateRef = useRef(onPlayStateChange);
   onPlayStateRef.current = onPlayStateChange;
+  const onDurationRef = useRef(onDurationDetected);
+  onDurationRef.current = onDurationDetected;
 
   // High-precision clock interpolation: YouTube IFrame API getCurrentTime() hanya update ~3x/detik (staircase lag ~300ms).
   // Dengan anchor + extrapolasi requestAnimationFrame (~30fps), subtitle & karaoke bergerak real-time tanpa delay!
@@ -157,6 +165,10 @@ export function YoutubePreviewPlayer({
             if (muted) e.target.mute();
             try {
               e.target.setPlaybackRate?.(speedRef.current);
+              const realDur = Number(e.target.getDuration?.() || 0);
+              if (realDur > 10 && onDurationRef.current) {
+                onDurationRef.current(realDur);
+              }
             } catch {
               // ignore
             }
@@ -261,15 +273,22 @@ export function YoutubePreviewPlayer({
               : aspectRatio === '4:3'
                 ? 1.34
                 : 1.78;
-  const originX = cropMode === 'left' ? '0%' : cropMode === 'right' ? '100%' : '50%';
+  const originX =
+    typeof focalX === 'number' && Number.isFinite(focalX)
+      ? `${Math.max(0, Math.min(100, focalX))}%`
+      : cropMode === 'left'
+        ? '0%'
+        : cropMode === 'right'
+          ? '100%'
+          : '50%';
 
   const flipTransform = mirror ? ' scaleX(-1)' : '';
 
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
       <div
-        className={`w-full transition-transform duration-200 ${
-          cropMode === 'fit' ? 'aspect-video w-full overflow-hidden' : 'h-full'
+        className={`pointer-events-none select-none transition-transform duration-150 ${
+          cropMode === 'fit' ? 'aspect-video w-full overflow-hidden' : 'h-full w-full'
         }`}
         style={{
           filter: filterCss || undefined,
@@ -284,6 +303,15 @@ export function YoutubePreviewPlayer({
       >
         <div ref={containerRef} className="h-full w-full" />
       </div>
+      {/* Transparent click overlay agar hover/klik tidak memicu ikon pause raksasa & HUD YouTube */}
+      {onTogglePlay && (
+        <button
+          type="button"
+          onClick={onTogglePlay}
+          aria-label="Putar atau jeda video"
+          className="absolute inset-0 z-10 cursor-pointer bg-transparent focus:outline-none"
+        />
+      )}
     </div>
   );
 }

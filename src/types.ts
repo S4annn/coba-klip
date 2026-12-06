@@ -121,6 +121,7 @@ export interface EditConfig {
   titlePosition: 'auto' | 'near' | 'hidden';
   titleTiming?: 'full' | 'hook3s' | 'hidden';
   cameraStyle?: 'static' | 'auto_podcast' | 'punch_zoom' | 'ken_burns';
+  focalX?: number; // 0..100 (% horizontal pan untuk Crop 9:16: 0=kiri, 50=tengah, 100=kanan)
   facecamBox?: FacecamBox;
   hookTeaser?: HookTeaser;
   removeSilence?: boolean;
