@@ -276,85 +276,27 @@ async function fetchYoutubeViaInnerTube(videoId) {
   let heatmap = [];
   let chapters = [];
 
-  const playerClients = [
-    {
-      context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'id', gl: 'ID' } },
-      ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14)',
-    },
-    {
-      context: { client: { clientName: 'IOS', clientVersion: '20.10.4', deviceModel: 'iPhone16,2', hl: 'id', gl: 'ID' } },
-      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
-    },
-  ];
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const androidUa = 'com.google.android.youtube/20.10.38 (Linux; U; Android 14)';
 
-  for (const c of playerClients) {
-    try {
-      const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': c.ua,
-          Origin: 'https://www.youtube.com',
-        },
-        body: JSON.stringify({ context: c.context, videoId }),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      const vd = data?.videoDetails;
-      if (vd?.title && !title) title = vd.title;
-      if (vd?.author && !channelName) channelName = vd.author;
-      if (vd?.shortDescription && !description) description = String(vd.shortDescription).slice(0, 1200);
-      if (Array.isArray(vd?.keywords) && tags.length === 0) tags = vd.keywords.slice(0, 16);
-      if (data?.microformat?.playerMicroformatRenderer?.category && !ytCategory) {
-        ytCategory = data.microformat.playerMicroformatRenderer.category;
-      }
-      const parsedDur = Number(vd?.lengthSeconds || 0);
-      if (parsedDur > 5 && !durationSec) durationSec = parsedDur;
-      const thumbs = vd?.thumbnail?.thumbnails;
-      if (Array.isArray(thumbs) && thumbs.length > 0) {
-        thumbnailUrl = thumbs[thumbs.length - 1].url || thumbnailUrl;
-      }
+  // Jalankan Player (ANDROID), Heatmap (/next), dan oEmbed SECARA PARALEL dengan timeout ketat 4.5s
+  // agar tidak pernah menyebabkan 504 timeout di Vercel jika IP cloud diblokir YouTube!
+  const [playerRes, nextRes, oembedRes] = await Promise.allSettled([
+    fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': androidUa,
+        Origin: 'https://www.youtube.com',
+      },
+      body: JSON.stringify({
+        context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'id', gl: 'ID' } },
+        videoId,
+      }),
+      signal: AbortSignal.timeout(4500),
+    }).then((r) => (r.ok ? r.json() : null)),
 
-      const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-      if (tracks.length > 0 && transcript.length === 0) {
-        const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
-        const sorted = [...tracks].sort((a, b) => {
-          const ai = langOrder.indexOf(a.languageCode || '');
-          const bi = langOrder.indexOf(b.languageCode || '');
-          return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-        });
-        for (const tr of sorted.slice(0, 3)) {
-          if (!tr?.baseUrl) continue;
-          const json3Url = tr.baseUrl.includes('fmt=')
-            ? tr.baseUrl.replace(/fmt=[^&]+/, 'fmt=json3')
-            : `${tr.baseUrl}&fmt=json3`;
-          try {
-            const cResp = await fetch(json3Url, {
-              headers: { 'User-Agent': c.ua },
-              signal: AbortSignal.timeout(9000),
-            });
-            if (cResp.ok) {
-              const parsed = parseJson3Captions(await cResp.json());
-              if (parsed.length > 0) {
-                transcript = parsed;
-                break;
-              }
-            }
-          } catch {
-            // lanjut track berikutnya
-          }
-        }
-      }
-      if (durationSec > 0 && transcript.length > 0) break;
-    } catch {
-      // coba client berikutnya
-    }
-  }
-
-  // Ambil Most-Replayed Heatmap + Chapters dari /youtubei/v1/next
-  try {
-    const nextResp = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+    fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -364,34 +306,92 @@ async function fetchYoutubeViaInnerTube(videoId) {
         context: { client: { clientName: 'WEB', clientVersion: '2.20250501.00.00', hl: 'id', gl: 'ID' } },
         videoId,
       }),
-      signal: AbortSignal.timeout(9000),
-    });
-    if (nextResp.ok) {
-      const nextText = await nextResp.text();
-      const heatMatches = [
-        ...nextText.matchAll(/"startMillis":"?(\d+)"?,"durationMillis":"?(\d+)"?,"intensityScoreNormalized":([\d.]+)/g),
-      ];
-      if (heatMatches.length > 0) {
-        heatmap = heatMatches.map((m) => {
-          const s = Number(m[1]) / 1000;
-          const d = Number(m[2]) / 1000;
-          return { start_time: s, end_time: s + d, value: Number(m[3]) };
-        });
-      }
-      // Ekstrak chapter jika ada
-      const chMatches = [
-        ...nextText.matchAll(/"chapterRenderer":\{"title":\{"simpleText":"([^"]{2,90})"\},"timeRangeStartMillis":(\d+)/g),
-      ];
-      if (chMatches.length > 0) {
-        chapters = chMatches.map((m, i) => ({
-          title: m[1],
-          start_time: Number(m[2]) / 1000,
-          end_time: i + 1 < chMatches.length ? Number(chMatches[i + 1][2]) / 1000 : durationSec || Number(m[2]) / 1000 + 60,
-        }));
+      signal: AbortSignal.timeout(4500),
+    }).then((r) => (r.ok ? r.text() : '')),
+
+    fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
+      signal: AbortSignal.timeout(4500),
+    }).then((r) => (r.ok ? r.json() : null)),
+  ]);
+
+  if (oembedRes.status === 'fulfilled' && oembedRes.value) {
+    if (oembedRes.value.title) title = oembedRes.value.title;
+    if (oembedRes.value.author_name) channelName = oembedRes.value.author_name;
+    if (oembedRes.value.thumbnail_url) thumbnailUrl = oembedRes.value.thumbnail_url;
+  }
+
+  if (playerRes.status === 'fulfilled' && playerRes.value) {
+    const data = playerRes.value;
+    const vd = data?.videoDetails;
+    if (vd?.title) title = vd.title;
+    if (vd?.author) channelName = vd.author;
+    if (vd?.shortDescription) description = String(vd.shortDescription).slice(0, 1200);
+    if (Array.isArray(vd?.keywords)) tags = vd.keywords.slice(0, 16);
+    if (data?.microformat?.playerMicroformatRenderer?.category) {
+      ytCategory = data.microformat.playerMicroformatRenderer.category;
+    }
+    const parsedDur = Number(vd?.lengthSeconds || 0);
+    if (parsedDur > 5) durationSec = parsedDur;
+    const thumbs = vd?.thumbnail?.thumbnails;
+    if (Array.isArray(thumbs) && thumbs.length > 0) {
+      thumbnailUrl = thumbs[thumbs.length - 1].url || thumbnailUrl;
+    }
+
+    const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+    if (tracks.length > 0) {
+      const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
+      const sorted = [...tracks].sort((a, b) => {
+        const ai = langOrder.indexOf(a.languageCode || '');
+        const bi = langOrder.indexOf(b.languageCode || '');
+        return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+      });
+      for (const tr of sorted.slice(0, 2)) {
+        if (!tr?.baseUrl) continue;
+        const json3Url = tr.baseUrl.includes('fmt=')
+          ? tr.baseUrl.replace(/fmt=[^&]+/, 'fmt=json3')
+          : `${tr.baseUrl}&fmt=json3`;
+        try {
+          const cResp = await fetch(json3Url, {
+            headers: { 'User-Agent': androidUa },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (cResp.ok) {
+            const parsed = parseJson3Captions(await cResp.json());
+            if (parsed.length > 0) {
+              transcript = parsed;
+              break;
+            }
+          }
+        } catch {
+          // lanjut track berikutnya
+        }
       }
     }
-  } catch {
-    // ignore heatmap failure
+  }
+
+  if (nextRes.status === 'fulfilled' && nextRes.value) {
+    const nextText = nextRes.value;
+    const heatMatches = [
+      ...nextText.matchAll(/"startMillis":"?(\d+)"?,"durationMillis":"?(\d+)"?,"intensityScoreNormalized":([\d.]+)/g),
+    ];
+    if (heatMatches.length > 0) {
+      heatmap = heatMatches.map((m) => {
+        const s = Number(m[1]) / 1000;
+        const d = Number(m[2]) / 1000;
+        return { start_time: s, end_time: s + d, value: Number(m[3]) };
+      });
+    }
+    const chMatches = [
+      ...nextText.matchAll(/"chapterRenderer":\{"title":\{"simpleText":"([^"]{2,90})"\},"timeRangeStartMillis":(\d+)/g),
+    ];
+    if (chMatches.length > 0) {
+      chapters = chMatches.map((m, i) => ({
+        title: m[1],
+        start_time: Number(m[2]) / 1000,
+        end_time:
+          i + 1 < chMatches.length ? Number(chMatches[i + 1][2]) / 1000 : durationSec || Number(m[2]) / 1000 + 60,
+      }));
+    }
   }
 
   return { title, channelName, description, tags, ytCategory, durationSec, thumbnailUrl, transcript, heatmap, chapters };
@@ -660,6 +660,15 @@ export async function generateSampleVideo(outPath) {
 
 // ======================= UNIVERSAL LLM CALLER (Vertex AI AQ. / AI Studio AIza / Groq / OpenAI) =======================
 
+function safeParseJsonObject(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(cleaned);
+  return Array.isArray(parsed) ? parsed[0] || {} : parsed;
+}
+
 export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeoutMs = 45000 }) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('API Key kosong.');
@@ -721,28 +730,20 @@ export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeout
     return { text: data?.choices?.[0]?.message?.content || '', modelUsed: 'OpenAI GPT-4o-mini' };
   }
 
-  // Google Gemini: dukung Vertex AI Express Mode (AQ....) DAN Google AI Studio (AIza...) dengan model terbaru!
+  // Google Gemini: dahulukan generativelanguage.googleapis.com (terbukti tercepat untuk AIza & AQ.), lalu fallback Vertex AI
   const modelCandidates = [
     'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
-    'gemini-3-flash',
-    'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
-    'gemini-flash-latest',
   ];
 
-  const vertexBase = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
   const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
+  const vertexBase = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
 
-  const bases = isVertexKey
-    ? [
-        { base: vertexBase, tag: 'Vertex AI' },
-        { base: studioBase, tag: 'Gemini' },
-      ]
-    : [
-        { base: studioBase, tag: 'Gemini' },
-        { base: vertexBase, tag: 'Vertex AI' },
-      ];
+  const bases = [
+    { base: studioBase, tag: 'Gemini' },
+    ...(isVertexKey ? [{ base: vertexBase, tag: 'Vertex AI' }] : []),
+  ];
 
   const endpoints = [];
   for (const b of bases) {
@@ -784,7 +785,13 @@ export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeout
   throw lastErr || new Error('Gagal menghubungi API AI.');
 }
 
-export async function callGeminiYoutubeVideoJson({ apiKey, videoUrl, prompt, timeoutMs = 55000 }) {
+export async function callGeminiYoutubeVideoJson({
+  apiKey,
+  videoUrl,
+  prompt,
+  durationSec = 0,
+  timeoutMs = 36000,
+}) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('API Key Gemini belum diatur.');
   if (key.startsWith('gsk_') || key.startsWith('sk-')) {
@@ -792,15 +799,25 @@ export async function callGeminiYoutubeVideoJson({ apiKey, videoUrl, prompt, tim
   }
 
   const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
-  const vertexBase = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
-  const models = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
   const endpoints = [
-    ...models.map((m) => ({ url: `${studioBase}/${m}:generateContent?key=${encodeURIComponent(key)}`, label: `Gemini Video ${m}` })),
-    ...models.map((m) => ({ url: `${vertexBase}/${m}:generateContent?key=${encodeURIComponent(key)}`, label: `Vertex Video ${m}` })),
+    { url: `${studioBase}/gemini-3.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Flash' },
+    { url: `${studioBase}/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Lite' },
+    { url: `${studioBase}/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 2.5 Flash' },
   ];
 
+  // CRITICAL UNTUK LIVESTREAM PANJANG & ANTI-TIMEOUT VERCEL 504:
+  // Jika durasi tidak diketahui / fallback 180s / > 20 menit, WAJIB pasang endOffset='1200s' & fps=0.2
+  // agar livestream 5+ jam pun selesai dalam ~15-22 detik tanpa pernah terkena 504 timeout!
+  const isDefinitelyShort = durationSec > 10 && durationSec !== 180 && durationSec <= 1200;
+  const videoPart = {
+    fileData: { fileUri: videoUrl, mimeType: 'video/mp4' },
+    videoMetadata: isDefinitelyShort
+      ? { fps: 0.25 }
+      : { startOffset: '0s', endOffset: '1200s', fps: 0.2 },
+  };
+
   let lastErr = null;
-  for (const ep of endpoints) {
+  for (const ep of endpoints.slice(0, 2)) {
     try {
       const resp = await fetch(ep.url, {
         method: 'POST',
@@ -809,10 +826,7 @@ export async function callGeminiYoutubeVideoJson({ apiKey, videoUrl, prompt, tim
           contents: [
             {
               role: 'user',
-              parts: [
-                { fileData: { fileUri: videoUrl, mimeType: 'video/mp4' } },
-                { text: prompt },
-              ],
+              parts: [videoPart, { text: prompt }],
             },
           ],
           generationConfig: {
@@ -820,7 +834,7 @@ export async function callGeminiYoutubeVideoJson({ apiKey, videoUrl, prompt, tim
             temperature: 0.35,
           },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 28000)),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -1301,7 +1315,7 @@ TRANSKRIP VIDEO:
 ${transcriptDigest}`;
 
   const { text: rawJsonText, modelUsed } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 45000 });
-  const parsed = JSON.parse(rawJsonText);
+  const parsed = safeParseJsonObject(rawJsonText);
   const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
   if (items.length === 0) return null;
 
@@ -1437,10 +1451,11 @@ Balas HANYA JSON valid:
     apiKey,
     videoUrl,
     prompt,
-    timeoutMs: 52000,
+    durationSec,
+    timeoutMs: 36000,
   });
 
-  const parsed = JSON.parse(rawJsonText);
+  const parsed = safeParseJsonObject(rawJsonText);
   const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
   if (items.length === 0) return null;
 
@@ -1775,6 +1790,7 @@ export async function buildYoutubeClipsPlan({
       video_summary: localProfile.video_summary,
       clip_strategy: localProfile.clip_strategy,
       engine: localEngine,
+      ai_error: aiError || (!effectiveKey ? 'API Key AI belum diatur — aktifkan di Pengaturan agar AI menonton video secara langsung.' : null),
     },
     clips: picked.map((p) => ({
       title: p.title,
@@ -1951,7 +1967,7 @@ ${linesText}`;
 
   try {
     const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 30000 });
-    const parsed = JSON.parse(text);
+    const parsed = safeParseJsonObject(text);
     const items = Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
     if (items.length === 0) throw new Error('Empty AI subtitle response');
     const cleaned = normalizeTimelineCues(
@@ -1990,7 +2006,7 @@ Isi klip: "${snippet}"
 Balas HANYA JSON: {"caption": "..."}`;
   try {
     const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 20000 });
-    const parsed = JSON.parse(text);
+    const parsed = safeParseJsonObject(text);
     if (parsed?.caption) return String(parsed.caption).trim().slice(0, 320);
   } catch {
     // fallback

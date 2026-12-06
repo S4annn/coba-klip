@@ -22,9 +22,20 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const data = contentType.includes('application/json') ? await res.json() : null;
 
   if (!res.ok) {
+    if (!data && res.status === 504) {
+      throw new Error(
+        'Server melewati batas waktu (504 Timeout). Coba ulangi klik Analisa atau gunakan video berdurasi lebih pendek.'
+      );
+    }
+    if (!data && res.status === 502) {
+      throw new Error('Server sedang cold-start atau sibuk (502). Tunggu 3 detik lalu coba lagi.');
+    }
+    if (!data && res.status === 413) {
+      throw new Error('Ukuran file terlalu besar untuk hosting serverless (batas 4,5 MB). Gunakan link YouTube instan.');
+    }
     if (!data && (res.status === 404 || res.status === 405)) {
       throw new Error(
-        `Server API belum aktif di hosting ini (${res.status}). CobaKlip adalah aplikasi full-stack (Node.js + FFmpeg + SQLite) — jalankan lewat npm start atau deploy via Docker (Railway / Render).`
+        `Server API belum aktif di hosting ini (${res.status}). CobaKlip adalah aplikasi full-stack — pastikan backend aktif.`
       );
     }
     throw new Error(data?.error || `Permintaan gagal (${res.status})`);

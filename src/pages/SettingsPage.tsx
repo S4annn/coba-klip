@@ -11,11 +11,21 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const [activeSessions, setActiveSessions] = useState<number>(1);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [serverHealth, setServerHealth] = useState<{
+    runtime?: string;
+    dbMode?: string;
+    nativeRender?: boolean;
+    email?: { configured: boolean; provider: string };
+  } | null>(null);
 
   useEffect(() => {
     api
       .get<{ activeSessions: number }>('/api/account/sessions')
       .then((res) => setActiveSessions(res.activeSessions || 1))
+      .catch(() => {});
+    api
+      .get<{ runtime?: string; dbMode?: string; nativeRender?: boolean; email?: { configured: boolean; provider: string } }>('/api/health')
+      .then((res) => setServerHealth(res))
       .catch(() => {});
   }, []);
   const [name, setName] = useState(user?.name || '');
@@ -114,6 +124,24 @@ export function SettingsPage() {
       <div className="mx-auto max-w-2xl space-y-6">
         <div className="border-b border-zinc-800/80 pb-4">
           <h1 className="text-xl font-semibold tracking-tight text-white">Pengaturan</h1>
+          {serverHealth && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-zinc-500">
+              <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-zinc-300">
+                Runtime: {serverHealth.runtime === 'vercel-serverless' ? 'Vercel Cloud' : 'Node Lokal'}
+              </span>
+              <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-zinc-300">
+                DB:{' '}
+                {serverHealth.dbMode === 'turso'
+                  ? 'Turso Cloud'
+                  : serverHealth.dbMode === 'tmp-sqlite'
+                    ? 'Vercel Sementara (/tmp)'
+                    : 'SQLite Lokal'}
+              </span>
+              <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-zinc-300">
+                Email OTP: {serverHealth.email?.provider || 'ethereal'}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* AI Director */}

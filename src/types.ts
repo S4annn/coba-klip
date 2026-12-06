@@ -49,6 +49,7 @@ export interface ContentAnalysis {
   video_summary?: string;
   clip_strategy?: string;
   engine?: string;
+  ai_error?: string | null;
 }
 
 export interface Project {

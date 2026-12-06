@@ -108,11 +108,50 @@ function setSessionCookie(res, token) {
   });
 }
 
+function readAiCookie(req) {
+  try {
+    const raw = req.cookies?.ck_ai_cfg;
+    if (!raw) return null;
+    const decoded = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (decoded && typeof decoded.key === 'string') {
+      return { key: decoded.key.trim(), provider: decoded.provider === 'openai' ? 'openai' : 'gemini' };
+    }
+  } catch {
+    // ignore malformed cookie
+  }
+  return null;
+}
+
+function setAiCookie(res, apiKey, provider) {
+  const req = res.req;
+  const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https' || IS_VERCEL);
+  if (!apiKey) {
+    res.clearCookie('ck_ai_cfg', { path: '/' });
+    return;
+  }
+  const encoded = Buffer.from(JSON.stringify({ key: apiKey, provider }), 'utf8').toString('base64url');
+  res.cookie('ck_ai_cfg', encoded, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isHttps,
+    path: '/',
+    maxAge: 1000 * 60 * 60 * 24 * 30,
+  });
+}
+
 async function requireAuth(req, res, next) {
   const token = getSessionToken(req);
   const user = await getUserBySessionToken(token);
   if (!user) {
     return res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir. Silakan masuk kembali.' });
+  }
+  // Jika running di Vercel /tmp dan container baru tidak punya key di DB, pulihkan dari HttpOnly cookie!
+  if (!user.ai_api_key) {
+    const cookieAi = readAiCookie(req);
+    if (cookieAi?.key) {
+      user.ai_api_key = cookieAi.key;
+      user.ai_provider = cookieAi.provider;
+    }
   }
   req.user = user;
   req.sessionToken = token;
@@ -681,7 +720,12 @@ app.patch('/api/account/ai', requireAuth, async (req, res) => {
   const provider = req.body?.ai_provider === 'openai' ? 'openai' : 'gemini';
   const apiKey = String(req.body?.ai_api_key || '').trim();
   await dbRun('UPDATE users SET ai_provider = ?, ai_api_key = ? WHERE id = ?', [provider, apiKey, req.user.id]);
+  setAiCookie(res, apiKey, provider);
   const updated = await getUserBySessionToken(req.sessionToken);
+  if (updated) {
+    updated.ai_api_key = apiKey;
+    updated.ai_provider = provider;
+  }
   res.json({
     user: await formatUserResponse(updated),
     message: apiKey
