@@ -44,6 +44,7 @@ export interface TranscriptCue {
   end: number;
   text: string;
   hasReaction?: boolean;
+  words?: SubtitleWord[];
 }
 
 export interface ContentAnalysis {

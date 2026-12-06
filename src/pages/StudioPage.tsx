@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { api, formatDurationShort, formatTimecode } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { retextSubtitleLine, retimeSubtitleLine, shiftSubtitleLine } from '../lib/subtitleSync';
 import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
 import { UserMenu } from '../components/UserMenu';
 import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, SubtitleLine, TranscriptCue, User } from '../types';
@@ -363,11 +364,8 @@ export function StudioPage() {
     const shiftedSubs =
       Math.abs(delta) > 0.01
         ? draft.subtitles
-            .map((s) => ({
-              ...s,
-              start: Math.max(0, Math.round((s.start - delta) * 100) / 100),
-              end: Math.min(newDur, Math.round((s.end - delta) * 100) / 100),
-            }))
+            // words[] ikut digeser, kalau tidak sorotan karaoke tertinggal di posisi lama
+            .map((s) => shiftSubtitleLine(s, -delta, newDur))
             .filter((s) => s.end > s.start + 0.1 && s.start < newDur)
         : draft.subtitles;
     updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
@@ -379,10 +377,7 @@ export function StudioPage() {
     const sliced = project.transcript
       .filter((c) => c.end > draft.start_sec && c.start < draft.end_sec && c.text?.trim())
       .map((c, idx) => ({
-        id: `tr_${idx + 1}`,
-        start: Math.max(0, Math.round((c.start - draft.start_sec) * 100) / 100),
-        end: Math.min(dur, Math.round((c.end - draft.start_sec) * 100) / 100),
-        text: c.text.trim(),
+        ...shiftSubtitleLine({ id: `tr_${idx + 1}`, start: c.start, end: c.end, text: c.text.trim(), words: c.words }, -draft.start_sec, dur),
       }))
       .filter((c) => c.end > c.start + 0.1);
     if (sliced.length === 0) {
@@ -1003,7 +998,16 @@ export function StudioPage() {
   const updateSubtitleLine = (idx: number, patch: Partial<SubtitleLine>) => {
     if (!draft) return;
     updateDraft({
-      subtitles: draft.subtitles.map((line, i) => (i === idx ? { ...line, ...patch } : line)),
+      subtitles: draft.subtitles.map((line, i) => {
+        if (i !== idx) return line;
+        let next = line;
+        if (patch.text !== undefined && patch.text !== line.text) next = retextSubtitleLine(next, patch.text);
+        if ((patch.start !== undefined && patch.start !== line.start) || (patch.end !== undefined && patch.end !== line.end)) {
+          next = retimeSubtitleLine(next, patch.start ?? next.start, patch.end ?? next.end);
+        }
+        const { text: _t, start: _s, end: _e, words: _w, ...rest } = patch;
+        return { ...next, ...rest };
+      }),
     });
   };
 
