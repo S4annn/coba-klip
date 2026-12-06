@@ -30,6 +30,35 @@ function resolveBinary(name) {
 export const FFMPEG_BIN = resolveBinary('ffmpeg');
 export const FFPROBE_BIN = resolveBinary('ffprobe');
 
+// Auto-Relay Gemini API lewat Vercel (US/SG) jika VPS berada di region geo-blocked oleh Google (mis. Hong Kong)
+const GEMINI_DIRECT_ORIGIN = 'https://generativelanguage.googleapis.com';
+const GEMINI_RELAY_BASE = String(
+  process.env.GEMINI_API_BASE || (process.env.VERCEL ? '' : 'https://coba-klip.vercel.app/api/_gemini')
+)
+  .trim()
+  .replace(/\/+$/, '');
+let preferGeminiRelay = Boolean(process.env.GEMINI_API_BASE);
+
+async function fetchGeminiUrl(fullUrl, init) {
+  if (!fullUrl.startsWith(GEMINI_DIRECT_ORIGIN) || !GEMINI_RELAY_BASE) {
+    return fetch(fullUrl, init);
+  }
+  const relayUrl = `${GEMINI_RELAY_BASE}${fullUrl.slice(GEMINI_DIRECT_ORIGIN.length)}`;
+  if (preferGeminiRelay) {
+    return fetch(relayUrl, init);
+  }
+  const resp = await fetch(fullUrl, init);
+  if (resp.status === 400) {
+    const bodyTxt = await resp.clone().text().catch(() => '');
+    if (/location is not supported/i.test(bodyTxt)) {
+      preferGeminiRelay = true;
+      console.warn('[CobaKlip] Region VPS diblokir Gemini API -> otomatis relay lewat Vercel!');
+      return fetch(relayUrl, init);
+    }
+  }
+  return resp;
+}
+
 function runProcess(bin, args, { timeoutMs = 300000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { windowsHide: true });
@@ -1139,7 +1168,7 @@ Balas HANYA JSON valid: {"lines":[{"start":0.2,"end":1.6,"text":"2-4 kata"}]}`;
 
     for (const model of models) {
       try {
-        const resp = await fetch(
+        const resp = await fetchGeminiUrl(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
           {
             method: 'POST',
@@ -1306,7 +1335,7 @@ ATURAN:
 
       for (const model of candidates) {
         try {
-          const resp = await fetch(
+          const resp = await fetchGeminiUrl(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
             {
               method: 'POST',
@@ -1609,7 +1638,7 @@ export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeout
   let lastErr = null;
   for (const ep of endpoints) {
     try {
-      const resp = await fetch(ep.url, {
+      const resp = await fetchGeminiUrl(ep.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1679,7 +1708,7 @@ export async function callGeminiYoutubeVideoJson({
   let lastErr = null;
   for (const ep of endpoints) {
     try {
-      const resp = await fetch(ep.url, {
+      const resp = await fetchGeminiUrl(ep.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2772,7 +2801,7 @@ Balas HANYA JSON valid:
   ]
 }`;
             for (const m of ['gemini-flash-latest', 'gemini-3.1-flash-lite']) {
-              const r = await fetch(
+              const r = await fetchGeminiUrl(
                 `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
                 {
                   method: 'POST',
@@ -4014,7 +4043,7 @@ Return ONLY valid JSON:
 
       for (const model of models) {
         try {
-          const resp = await fetch(
+          const resp = await fetchGeminiUrl(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
             {
               method: 'POST',
@@ -4150,7 +4179,7 @@ Balas HANYA JSON valid:
 
   for (const model of models) {
     try {
-      const resp = await fetch(
+      const resp = await fetchGeminiUrl(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
         {
           method: 'POST',

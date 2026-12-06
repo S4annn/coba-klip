@@ -48,12 +48,45 @@ function fallbackToVercelApp(req, res, bodyBuf, reason) {
 }
 
 export default async function handler(req, res) {
+  const reqPath = req.url || '/';
+
+  // 0) Relay Google Gemini API via region Vercel (US/SG) agar VPS di region geo-blocked (mis. Hong Kong) tetap bisa memanggil Gemini!
+  if (reqPath.startsWith('/api/_gemini/')) {
+    const subPath = reqPath.slice('/api/_gemini'.length);
+    if (!subPath.startsWith('/v1beta/models/') && !subPath.startsWith('/v1/models/')) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'Invalid Gemini relay path' }));
+      return;
+    }
+    try {
+      const hasBody = !['GET', 'HEAD'].includes(String(req.method || 'GET').toUpperCase());
+      const bodyBuf = hasBody ? await readRawBody(req) : undefined;
+      const fwdHeaders = { 'content-type': req.headers['content-type'] || 'application/json' };
+      if (req.headers['x-goog-api-key']) fwdHeaders['x-goog-api-key'] = req.headers['x-goog-api-key'];
+      const upstream = await fetch(`https://generativelanguage.googleapis.com${subPath}`, {
+        method: req.method,
+        headers: fwdHeaders,
+        body: hasBody && bodyBuf?.length ? bodyBuf : undefined,
+        signal: AbortSignal.timeout(56000),
+      });
+      res.statusCode = upstream.status;
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+      const outBuf = Buffer.from(await upstream.arrayBuffer());
+      res.end(outBuf);
+      return;
+    } catch (err) {
+      res.statusCode = 502;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: `Gemini relay gagal: ${err.message}` }));
+      return;
+    }
+  }
+
   // Jika BACKEND_URL tidak diset di Vercel, jalankan mode Vercel Serverless bawaan
   if (!BACKEND_URL) {
     return app(req, res);
   }
-
-  const reqPath = req.url || '/';
 
   // 1) File media MP4/thumbnail dialihkan langsung ke backend (lewati batas 4.5MB Vercel + dukung HTTP Range seeking!)
   if (reqPath.startsWith('/media/')) {
