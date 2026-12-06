@@ -173,7 +173,7 @@ function parseJson3Captions(json3Data) {
   for (const ev of events) {
     if (!Array.isArray(ev.segs) || typeof ev.tStartMs !== 'number') continue;
 
-    // Gunakan timestamp tOffsetMs per-kata dari YouTube json3 agar subtitle tidak pernah delay/melenceng!
+    // Gunakan timestamp tOffsetMs per-kata dari YouTube json3 & PERTAHANKAN words[] agar karaoke & sync presisi ±50ms!
     const timedTokens = [];
     for (const seg of ev.segs) {
       const rawSeg = String(seg.utf8 || '');
@@ -198,31 +198,65 @@ function parseJson3Captions(json3Data) {
 
     if (timedTokens.length === 0) continue;
     const evEnd = (ev.tStartMs + (ev.dDurationMs || 2400)) / 1000;
-    const hasWordOffsets = ev.segs.some((s) => typeof s.tOffsetMs === 'number' && s.tOffsetMs > 0);
 
-    if (!hasWordOffsets || timedTokens.length <= 4) {
-      const text = timedTokens.map((tk) => tk.word).filter(Boolean).join(' ').trim();
-      const hasReaction = timedTokens.some((tk) => tk.hasReaction);
-      if (!text && !hasReaction) continue;
-      const start = timedTokens[0].t;
-      const end = Math.max(start + 0.45, Math.min(start + 4.5, evEnd));
-      cues.push({ start, end, text, hasReaction });
+    // Hitung start/end per kata secara ketat (hindari teks menggantung di jeda diam!)
+    const wordObjs = [];
+    for (let i = 0; i < timedTokens.length; i++) {
+      const tk = timedTokens[i];
+      if (!tk.word) continue;
+      const nextTk = timedTokens[i + 1];
+      const estWordDur = Math.max(0.22, Math.min(0.85, tk.word.length * 0.085));
+      const rawEnd = nextTk && nextTk.t > tk.t + 0.04 ? Math.min(nextTk.t, tk.t + estWordDur + 0.25) : Math.min(evEnd, tk.t + estWordDur + 0.25);
+      wordObjs.push({
+        word: tk.word,
+        start: Math.round(tk.t * 100) / 100,
+        end: Math.round(Math.max(tk.t + 0.08, rawEnd) * 100) / 100,
+        hasReaction: tk.hasReaction,
+      });
+    }
+
+    if (wordObjs.length === 0) {
+      if (timedTokens.some((tk) => tk.hasReaction)) {
+        cues.push({ start: timedTokens[0].t, end: Math.max(timedTokens[0].t + 0.6, evEnd), text: '', hasReaction: true });
+      }
       continue;
     }
 
-    // Kelompokkan 3–4 kata berdasarkan waktu pengucapan asli (tOffsetMs)
-    const groupSize = 4;
-    for (let i = 0; i < timedTokens.length; i += groupSize) {
-      const chunk = timedTokens.slice(i, i + groupSize);
-      const text = chunk.map((tk) => tk.word).filter(Boolean).join(' ').trim();
-      const hasReaction = chunk.some((tk) => tk.hasReaction);
-      if (!text && !hasReaction) continue;
-      const start = chunk[0].t;
-      const nextToken = timedTokens[i + groupSize];
-      const naturalEnd = nextToken ? nextToken.t - 0.03 : Math.min(evEnd, chunk[chunk.length - 1].t + 1.1);
-      const end = Math.max(start + 0.35, Math.min(start + 3.8, naturalEnd));
-      cues.push({ start, end, text, hasReaction });
+    // Kelompokkan kata secara alami berdasarkan jeda napas (>0.42d), tanda akhir kalimat ([.!?]), atau maks 4 kata!
+    let bucket = [];
+    const flushBucket = () => {
+      if (bucket.length === 0) return;
+      const text = bucket.map((w) => w.word).join(' ').trim();
+      // Buang sampah ASR YouTube seperti "wak wak wak wak" (kata berulang identik >= 3x)
+      const lowerWords = bucket.map((w) => w.word.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean);
+      const isAsrNoise =
+        lowerWords.length >= 3 &&
+        lowerWords.every((w) => w === lowerWords[0] && w.length <= 3);
+      if (text && !isAsrNoise) {
+        cues.push({
+          start: bucket[0].start,
+          end: Math.max(bucket[0].start + 0.25, bucket[bucket.length - 1].end),
+          text,
+          words: bucket.map((w) => ({ word: w.word, start: w.start, end: w.end })),
+          hasReaction: bucket.some((w) => w.hasReaction),
+        });
+      }
+      bucket = [];
+    };
+
+    for (let i = 0; i < wordObjs.length; i++) {
+      const cur = wordObjs[i];
+      const prev = bucket[bucket.length - 1];
+      const gap = prev ? cur.start - prev.end : 0;
+      if (bucket.length >= 4 || (bucket.length >= 1 && gap > 0.42)) {
+        flushBucket();
+      }
+      bucket.push(cur);
+      if (bucket.length >= 2 && /[.!?]$/.test(cur.word)) {
+        flushBucket();
+      }
     }
+    flushBucket();
   }
   return normalizeTimelineCues(cues);
 }
@@ -1711,29 +1745,61 @@ function findDistinctHeatmapPeaks(heatmap, minSeparationSec = 30) {
 }
 
 /**
- * Potong transkrip untuk 1 klip + pecah ke 2–4 kata + NORMALISASI KETAT ANTI-OVERLAP!
+ * Potong transkrip untuk 1 klip + pecah ke 2–4 kata + PERTAHANKAN words[] tOffsetMs asli + ANTI-OVERLAP!
  */
 export function sliceTranscriptForClip(transcript, startSec, endSec) {
   if (!Array.isArray(transcript) || transcript.length === 0) return [];
   const clipDur = Math.max(2, endSec - startSec);
   const inWindow = transcript
-    .filter((cue) => cue.end > startSec && cue.start < endSec && cue.text?.trim())
-    .map((cue) => ({
-      start: Math.max(0, cue.start - startSec),
-      end: Math.min(clipDur, cue.end - startSec),
-      text: cue.text.trim(),
-    }));
+    .filter((cue) => cue.end > startSec + 0.05 && cue.start < endSec - 0.05 && cue.text?.trim())
+    .map((cue) => {
+      const relWords = Array.isArray(cue.words)
+        ? cue.words
+            .map((w) => ({
+              word: String(w.word || '').trim(),
+              start: Math.max(0, Math.round((Number(w.start) - startSec) * 100) / 100),
+              end: Math.min(clipDur, Math.round((Number(w.end) - startSec) * 100) / 100),
+            }))
+            .filter((w) => w.word && w.end > w.start + 0.02 && w.start < clipDur)
+        : undefined;
+      return {
+        start: Math.max(0, cue.start - startSec),
+        end: Math.min(clipDur, cue.end - startSec),
+        text: cue.text.trim(),
+        words: relWords && relWords.length > 0 ? relWords : undefined,
+      };
+    });
 
   // Pastikan bebas overlap sebelum dipecah
   const normalized = normalizeTimelineCues(inWindow);
 
-  // Pecah baris panjang (> 4 kata) jadi potongan pendek 3 kata yang terurut rapi tanpa tumpang tindih!
+  // Pecah baris panjang (> 4 kata) jadi potongan pendek 3 kata terurut rapi sambil mempertahankan words[]!
   const chunked = [];
   let idCounter = 1;
   for (const cue of normalized) {
     const words = cue.text.split(/\s+/).filter(Boolean);
     if (words.length <= 4) {
-      chunked.push({ id: `sub_${idCounter++}`, start: cue.start, end: cue.end, text: cue.text });
+      chunked.push({
+        id: `sub_${idCounter++}`,
+        start: cue.start,
+        end: cue.end,
+        text: cue.text,
+        words: cue.words,
+      });
+      continue;
+    }
+    if (Array.isArray(cue.words) && cue.words.length === words.length) {
+      for (let i = 0; i < cue.words.length; i += 3) {
+        const grp = cue.words.slice(i, i + 3);
+        if (grp.length === 0) continue;
+        chunked.push({
+          id: `sub_${idCounter++}`,
+          start: grp[0].start,
+          end: Math.max(grp[0].start + 0.15, grp[grp.length - 1].end),
+          text: grp.map((g) => g.word).join(' '),
+          words: grp,
+        });
+      }
       continue;
     }
     const numParts = Math.ceil(words.length / 3);
@@ -1746,14 +1812,62 @@ export function sliceTranscriptForClip(transcript, startSec, endSec) {
       if (pEnd > pStart + 0.1) {
         chunked.push({
           id: `sub_${idCounter++}`,
-          start: Math.round(pStart * 10) / 10,
-          end: Math.round(pEnd * 10) / 10,
+          start: Math.round(pStart * 100) / 100,
+          end: Math.round(pEnd * 100) / 100,
           text: sliceWords.join(' '),
         });
       }
     }
   }
-  return normalizeTimelineCues(chunked).slice(0, 240);
+  return normalizeTimelineCues(chunked).slice(0, 260);
+}
+
+/**
+ * Otomatis menggeser start_sec & end_sec ke batas awal/akhir kalimat yang bersih (jeda >= 0.35d atau [.!?])
+ * agar klip TIDAK pernah mulai di tengah kata terakhir kalimat sebelumnya (misal "matang." / "ya.")!
+ */
+function snapClipBoundsToTranscript(transcript, rawStart, rawEnd, durationSec, minSec, maxSec) {
+  if (!Array.isArray(transcript) || transcript.length < 3) {
+    return { start: rawStart, end: rawEnd };
+  }
+  let bestStart = rawStart;
+  let bestStartDist = Infinity;
+  for (let i = 0; i < transcript.length; i++) {
+    const c = transcript[i];
+    if (c.start < rawStart - 3.5 || c.start > rawStart + 4.5) continue;
+    const prev = i > 0 ? transcript[i - 1] : null;
+    const isSentenceStart =
+      !prev || c.start - prev.end >= 0.32 || /[.!?]$/.test(String(prev.text || '').trim());
+    if (isSentenceStart) {
+      const dist = Math.abs(c.start - rawStart);
+      if (dist < bestStartDist) {
+        bestStartDist = dist;
+        bestStart = c.start;
+      }
+    }
+  }
+
+  let bestEnd = rawEnd;
+  let bestEndDist = Infinity;
+  for (let i = 0; i < transcript.length; i++) {
+    const c = transcript[i];
+    if (c.end < rawEnd - 4.0 || c.end > rawEnd + 4.5) continue;
+    const next = i + 1 < transcript.length ? transcript[i + 1] : null;
+    const isSentenceEnd =
+      !next || next.start - c.end >= 0.32 || /[.!?]$/.test(String(c.text || '').trim());
+    if (isSentenceEnd && c.end - bestStart >= minSec - 2 && c.end - bestStart <= maxSec + 10) {
+      const dist = Math.abs(c.end - rawEnd);
+      if (dist < bestEndDist) {
+        bestEndDist = dist;
+        bestEnd = c.end;
+      }
+    }
+  }
+
+  return {
+    start: Math.max(0, Math.round(bestStart * 10) / 10),
+    end: Math.min(durationSec, Math.max(bestStart + 8, Math.round(bestEnd * 10) / 10)),
+  };
 }
 
 /**
@@ -1851,13 +1965,15 @@ function getPresetEditConfig(presetName) {
   switch (presetName) {
     case 'podcast_pro':
       return {
-        cropMode: 'split',
+        // Default aman untuk semua podcast multi-cam (campuran 1-shot close-up + 2-shot lebar seperti Raditya Dika / Deddy):
+        // 9:16 Blur BG Penuh tidak pernah memotong wajah speaker di tengah! User tetap bisa 1-klik Split 2 / Close-Up di Studio.
+        cropMode: 'fit',
         subtitleStyle: 'podcast_clean',
         edit_config: {
           colorPreset: 'cinema',
           speed: 1,
           subScale: 1,
-          subPosition: 'middle',
+          subPosition: 'bottom',
           subOffsetSec: 0,
           highlightColor: 'white',
           karaokeMode: false,
@@ -2178,9 +2294,12 @@ ${transcriptDigest}`;
 
   const clips = items
     .map((item) => {
-      const s = Math.max(0, Math.min(durationSec - lenRange.minSec, Number(item.start_sec) || 0));
-      const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
-      const e = Math.min(durationSec, Math.max(s + lenRange.minSec, Math.min(s + lenRange.maxSec + 5, rawEnd)));
+      const rawS = Math.max(0, Math.min(durationSec - lenRange.minSec, Number(item.start_sec) || 0));
+      const rawEnd = Number(item.end_sec) || rawS + lenRange.targetSec;
+      const clampedE = Math.min(durationSec, Math.max(rawS + lenRange.minSec, Math.min(rawS + lenRange.maxSec + 5, rawEnd)));
+      const snapped = snapClipBoundsToTranscript(transcript, rawS, clampedE, durationSec, lenRange.minSec, lenRange.maxSec);
+      const s = snapped.start;
+      const e = snapped.end;
       const subs = sliceTranscriptForClip(transcript, s, e);
       const presetKey = ['podcast_pro', 'podcast_closeup', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
         ? item.edit_preset
@@ -3641,6 +3760,64 @@ async function buildTeaserPrependedSource({ inputPath, startSec, durationSec, al
   return tempOut;
 }
 
+/**
+ * Kalibrasi otomatis offset konstan antara subtitle (misal dari YouTube json3/vtt) dan gelombang suara aktual MP4.
+ * Hanya menggeser jika terdeteksi offset konsisten (median 0.14–1.10d dengan sebaran rapat <= 0.40d) pada >= 3 transisi jeda!
+ */
+async function autoCalibrateSubtitlesToAudio(inputPath, startSec, durationSec, subtitles) {
+  if (!Array.isArray(subtitles) || subtitles.length < 4 || durationSec < 4) return subtitles;
+  try {
+    const args = [];
+    if (startSec > 0) args.push('-ss', String(startSec.toFixed(3)));
+    args.push('-t', String(durationSec.toFixed(3)), '-i', inputPath, '-vn', '-af', 'silencedetect=noise=-28dB:d=0.22', '-f', 'null', '-');
+    const { stderr } = await runProcess(FFMPEG_BIN, args, { timeoutMs: 25000 });
+    const silEnds = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+    if (silEnds.length < 3) return subtitles;
+
+    // Cari baris subtitle yang muncul setelah jeda diam (>= 0.28s) lalu ukur jaraknya ke onset suara terdekat
+    const deltas = [];
+    for (let i = 1; i < subtitles.length; i++) {
+      const gap = Number(subtitles[i].start) - Number(subtitles[i - 1].end);
+      if (gap < 0.25) continue;
+      const subStart = Number(subtitles[i].start);
+      let bestDelta = Infinity;
+      for (const onset of silEnds) {
+        const d = onset - subStart;
+        if (Math.abs(d) < Math.abs(bestDelta)) bestDelta = d;
+      }
+      if (Math.abs(bestDelta) <= 1.2) {
+        deltas.push(bestDelta);
+      }
+    }
+    if (deltas.length < 3) return subtitles;
+    deltas.sort((a, b) => a - b);
+    const median = deltas[Math.floor(deltas.length / 2)];
+    const q1 = deltas[Math.floor(deltas.length * 0.25)];
+    const q3 = deltas[Math.floor(deltas.length * 0.75)];
+    const iqr = q3 - q1;
+
+    // Hanya geser jika sebaran sangat konsisten (iqr <= 0.38s) dan offset signifikan (0.14s..1.10s)
+    if (iqr <= 0.38 && Math.abs(median) >= 0.14 && Math.abs(median) <= 1.1) {
+      const shift = Math.round(median * 100) / 100;
+      return subtitles.map((s) => ({
+        ...s,
+        start: Math.max(0, Math.round((Number(s.start) + shift) * 100) / 100),
+        end: Math.min(durationSec, Math.max(0.1, Math.round((Number(s.end) + shift) * 100) / 100)),
+        words: Array.isArray(s.words)
+          ? s.words.map((wd) => ({
+              ...wd,
+              start: Math.max(0, Math.round((Number(wd.start) + shift) * 100) / 100),
+              end: Math.min(durationSec, Math.max(0.06, Math.round((Number(wd.end) + shift) * 100) / 100)),
+            }))
+          : undefined,
+      }));
+    }
+  } catch {
+    // abaikan jika gagal
+  }
+  return subtitles;
+}
+
 export async function renderClipVideo({
   clipId,
   inputPath,
@@ -3749,8 +3926,22 @@ export async function renderClipVideo({
 
     const outDuration = Math.max(0.8, rawDuration / speed);
 
+    // Kalibrasi akustik otomatis jika user tidak mengatur offset manual (subOffsetSec === 0) dan bukan hasil Whisper/VAD!
+    const manualOffsetSec = Math.max(-5, Math.min(5, Number(editConfig.subOffsetSec) || 0));
+    const alreadyAcousticAligned =
+      workingSubs.length > 0 &&
+      (String(workingSubs[0]?.id || '').startsWith('wh_') || String(workingSubs[0]?.id || '').startsWith('gm_'));
+    if (hasAudio && manualOffsetSec === 0 && !alreadyAcousticAligned && workingSubs.length >= 4 && !editConfig.removeSilence && !ht?.enabled) {
+      workingSubs = await autoCalibrateSubtitlesToAudio(
+        effectiveInput,
+        effectiveSliced ? 0 : safeStart,
+        rawDuration,
+        workingSubs
+      );
+    }
+
     // Sesuaikan timestamp subtitle dengan subOffsetSec + kecepatan video agar 100% sinkron!
-    const subOffsetSec = Math.max(-5, Math.min(5, Number(editConfig.subOffsetSec) || 0));
+    const subOffsetSec = manualOffsetSec;
     const speedSyncedSubs = workingSubs
       .map((s) => ({
         ...s,

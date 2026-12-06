@@ -1961,9 +1961,12 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       editConfig = {};
     }
 
-    // AUTO-TRANSKRIP SEBELUM RENDER: Jika subtitle masih kosong padahal gaya subtitle aktif,
-    // otomatis transkrip audio potongan klip lewat Groq Whisper / Gemini Audio agar hasil MP4 PASTI punya subtitle!
-    if (clip.subtitle_style !== 'none' && subtitles.length === 0) {
+    // AUTO-TRANSKRIP & AUTO-SINKRON SEBELUM RENDER:
+    // Jika subtitle masih kosong ATAU masih hasil analisa kasar (gem_sub_*), otomatis jalankan
+    // Groq Whisper / Acoustic VAD Sync pada audio MP4 potongan sebelum dibakar ke video agar 100% sinkron!
+    const hasOnlyCoarseSubs =
+      subtitles.length > 0 && subtitles.every((s) => String(s?.id || '').startsWith('gem_sub_'));
+    if (clip.subtitle_style !== 'none' && (subtitles.length === 0 || hasOnlyCoarseSubs)) {
       const groqKey =
         req.user.groq_api_key ||
         (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||

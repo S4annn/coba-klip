@@ -251,6 +251,7 @@ export function StudioPage() {
   const [reanalyzeEndMin, setReanalyzeEndMin] = useState('');
 
   const [whispering, setWhispering] = useState(false);
+  const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   const [translating, setTranslating] = useState(false);
   const [applyingAllStyle, setApplyingAllStyle] = useState(false);
   const [batchRenderProgress, setBatchRenderProgress] = useState<string | null>(null);
@@ -1066,6 +1067,31 @@ export function StudioPage() {
     if (!draft || draft.subtitles.length === 0) return false;
     return draft.subtitles.every((s) => String(s.id || '').startsWith('gem_sub_'));
   }, [draft?.subtitles]);
+
+  // AUTO-SINKRON OTOMATIS: Jika klip yang dibuka masih memakai subtitle kasar (gem_sub_*) atau kosong,
+  // otomatis jalankan penyelarasan audio AI di latar belakang tanpa perlu user menggeser slider manual!
+  useEffect(() => {
+    if (!draft || !project || !user?.has_ai_key || whispering || dirty) return;
+    if (draft.subtitle_style === 'none') return;
+    const needsAutoSync = hasCoarseSubtitles || (draft.subtitles.length === 0 && project.source_type === 'youtube');
+    if (!needsAutoSync) return;
+    if (autoSyncedIdsRef.current.has(draft.id)) return;
+    autoSyncedIdsRef.current.add(draft.id);
+
+    const targetId = draft.id;
+    setWhispering(true);
+    api
+      .post<{ clip: Clip; modelUsed?: string }>(`/api/clips/${targetId}/whisper`, { language: 'id' })
+      .then((res) => {
+        setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+        setDraft((prev) => (prev && prev.id === res.clip.id ? res.clip : prev));
+        showToast(`Subtitle diselaraskan otomatis (${res.modelUsed || 'Audio AI'}).`);
+      })
+      .catch(() => {
+        // Biarkan diam jika gagal agar tidak mengganggu preview
+      })
+      .finally(() => setWhispering(false));
+  }, [draft?.id, hasCoarseSubtitles, draft?.subtitles.length, draft?.subtitle_style, user?.has_ai_key]);
 
   const handleYoutubeDurationDetected = (realDur: number) => {
     if (!project || !Number.isFinite(realDur) || realDur <= 10) return;
