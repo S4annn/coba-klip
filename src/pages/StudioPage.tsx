@@ -746,9 +746,10 @@ export function StudioPage() {
     if (dirty && draft) {
       await handleSave();
     }
-    const targets = clips.filter((c) => c.status !== 'rendered');
+    const pending = clips.filter((c) => c.status !== 'rendered');
+    const targets = pending.length > 0 ? pending : clips;
     if (targets.length === 0) {
-      showToast('Semua klip sudah dirender menjadi MP4.');
+      showToast('Belum ada klip untuk dirender.');
       return;
     }
     setError('');
@@ -1360,7 +1361,7 @@ export function StudioPage() {
                   className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                 >
                   {batchRenderProgress ? <Loader2 className="h-3 w-3 animate-spin" /> : <Layers className="h-3 w-3 text-orange-400" />}
-                  {batchRenderProgress || 'Render Semua'}
+                  {batchRenderProgress || `Render Semua (${clips.filter((c) => c.status !== 'rendered').length || clips.length})`}
                 </button>
                 <button
                   type="button"
