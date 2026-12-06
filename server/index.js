@@ -30,6 +30,7 @@ import {
   extractYoutubeId,
   inspectYoutubeInstant,
   downloadYoutubeSlice,
+  downloadYoutubeAudioSlice,
   transcribeWithGroqWhisper,
   transcribeWithGeminiAudio,
   transcribeYoutubeClipWithGemini,
@@ -1768,16 +1769,31 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
 
     if (!inputPath && project.source_type === 'youtube' && project.source_url) {
       try {
-        tempSlicePath = path.join(UPLOADS_DIR, `wh_slice_${clip.id}_${Date.now()}.mp4`);
-        const sliced = await downloadYoutubeSlice(
+        // Unduh AUDIO SAJA (~1MB dalam 3d, 5x lebih cepat daripada unduh video 1080p!)
+        tempSlicePath = path.join(UPLOADS_DIR, `wh_aud_${clip.id}_${Date.now()}.m4a`);
+        const dlAud = await downloadYoutubeAudioSlice(
           project.source_url,
           tempSlicePath,
           clip.start_sec,
           clip.end_sec,
           req.user.yt_cookies || ''
         );
-        inputPath = sliced.outPath;
-        alreadySliced = sliced.alreadySliced;
+        if (dlAud && fs.existsSync(dlAud)) {
+          inputPath = dlAud;
+          alreadySliced = true;
+        } else {
+          // Fallback ke video slice jika audio-only gagal
+          tempSlicePath = path.join(UPLOADS_DIR, `wh_slice_${clip.id}_${Date.now()}.mp4`);
+          const sliced = await downloadYoutubeSlice(
+            project.source_url,
+            tempSlicePath,
+            clip.start_sec,
+            clip.end_sec,
+            req.user.yt_cookies || ''
+          );
+          inputPath = sliced.outPath;
+          alreadySliced = sliced.alreadySliced;
+        }
       } catch (dlErr) {
         // Jika yt-dlp dibatasi YouTube di lokal namun Gemini key tersedia, langsung pakai Gemini Direct YouTube STT!
         if (geminiKey) {

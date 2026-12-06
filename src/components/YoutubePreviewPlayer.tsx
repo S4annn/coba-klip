@@ -282,22 +282,21 @@ export function YoutubePreviewPlayer({
           ? '100%'
           : '50%';
 
-  const flipTransform = mirror ? ' scaleX(-1)' : '';
-
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
+    <div
+      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-transparent [contain:layout_paint]"
+      style={{
+        transform: mirror ? 'scaleX(-1)' : undefined,
+        transformOrigin: '50% 50%',
+      }}
+    >
       <div
         className={`pointer-events-none select-none transition-transform duration-150 ${
           cropMode === 'fit' ? 'aspect-video w-full overflow-hidden' : 'h-full w-full'
         }`}
         style={{
           filter: filterCss || undefined,
-          transform:
-            cropMode === 'fit'
-              ? mirror
-                ? 'scaleX(-1)'
-                : undefined
-              : `scale(${scaleFactor})${flipTransform}`,
+          transform: cropMode === 'fit' ? undefined : `scale(${scaleFactor})`,
           transformOrigin: cropMode === 'fit' ? '50% 50%' : `${originX} 50%`,
         }}
       >

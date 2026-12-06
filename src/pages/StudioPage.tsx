@@ -252,6 +252,8 @@ export function StudioPage() {
 
   const [whispering, setWhispering] = useState(false);
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
+  // Simpan salinan subtitle absolut (relatif ke awal video) per klip agar trim maju-mundur NON-DESTRUKTIF!
+  const absSubCacheRef = useRef<Record<string, SubtitleLine[]>>({});
   const [translating, setTranslating] = useState(false);
   const [applyingAllStyle, setApplyingAllStyle] = useState(false);
   const [batchRenderProgress, setBatchRenderProgress] = useState<string | null>(null);
@@ -286,9 +288,11 @@ export function StudioPage() {
         document.title = `${res.project.title.slice(0, 42)} · CobaKlip`;
         setClips(res.clips);
         if (res.clips.length > 0) {
-          setSelectedClipId(res.clips[0].id);
-          setDraft(res.clips[0]);
-          setCurrentTime(res.clips[0].start_sec);
+          // Pilih klip skor viral tertinggi (urutan #1 di daftar Skor) saat pertama kali membuka Studio!
+          const initialClip = [...res.clips].sort((a, b) => b.viral_score - a.viral_score)[0];
+          setSelectedClipId(initialClip.id);
+          setDraft(initialClip);
+          setCurrentTime(initialClip.start_sec);
         }
       })
       .catch((err: any) => setError(err.message || 'Gagal memuat proyek.'))
@@ -354,37 +358,64 @@ export function StudioPage() {
     setDirty(true);
   };
 
-  // Saat titik awal klip digeser, otomatis geser timing subtitle + words[] karaoke agar tidak pernah delay/lompat!
+  const cacheAbsSubtitles = (clipId: string, baseStartSec: number, subs: SubtitleLine[]) => {
+    absSubCacheRef.current[clipId] = subs.map((s) => ({
+      ...s,
+      start: Math.round((s.start + baseStartSec) * 100) / 100,
+      end: Math.round((s.end + baseStartSec) * 100) / 100,
+      words: Array.isArray(s.words)
+        ? s.words.map((w) => ({
+            ...w,
+            start: Math.round((w.start + baseStartSec) * 100) / 100,
+            end: Math.round((w.end + baseStartSec) * 100) / 100,
+          }))
+        : undefined,
+    }));
+  };
+
+  const projectAbsSubsToRange = (clipId: string, rangeStart: number, rangeEnd: number, fallbackSubs: SubtitleLine[], fallbackBase: number) => {
+    if (!absSubCacheRef.current[clipId]) {
+      cacheAbsSubtitles(clipId, fallbackBase, fallbackSubs);
+    }
+    const absList = absSubCacheRef.current[clipId] || [];
+    const newDur = Math.max(1, rangeEnd - rangeStart);
+    return absList
+      .filter((s) => s.end > rangeStart + 0.05 && s.start < rangeEnd - 0.05)
+      .map((s) => {
+        const nextS = Math.max(0, Math.round((s.start - rangeStart) * 100) / 100);
+        const nextE = Math.min(newDur, Math.round((s.end - rangeStart) * 100) / 100);
+        const shiftedWords = Array.isArray(s.words)
+          ? s.words
+              .map((w) => {
+                const ws = Math.max(nextS, Math.round((w.start - rangeStart) * 100) / 100);
+                const we = Math.min(nextE, Math.round((w.end - rangeStart) * 100) / 100);
+                return { ...w, start: ws, end: Math.max(ws + 0.04, we) };
+              })
+              .filter((w) => w.word && w.start < nextE)
+          : undefined;
+        return {
+          ...s,
+          start: nextS,
+          end: nextE,
+          words: shiftedWords && shiftedWords.length > 0 ? shiftedWords : undefined,
+        };
+      })
+      .filter((s) => s.end > s.start + 0.1 && s.start < newDur);
+  };
+
+  // Non-destruktif: geser Mulai / Selesai tidak menghapus permanen subtitle di luar rentang (otomatis kembali saat dilebarkan!)
   const updateClipStartSynced = (nextStartRaw: number) => {
     if (!draft) return;
     const nextStart = Math.max(0, Math.min(draft.end_sec - 1, Math.round(nextStartRaw * 10) / 10));
-    const delta = nextStart - draft.start_sec;
-    const newDur = Math.max(1, draft.end_sec - nextStart);
-    const shiftedSubs =
-      Math.abs(delta) > 0.01
-        ? draft.subtitles
-            .map((s) => {
-              const nextS = Math.max(0, Math.round((s.start - delta) * 100) / 100);
-              const nextE = Math.min(newDur, Math.round((s.end - delta) * 100) / 100);
-              const shiftedWords = Array.isArray(s.words)
-                ? s.words
-                    .map((w) => {
-                      const ws = Math.max(nextS, Math.round((w.start - delta) * 100) / 100);
-                      const we = Math.min(nextE, Math.round((w.end - delta) * 100) / 100);
-                      return { ...w, start: ws, end: Math.max(ws + 0.04, we) };
-                    })
-                    .filter((w) => w.word && w.start < nextE)
-                : undefined;
-              return {
-                ...s,
-                start: nextS,
-                end: nextE,
-                words: shiftedWords && shiftedWords.length > 0 ? shiftedWords : undefined,
-              };
-            })
-            .filter((s) => s.end > s.start + 0.1 && s.start < newDur)
-        : draft.subtitles;
+    const shiftedSubs = projectAbsSubsToRange(draft.id, nextStart, draft.end_sec, draft.subtitles, draft.start_sec);
     updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
+  };
+
+  const updateClipEndSynced = (nextEndRaw: number) => {
+    if (!draft || !project) return;
+    const nextEnd = Math.min(project.duration_sec, Math.max(draft.start_sec + 1, Math.round(nextEndRaw * 10) / 10));
+    const shiftedSubs = projectAbsSubsToRange(draft.id, draft.start_sec, nextEnd, draft.subtitles, draft.start_sec);
+    updateDraft({ end_sec: nextEnd, subtitles: shiftedSubs });
   };
 
   const resliceSubtitlesFromTranscript = () => {
@@ -417,6 +448,7 @@ export function StudioPage() {
       showToast('Tidak ada baris transkrip pada rentang detik ini.');
       return;
     }
+    delete absSubCacheRef.current[draft.id];
     updateDraft({ subtitles: sliced });
     updateEditConfig({ subOffsetSec: 0 });
     showToast(`${sliced.length} baris subtitle disinkronkan dari transkrip.`);
@@ -1030,6 +1062,7 @@ export function StudioPage() {
 
   const updateSubtitleLine = (idx: number, patch: Partial<SubtitleLine>) => {
     if (!draft) return;
+    delete absSubCacheRef.current[draft.id];
     updateDraft({
       subtitles: draft.subtitles.map((line, i) => (i === idx ? { ...line, ...patch } : line)),
     });
@@ -1037,6 +1070,7 @@ export function StudioPage() {
 
   const addSubtitleLine = () => {
     if (!draft) return;
+    delete absSubCacheRef.current[draft.id];
     const clipDur = Math.max(2, draft.end_sec - draft.start_sec);
     const lastEnd = draft.subtitles.length > 0 ? draft.subtitles[draft.subtitles.length - 1].end : 0;
     const nextStart = Math.min(clipDur - 0.5, Math.round(lastEnd * 10) / 10);
@@ -1056,6 +1090,7 @@ export function StudioPage() {
 
   const removeSubtitleLine = (idx: number) => {
     if (!draft) return;
+    delete absSubCacheRef.current[draft.id];
     updateDraft({ subtitles: draft.subtitles.filter((_, i) => i !== idx) });
   };
 
@@ -1139,7 +1174,7 @@ export function StudioPage() {
       return isVert ? (draft?.crop_mode === 'gaming_split' ? camRatioPct + 8 : draft?.crop_mode === 'fit' ? 39 : 26) : 20;
     }
     if (editCfg.subPosition === 'middle') {
-      return isVert ? (draft?.crop_mode === 'gaming_split' ? 62 : 51) : 50;
+      return isVert ? (draft?.crop_mode === 'gaming_split' ? 62 : draft?.crop_mode === 'split' ? 51 : 57) : 50;
     }
     if (!isVert) return 85;
     if (draft?.crop_mode === 'gaming_split') return 78;
@@ -1297,16 +1332,16 @@ export function StudioPage() {
         </div>
       )}
       {toast && (
-        <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-100 shadow-2xl backdrop-blur">
+        <div className="fixed left-1/2 top-16 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-100 shadow-2xl backdrop-blur">
           <Check className="h-3.5 w-3.5 text-emerald-400" />
           {toast}
         </div>
       )}
 
-      {/* 3-Pane Studio */}
-      <div className="grid flex-1 lg:grid-cols-12">
+      {/* 3-Pane Studio (desktop independent scroll agar top bar & viewport tidak tertutup saat scroll) */}
+      <div className="grid flex-1 lg:h-[calc(100vh-53px)] lg:grid-cols-12 lg:overflow-hidden">
         {/* LEFT: Clip Bin */}
-        <aside className="flex flex-col border-b border-zinc-800/80 bg-[#0B0B0D] lg:col-span-3 lg:border-b-0 lg:border-r">
+        <aside className="flex flex-col border-b border-zinc-800/80 bg-[#0B0B0D] lg:col-span-3 lg:h-full lg:overflow-hidden lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-2.5">
             <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[10px]">
               <button
@@ -1439,7 +1474,7 @@ export function StudioPage() {
             )}
           </div>
 
-          <div className="max-h-[260px] divide-y divide-zinc-800/60 overflow-y-auto lg:max-h-[calc(100vh-195px)]">
+          <div className="max-h-[260px] flex-1 divide-y divide-zinc-800/60 overflow-y-auto lg:max-h-none">
             {sortedClips.map((c, idx) => {
               const active = c.id === selectedClipId;
               return (
@@ -1504,7 +1539,7 @@ export function StudioPage() {
         </aside>
 
         {/* CENTER: Viewport & Timeline */}
-        <section className="flex flex-col justify-between bg-[#070709] p-4 sm:p-5 lg:col-span-5">
+        <section className="flex flex-col justify-between bg-[#070709] p-4 sm:p-5 lg:col-span-5 lg:h-full lg:overflow-y-auto">
           {!draft ? (
             <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
               Pilih atau buat klip baru.
@@ -1569,7 +1604,7 @@ export function StudioPage() {
               {/* Viewport */}
               <div className="flex flex-1 items-center justify-center py-2">
                 {viewMode === 'rendered' && draft.output_url ? (
-                  <div className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-black ${aspectClass}`}>
+                  <div className={`relative isolate w-full overflow-hidden rounded-xl border border-zinc-800 bg-black [contain:layout_paint] ${aspectClass}`}>
                     <video
                       key={draft.output_url}
                       src={draft.output_url}
@@ -1579,7 +1614,7 @@ export function StudioPage() {
                     />
                   </div>
                 ) : (
-                  <div className={`relative w-full overflow-hidden rounded-xl border border-zinc-800 bg-black ${aspectClass}`}>
+                  <div className={`relative isolate w-full overflow-hidden rounded-xl border border-zinc-800 bg-black [contain:layout_paint] ${aspectClass}`}>
                     {draft.crop_mode === 'fit' && (
                       <div className="pointer-events-none absolute inset-0 overflow-hidden">
                         {project.thumbnail_url ? (
@@ -1931,7 +1966,7 @@ export function StudioPage() {
                         type="button"
                         onClick={() => {
                           const nextEnd = Math.max(currentTime, draft.start_sec + 1);
-                          updateDraft({ end_sec: Math.min(project.duration_sec, Math.round(nextEnd * 10) / 10) });
+                          updateClipEndSynced(nextEnd);
                         }}
                         className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-300 hover:border-zinc-600"
                       >
@@ -1992,7 +2027,7 @@ export function StudioPage() {
                             project.duration_sec,
                             Math.max(draft.start_sec + 1, Number(e.target.value) || draft.start_sec + 1)
                           );
-                          updateDraft({ end_sec: v });
+                          updateClipEndSynced(v);
                         }}
                         className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-zinc-500"
                       />
@@ -2010,9 +2045,9 @@ export function StudioPage() {
                             key={sec}
                             type="button"
                             onClick={() =>
-                              updateDraft({
-                                end_sec: Math.min(project.duration_sec, Math.round((draft.start_sec + sec) * 10) / 10),
-                              })
+                              updateClipEndSynced(
+                                Math.min(project.duration_sec, Math.round((draft.start_sec + sec) * 10) / 10)
+                              )
                             }
                             className="rounded border border-zinc-800 bg-zinc-950 py-1 font-mono text-[10px] text-zinc-400 hover:border-zinc-600 hover:text-white"
                           >
@@ -2029,7 +2064,7 @@ export function StudioPage() {
         </section>
 
         {/* RIGHT: Pro Inspector (4 Tabs) */}
-        <aside className="flex flex-col border-t border-zinc-800/80 bg-[#0B0B0D] lg:col-span-4 lg:border-l lg:border-t-0">
+        <aside className="flex flex-col border-t border-zinc-800/80 bg-[#0B0B0D] lg:col-span-4 lg:h-full lg:overflow-hidden lg:border-l lg:border-t-0">
           <div className="grid grid-cols-4 border-b border-zinc-800/80 text-[11px]">
             {[
               { id: 'edit', label: 'Edit' },
@@ -2052,7 +2087,7 @@ export function StudioPage() {
             ))}
           </div>
 
-          <div className="max-h-[560px] flex-1 space-y-5 overflow-y-auto p-4 lg:max-h-[calc(100vh-105px)]">
+          <div className="max-h-[560px] flex-1 space-y-5 overflow-y-auto p-4 lg:max-h-none">
             {inspectorTab === 'edit' && draft && (
               <>
                 {/* Creator & Content AI Intelligence Card */}

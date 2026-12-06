@@ -3232,12 +3232,20 @@ ${linesText}`;
     const items = Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
     if (items.length === 0) throw new Error('Empty AI subtitle response');
     const cleaned = normalizeTimelineCues(
-      items.map((item, idx) => ({
-        id: `ai_sub_${idx + 1}`,
-        start: Number(item.start) || 0,
-        end: Number(item.end) || (Number(item.start) || 0) + 1.5,
-        text: cleanSubtitleDisplayText(item.text),
-      }))
+      items.map((item, idx) => {
+        const s = Math.max(0, Number(item.start) || 0);
+        const e = Math.max(s + 0.25, Number(item.end) || s + 1.5);
+        const txt = cleanSubtitleDisplayText(item.text);
+        const aligned = alignTextToAcousticBurst(txt, s, e, `ai_sub_${idx}`);
+        const rebuiltWords = aligned.flatMap((a) => a.words || []);
+        return {
+          id: `ai_sub_${idx + 1}`,
+          start: s,
+          end: e,
+          text: txt,
+          words: rebuiltWords.length > 0 ? rebuiltWords : undefined,
+        };
+      })
     );
     return cleaned.length > 0 ? cleaned : safeSubs;
   } catch (err) {
@@ -3282,12 +3290,18 @@ ${linesText}`;
   const translated = Array.isArray(parsed?.lines) ? parsed.lines : [];
   if (translated.length === 0) throw new Error('Respon terjemahan kosong dari AI.');
 
-  return safeSubs.map((s, idx) => ({
-    id: s.id || `tr_${idx + 1}`,
-    start: s.start,
-    end: s.end,
-    text: cleanSubtitleDisplayText(translated[idx] || s.text),
-  }));
+  return safeSubs.map((s, idx) => {
+    const txt = cleanSubtitleDisplayText(translated[idx] || s.text);
+    const aligned = alignTextToAcousticBurst(txt, s.start, s.end, `tr_${idx}`);
+    const rebuiltWords = aligned.flatMap((a) => a.words || []);
+    return {
+      id: s.id || `tr_${idx + 1}`,
+      start: s.start,
+      end: s.end,
+      text: txt,
+      words: rebuiltWords.length > 0 ? rebuiltWords : undefined,
+    };
+  });
 }
 
 export async function generateSocialCaptionWithAI({
@@ -3406,7 +3420,10 @@ function buildProClipperAssFile({
     subPos === 'top'
       ? Math.round(height * (isVertical ? (cropMode === 'gaming_split' ? camRatio + 0.08 : cropMode === 'fit' ? 0.39 : 0.26) : 0.2))
       : subPos === 'middle'
-        ? Math.round(height * (isVertical ? (cropMode === 'gaming_split' ? 0.62 : 0.51) : 0.5))
+        ? Math.round(
+            height *
+              (isVertical ? (cropMode === 'gaming_split' ? 0.62 : cropMode === 'split' ? 0.51 : 0.57) : 0.5)
+          )
         : isVertical
           ? cropMode === 'gaming_split'
             ? Math.round(height * 0.78)
