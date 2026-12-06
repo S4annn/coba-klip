@@ -523,6 +523,14 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                       ? 'Kirim Kode Verifikasi'
                       : 'Kirim Kode Reset'}
                 </button>
+                {mode === 'register' && (
+                  <p className="text-center text-[12px] leading-relaxed text-zinc-500">
+                    Dengan mendaftar, kamu menyetujui{' '}
+                    <Link to="/syarat" className="underline underline-offset-2 hover:text-zinc-900">Syarat &amp; Ketentuan</Link>{' '}
+                    dan{' '}
+                    <Link to="/privasi" className="underline underline-offset-2 hover:text-zinc-900">Kebijakan Privasi</Link>.
+                  </p>
+                )}
               </form>
             </>
           )}

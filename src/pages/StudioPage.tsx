@@ -1,6 +1,7 @@
+import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
+import { ChevronDown,
   ArrowLeft,
   Bookmark,
   Check,
@@ -71,8 +72,8 @@ const SMART_PRESETS: Array<{
 }> = [
   {
     id: 'podcast_pro',
-    label: 'Podcast Split 2',
-    sub: 'Atas-Bawah + Putih',
+    label: 'Podcast 2 orang',
+    sub: 'Atas-bawah, teks putih',
     patch: { aspect_ratio: '9:16', crop_mode: 'split', subtitle_style: 'podcast_clean', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -89,8 +90,8 @@ const SMART_PRESETS: Array<{
   },
   {
     id: 'podcast_closeup',
-    label: 'Podcast Viral',
-    sub: 'Auto-Track + Neon',
+    label: 'Podcast 1 bingkai',
+    sub: 'Ikuti pembicara',
     patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast_clean', enable_zoom: 0 },
     edit: {
       cameraStyle: 'auto_track',
@@ -108,8 +109,8 @@ const SMART_PRESETS: Array<{
   },
   {
     id: 'gaming_split',
-    label: 'Gaming Split',
-    sub: 'Facecam + Game',
+    label: 'Streaming game',
+    sub: 'Facecam + gameplay',
     patch: { aspect_ratio: '9:16', crop_mode: 'gaming_split', subtitle_style: 'hormozi', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -128,7 +129,7 @@ const SMART_PRESETS: Array<{
   {
     id: 'gaming_pov',
     label: 'Gaming / POV',
-    sub: 'Blur BG + Judul',
+    sub: 'Utuh + judul',
     patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'pov', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -144,8 +145,8 @@ const SMART_PRESETS: Array<{
   },
   {
     id: 'story_edukasi',
-    label: 'Edukasi / Story',
-    sub: 'Hook 3d + Bar',
+    label: 'Edukasi',
+    sub: 'Cuplikan pembuka + bar',
     patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'hormozi', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -162,8 +163,8 @@ const SMART_PRESETS: Array<{
   },
   {
     id: 'debat_opini',
-    label: 'Debat / Opini',
-    sub: 'Blur BG + Kinetic',
+    label: 'Debat / opini',
+    sub: 'Teks bergerak',
     patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'podcast', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -180,8 +181,8 @@ const SMART_PRESETS: Array<{
   },
   {
     id: 'raw_clean',
-    label: 'Raw Bersih',
-    sub: 'Tanpa Teks',
+    label: 'Polos',
+    sub: 'Tanpa teks',
     patch: { aspect_ratio: '4:3', crop_mode: 'center', subtitle_style: 'none', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
@@ -240,12 +241,54 @@ function faceXToPanPct(faceX: number, aspectRatio: Clip['aspect_ratio']): number
   return Math.max(0, Math.min(100, pan * 100));
 }
 
+
+/** Kelompok pengaturan yang bisa dibuka-tutup agar panel Edit tidak penuh sesak. */
+function Group({
+  title,
+  hint,
+  defaultOpen = true,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details open={defaultOpen} className="group/g rounded-xl border border-zinc-800 bg-zinc-900/40">
+      <summary className="flex cursor-pointer list-none items-start justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <span>
+          <span className="block text-[14px] font-semibold text-white">{title}</span>
+          {hint && <span className="mt-0.5 block text-[12px] leading-snug text-zinc-400">{hint}</span>}
+        </span>
+        <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500 transition-transform group-open/g:rotate-180" />
+      </summary>
+      <div className="space-y-5 border-t border-zinc-800 px-4 pb-4 pt-4">{children}</div>
+    </details>
+  );
+}
+
 export function StudioPage() {
   const { projectId } = useParams();
   const { user, setUser } = useAuth();
 
   const videoRef = useRef<HTMLVideoElement>(null);
 
+  const [showGuide, setShowGuide] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ck_studio_guide_done') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const closeGuide = () => {
+    setShowGuide(false);
+    try {
+      localStorage.setItem('ck_studio_guide_done', '1');
+    } catch {
+      // abaikan
+    }
+  };
   const [project, setProject] = useState<Project | null>(null);
   const [clips, setClips] = useState<Clip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
@@ -641,7 +684,7 @@ export function StudioPage() {
       setDraft(res.clip);
       setUser(res.user);
       setViewMode('rendered');
-      showToast(`Export MP4 selesai (-${res.creditCostMinutes} mnt kredit).`);
+      showToast(`MP4 selesai dirender (-${res.creditCostMinutes} mnt kredit).`);
     } catch (err: any) {
       setError(err.message || 'Gagal merender klip.');
     } finally {
@@ -1342,16 +1385,16 @@ export function StudioPage() {
           </Link>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="hidden font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500 md:inline">
+              <span className="hidden font-mono text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 md:inline">
                 CobaKlip
               </span>
               <span className="hidden text-zinc-700 md:inline">/</span>
               <h1 className="truncate text-sm font-medium text-white">{project.title}</h1>
-              <span className="hidden rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 sm:inline">
+              <span className="hidden rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500 sm:inline">
                 {formatDurationShort(project.duration_sec)}
               </span>
             </div>
-            <div className="font-mono text-[10px] text-zinc-500">
+            <div className="font-mono text-[11.5px] text-zinc-500">
               {project.channel_name ? `${project.channel_name} • ` : ''}
               {project.analysis?.content_type ? `${project.analysis.content_type} • ` : ''}
               Kredit {user?.credits_remaining.toFixed(1)} mnt
@@ -1405,7 +1448,7 @@ export function StudioPage() {
                 ) : (
                   <>
                     <Film className="h-3.5 w-3.5" />
-                    Export MP4
+                    Ekspor MP4
                   </>
                 )}
               </button>
@@ -1447,7 +1490,7 @@ export function StudioPage() {
         {/* LEFT: Clip Bin */}
         <aside className="flex flex-col border-b border-zinc-800/80 bg-[#121419] lg:col-span-3 lg:h-full lg:overflow-hidden lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-2.5">
-            <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[10px]">
+            <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[11.5px]">
               <button
                 type="button"
                 onClick={() => setSortBy('virality')}
@@ -1471,7 +1514,7 @@ export function StudioPage() {
             <button
               type="button"
               onClick={() => handleAddManualClip()}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 hover:text-white"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[12px] font-medium text-zinc-300 hover:bg-zinc-900 hover:text-white"
             >
               <Plus className="h-3 w-3" />
               Baru
@@ -1484,7 +1527,7 @@ export function StudioPage() {
               <select
                 value={reanalyzeFocus}
                 onChange={(e) => setReanalyzeFocus(e.target.value as any)}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-zinc-600"
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-[12px] text-zinc-200 outline-none focus:border-zinc-600"
               >
                 <option value="auto">Fokus: Otomatis</option>
                 <option value="funny">Fokus: Lucu</option>
@@ -1494,7 +1537,7 @@ export function StudioPage() {
               <select
                 value={reanalyzeLength}
                 onChange={(e) => setReanalyzeLength(e.target.value as any)}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-[11px] text-zinc-200 outline-none focus:border-zinc-600"
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-[12px] text-zinc-200 outline-none focus:border-zinc-600"
               >
                 <option value="auto">Durasi: Auto</option>
                 <option value="short">Durasi: &lt; 30 dtk</option>
@@ -1508,22 +1551,22 @@ export function StudioPage() {
                 type="text"
                 value={reanalyzePrompt}
                 onChange={(e) => setReanalyzePrompt(e.target.value)}
-                placeholder="Topik khusus (opsional)..."
-                className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-600"
+                placeholder="Cari topik tertentu (opsional)"
+                className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[12px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-600"
               />
               <button
                 type="button"
                 onClick={handleReanalyze}
                 disabled={reanalyzing}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-orange-500 disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-orange-600 px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-orange-500 disabled:opacity-40"
               >
                 <RefreshCw className={`h-3 w-3 ${reanalyzing ? 'animate-spin' : ''}`} />
-                Analisa
+                Cari ulang
               </button>
             </div>
             {/* Rentang Scan Menit (untuk livestream panjang) */}
-            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
-              <span className="shrink-0">Scan menit:</span>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-zinc-400">
+              <span className="shrink-0">Cari di menit:</span>
               <div className="flex items-center gap-1 font-mono">
                 <input
                   type="number"
@@ -1551,17 +1594,17 @@ export function StudioPage() {
                   type="button"
                   onClick={handleBatchRender}
                   disabled={Boolean(batchRenderProgress) || rendering}
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[12px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                 >
                   {batchRenderProgress ? <Loader2 className="h-3 w-3 animate-spin" /> : <Layers className="h-3 w-3 text-orange-400" />}
-                  {batchRenderProgress || `Render Semua (${clips.filter((c) => c.status !== 'rendered').length || clips.length})`}
+                  {batchRenderProgress || `Ekspor semua (${clips.filter((c) => c.status !== 'rendered').length || clips.length})`}
                 </button>
                 <button
                   type="button"
                   onClick={handleCompileRendered}
                   disabled={compiling || clips.filter((c) => c.status === 'rendered').length < 2}
                   title="Gabungkan klip yang sudah dirender menjadi 1 video kompilasi"
-                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[12px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                 >
                   {compiling ? <Loader2 className="h-3 w-3 animate-spin" /> : <Film className="h-3 w-3 text-orange-400" />}
                   Gabung ({clips.filter((c) => c.status === 'rendered').length})
@@ -1569,8 +1612,8 @@ export function StudioPage() {
               </div>
             )}
             {!user?.has_ai_key && (
-              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] text-amber-200">
-                <span>AI Director belum aktif (masih Mode Lokal).</span>
+              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[12px] text-amber-200">
+                <span>Pemilihan momen masih mode dasar. Tambahkan API key Gemini (gratis) supaya lebih akurat.</span>
                 <Link to="/pengaturan" className="shrink-0 font-medium underline hover:text-white">
                   Aktifkan
                 </Link>
@@ -1594,14 +1637,14 @@ export function StudioPage() {
                       <div className="truncate text-xs font-medium text-zinc-100">
                         {idx + 1}. {c.title}
                       </div>
-                      <div className="mt-1 font-mono text-[10.5px] text-zinc-500">
+                      <div className="mt-1 font-mono text-[12px] text-zinc-500">
                         {formatTimecode(c.start_sec)} → {formatTimecode(c.end_sec)} ({(c.end_sec - c.start_sec).toFixed(1)}s)
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-zinc-400">{c.viral_score}</span>
+                    <span className="shrink-0 font-mono text-[12px] text-zinc-400">{c.viral_score}</span>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between text-[10px]">
+                  <div className="mt-2 flex items-center justify-between text-[11.5px]">
                     <div className="flex items-center gap-1.5 font-mono text-zinc-500">
                       {c.category && (
                         <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300">
@@ -1650,8 +1693,33 @@ export function StudioPage() {
             </div>
           ) : (
             <>
+              {showGuide && (
+                <div className="mb-3 rounded-xl border border-orange-500/40 bg-orange-600/10 p-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="text-[14px] font-semibold text-white">Cara pakai Studio</div>
+                    <button
+                      type="button"
+                      onClick={closeGuide}
+                      className="rounded-md px-2 py-0.5 text-[12px] text-zinc-400 hover:bg-white/10 hover:text-white"
+                    >
+                      Mengerti
+                    </button>
+                  </div>
+                  <ol className="mt-2 grid gap-2 text-[13px] leading-snug text-zinc-300 sm:grid-cols-3">
+                    <li>
+                      <span className="font-semibold text-white">1. Pilih klip</span> di daftar kiri. Klip dengan skor tertinggi ada di atas.
+                    </li>
+                    <li>
+                      <span className="font-semibold text-white">2. Atur tampilan</span> di panel kanan. Mulai dari Gaya cepat, sisanya opsional.
+                    </li>
+                    <li>
+                      <span className="font-semibold text-white">3. Klik Ekspor MP4</span> di kanan atas, lalu unduh hasilnya.
+                    </li>
+                  </ol>
+                </div>
+              )}
               <div className="mb-3 flex items-center justify-between">
-                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[12px]">
                   <button
                     type="button"
                     onClick={() => setViewMode('edit')}
@@ -1675,7 +1743,7 @@ export function StudioPage() {
 
                 <div className="flex items-center gap-1.5">
                   {editCfg.speed !== 1 && (
-                    <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10px] text-zinc-300">
+                    <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11.5px] text-zinc-300">
                       {editCfg.speed}x
                     </span>
                   )}
@@ -1686,7 +1754,7 @@ export function StudioPage() {
                         onClick={handleAutoTrackFaces}
                         disabled={trackingFace}
                         title="Deteksi otomatis posisi wajah pembicara di setiap potongan kamera (Auto-Reframe AI)"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium transition disabled:opacity-50 ${
                           editCfg.cameraStyle === 'auto_track' && (editCfg.cameraKeyframes?.length || 0) > 0
                             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                             : 'border-orange-500/40 bg-orange-600/15 text-orange-300 hover:bg-orange-600/25'
@@ -1706,7 +1774,7 @@ export function StudioPage() {
                       onClick={handleWhisperTranscribe}
                       disabled={whispering}
                       title="Klip ini masih memakai subtitle analisa awal — klik untuk sinkron presisi per 10 detik"
-                      className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-600/15 px-2 py-1 text-[10.5px] font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-600/15 px-2 py-1 text-[12px] font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-50"
                     >
                       {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
                       {whispering ? 'Sinkronisasi...' : 'Sinkronkan Audio'}
@@ -1715,13 +1783,13 @@ export function StudioPage() {
                   <button
                     type="button"
                     onClick={() => setShowSafeZone((s) => !s)}
-                    className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
+                    className={`rounded-md border px-2.5 py-1 text-[12px] transition ${
                       showSafeZone
                         ? 'border-zinc-500 bg-zinc-800 text-white'
                         : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
                     }`}
                   >
-                    Zona aman
+                    Area tertutup tombol
                   </button>
                 </div>
               </div>
@@ -1846,11 +1914,11 @@ export function StudioPage() {
                     {draft.crop_mode === 'split' && draft.aspect_ratio === '9:16' && (
                       <div className="pointer-events-none absolute inset-0 z-15">
                         <div className="absolute inset-x-0 top-0 h-1/2 border-b-2 border-zinc-200/70 bg-black/5">
-                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-200">
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-200">
                             PEMBICARA KIRI (ATAS)
                           </span>
                         </div>
-                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
                           PEMBICARA KANAN (BAWAH)
                         </span>
                       </div>
@@ -1863,11 +1931,11 @@ export function StudioPage() {
                           className="absolute inset-x-0 top-0 border-b-2 border-orange-500/80 bg-orange-500/5"
                           style={{ height: `${camRatioPct}%` }}
                         >
-                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-orange-400">
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-orange-400">
                             FACECAM {camRatioPct}% • X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
                           </span>
                         </div>
-                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
                           GAMEPLAY {100 - camRatioPct}%
                         </span>
                       </div>
@@ -1875,14 +1943,14 @@ export function StudioPage() {
 
                     {/* Teaser Hook Indicator (posisi kanan bawah agar tidak menabrak FACECAM maupun Watermark) */}
                     {hookTeaser.enabled && (
-                      <div className="pointer-events-none absolute bottom-2 right-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white shadow">
+                      <div className="pointer-events-none absolute bottom-2 right-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[12px] font-bold text-white shadow">
                         + TEASER {hookTeaser.durationSec}d
                       </div>
                     )}
 
                     {/* Live Multi-Cam / Motion Badge */}
                     {liveCameraMode.label && (
-                      <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                      <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
                         {liveCameraMode.label}
                       </div>
                     )}
@@ -1906,7 +1974,7 @@ export function StudioPage() {
 
                     {editCfg.creatorHandle.trim() && (
                       <div
-                        className="pointer-events-none absolute inset-x-3 z-20 text-center text-[10.5px] font-black tracking-wide text-white/90"
+                        className="pointer-events-none absolute inset-x-3 z-20 text-center text-[12px] font-black tracking-wide text-white/90"
                         style={{
                           top:
                             draft.aspect_ratio === '9:16' || draft.aspect_ratio === '4:5'
@@ -1928,7 +1996,7 @@ export function StudioPage() {
                     )}
 
                     {user?.planDetails.watermark && (
-                      <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 font-mono text-[10px] text-white/60">
+                      <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 font-mono text-[11.5px] text-white/60">
                         CobaKlip.id
                       </div>
                     )}
@@ -2015,7 +2083,7 @@ export function StudioPage() {
 
                     {showSafeZone && (
                       <div className="pointer-events-none absolute inset-0 z-25">
-                        <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-dashed border-rose-500/70 bg-rose-500/15 px-2 pt-1 font-mono text-[9px] text-rose-300">
+                        <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-dashed border-rose-500/70 bg-rose-500/15 px-2 pt-1 font-mono text-[12px] text-rose-300">
                           AREA CAPTION TIKTOK/REELS
                         </div>
                         <div className="absolute bottom-[20%] right-0 top-[38%] w-[16%] border-l border-dashed border-rose-500/70 bg-rose-500/15" />
@@ -2026,7 +2094,7 @@ export function StudioPage() {
                       <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 p-5 text-center">
                         <Loader2 className="h-5 w-5 animate-spin text-white" />
                         <p className="mt-3 text-xs font-medium text-white">Merender MP4...</p>
-                        <p className="mt-1 font-mono text-[10px] text-zinc-400">
+                        <p className="mt-1 font-mono text-[11.5px] text-zinc-400">
                           {formatTimecode(draft.start_sec)}–{formatTimecode(draft.end_sec)}
                         </p>
                       </div>
@@ -2077,7 +2145,7 @@ export function StudioPage() {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                    <div className="flex items-center gap-1.5 font-mono text-[11.5px]">
                       <button
                         type="button"
                         onClick={() => {
@@ -2125,7 +2193,7 @@ export function StudioPage() {
 
                   <div className="grid grid-cols-3 gap-2 text-xs">
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] text-zinc-500">Mulai (dtk)</label>
+                      <label className="mb-1 block font-mono text-[11.5px] text-zinc-500">Mulai (dtk)</label>
                       <input
                         type="number"
                         step="0.5"
@@ -2141,7 +2209,7 @@ export function StudioPage() {
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] text-zinc-500">Selesai (dtk)</label>
+                      <label className="mb-1 block font-mono text-[11.5px] text-zinc-500">Selesai (dtk)</label>
                       <input
                         type="number"
                         step="0.5"
@@ -2159,7 +2227,7 @@ export function StudioPage() {
                       />
                     </div>
                     <div className="flex flex-col justify-end">
-                      <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                      <div className="mb-1 flex items-center justify-between font-mono text-[11.5px] text-zinc-500">
                         <span>Durasi</span>
                         <span className="text-zinc-200">
                           {effectiveDuration.toFixed(1)}d{editCfg.speed !== 1 ? ` (${editCfg.speed}x)` : ''}
@@ -2175,7 +2243,7 @@ export function StudioPage() {
                                 Math.min(project.duration_sec, Math.round((draft.start_sec + sec) * 10) / 10)
                               )
                             }
-                            className="rounded border border-zinc-800 bg-zinc-950 py-1 font-mono text-[10px] text-zinc-400 hover:border-zinc-600 hover:text-white"
+                            className="rounded border border-zinc-800 bg-zinc-950 py-1 font-mono text-[11.5px] text-zinc-400 hover:border-zinc-600 hover:text-white"
                           >
                             {sec}d
                           </button>
@@ -2191,12 +2259,12 @@ export function StudioPage() {
 
         {/* RIGHT: Pro Inspector (4 Tabs) */}
         <aside className="flex flex-col border-t border-zinc-800/80 bg-[#121419] lg:col-span-4 lg:h-full lg:overflow-hidden lg:border-l lg:border-t-0">
-          <div className="grid grid-cols-4 border-b border-zinc-800/80 text-[11px]">
+          <div className="grid grid-cols-4 border-b border-zinc-800/80 text-[13px]">
             {[
-              { id: 'edit', label: 'Edit' },
+              { id: 'edit', label: 'Tampilan' },
               { id: 'subtitles', label: `Subtitle (${draft?.subtitles.length || 0})` },
               { id: 'transcript', label: 'Transkrip' },
-              { id: 'publish', label: 'Posting' },
+              { id: 'publish', label: 'Caption' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -2213,9 +2281,10 @@ export function StudioPage() {
             ))}
           </div>
 
-          <div className="max-h-[560px] flex-1 space-y-5 overflow-y-auto p-4 lg:max-h-none">
+          <div className="max-h-[560px] flex-1 space-y-3 overflow-y-auto p-4 lg:max-h-none">
             {inspectorTab === 'edit' && draft && (
               <>
+                <Group title="Kenapa klip ini dipilih" hint="Ringkasan video dan seberapa kuat potongan ini." defaultOpen={true}>
                 {/* Creator & Content AI Intelligence Card */}
                 {project.analysis && (
                   <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5">
@@ -2225,35 +2294,35 @@ export function StudioPage() {
                           {project.analysis.creator_name || project.channel_name || 'Kreator Video'}
                         </div>
                         {project.analysis.content_type && (
-                          <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                          <div className="mt-0.5 font-mono text-[11.5px] text-zinc-400">
                             {project.analysis.content_type}
                           </div>
                         )}
                       </div>
                       {project.analysis.engine && (
-                        <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400">
+                        <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[12px] text-zinc-400">
                           {project.analysis.engine}
                         </span>
                       )}
                     </div>
 
                     {project.analysis.creator_style && (
-                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                      <p className="text-[12px] leading-relaxed text-zinc-400">
                         <span className="font-medium text-zinc-300">Gaya kreator:</span> {project.analysis.creator_style}
                       </p>
                     )}
                     {project.analysis.video_summary && (
-                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                      <p className="text-[12px] leading-relaxed text-zinc-400">
                         <span className="font-medium text-zinc-300">Isi video:</span> {project.analysis.video_summary}
                       </p>
                     )}
                     {project.analysis.clip_strategy && (
-                      <div className="border-t border-zinc-800/80 pt-2 text-[11px] leading-relaxed text-zinc-300">
+                      <div className="border-t border-zinc-800/80 pt-2 text-[12px] leading-relaxed text-zinc-300">
                         <span className="font-medium text-white">Strategi klip AI:</span> {project.analysis.clip_strategy}
                       </div>
                     )}
                     {project.analysis.ai_error && (
-                      <div className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[10.5px] leading-relaxed text-amber-200">
+                      <div className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[12px] leading-relaxed text-amber-200">
                         <span className="font-medium">Catatan AI:</span> {project.analysis.ai_error}{' '}
                         <Link to="/pengaturan" className="underline hover:text-white">
                           Cek Pengaturan AI
@@ -2266,17 +2335,17 @@ export function StudioPage() {
                 {/* Score Breakdown */}
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-zinc-300">Skor Analisa</span>
+                    <span className="font-medium text-zinc-300">Skor momen</span>
                     <span className="font-mono font-semibold text-white">{draft.viral_score}/100</span>
                   </div>
                   <div className="mt-2.5 grid grid-cols-3 gap-2">
                     {[
-                      { label: 'Hook', val: breakdown.hook },
-                      { label: 'Retensi', val: breakdown.retention },
-                      { label: 'Share', val: breakdown.shareability },
+                      { label: 'Pembuka', val: breakdown.hook },
+                      { label: 'Ditonton habis', val: breakdown.retention },
+                      { label: 'Dibagikan', val: breakdown.shareability },
                     ].map((m) => (
                       <div key={m.label}>
-                        <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                        <div className="flex justify-between font-mono text-[11.5px] text-zinc-500">
                           <span>{m.label}</span>
                           <span className="text-zinc-300">{m.val}</span>
                         </div>
@@ -2287,16 +2356,17 @@ export function StudioPage() {
                     ))}
                   </div>
                   {draft.viral_reason && (
-                    <p className="mt-2.5 border-t border-zinc-800/80 pt-2 text-[11px] leading-relaxed text-zinc-400">
+                    <p className="mt-2.5 border-t border-zinc-800/80 pt-2 text-[12px] leading-relaxed text-zinc-400">
                       {draft.viral_reason}
                     </p>
                   )}
                 </div>
+                </Group>
 
+                <Group title="Gaya cepat" hint="Satu klik mengatur bingkai, subtitle, dan warna sesuai jenis konten." defaultOpen={true}>
                 {/* 1-Klik Smart Edit Presets */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Smart Edit Preset (1 klik sesuai konten)</label>
-                  <div className="grid grid-cols-2 gap-1.5">
+                                    <div className="grid grid-cols-2 gap-1.5">
                     {SMART_PRESETS.map((pr) => (
                       <button
                         key={pr.id}
@@ -2305,12 +2375,14 @@ export function StudioPage() {
                         className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-left transition last:odd:col-span-2 hover:border-zinc-500 hover:bg-zinc-900"
                       >
                         <div className="text-xs font-medium text-zinc-100">{pr.label}</div>
-                        <div className="font-mono text-[10px] text-zinc-500">{pr.sub}</div>
+                        <div className="font-mono text-[11.5px] text-zinc-500">{pr.sub}</div>
                       </button>
                     ))}
                   </div>
                 </div>
+                </Group>
 
+                <Group title="Judul" hint="Teks yang muncul di atas video." defaultOpen={true}>
                 {/* Titles */}
                 <div className="space-y-3">
                   <div>
@@ -2325,11 +2397,11 @@ export function StudioPage() {
                   <div>
                     <div className="mb-1 flex items-center justify-between">
                       <label className="text-xs text-zinc-400">Judul atas video</label>
-                      <div className="flex gap-1 text-[10px]">
+                      <div className="flex gap-1 text-[11.5px]">
                         {[
-                          { id: 'full', label: 'Penuh' },
-                          { id: 'hook3s', label: 'Hook 3d' },
-                          { id: 'hidden', label: 'Off' },
+                          { id: 'full', label: 'Selalu' },
+                          { id: 'hook3s', label: '3 detik awal' },
+                          { id: 'hidden', label: 'Sembunyi' },
                         ].map((tm) => (
                           <button
                             key={tm.id}
@@ -2360,10 +2432,12 @@ export function StudioPage() {
                     />
                   </div>
                 </div>
+                </Group>
 
+                <Group title="Bingkai & kamera" hint="Ukuran video, bagian gambar yang ditampilkan, dan gerakan kamera." defaultOpen={true}>
                 {/* Gerakan Kamera & Active-Speaker Tracking */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Kamera & pelacakan pembicara</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera</label>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
@@ -2384,23 +2458,23 @@ export function StudioPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 text-xs font-semibold">
                           <Focus className="h-3.5 w-3.5 text-orange-400" />
-                          Auto-Track Wajah Pembicara AI
+                          Ikuti wajah pembicara otomatis
                         </div>
-                        <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
-                          Otomatis kunci wajah speaker di 2-shot, wide & close-up
+                        <div className="mt-0.5 font-mono text-[11.5px] text-zinc-400">
+                          AI menggeser bingkai ke orang yang sedang bicara
                         </div>
                       </div>
                       {(editCfg.cameraKeyframes?.length || 0) > 0 && (
-                        <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-300">
+                        <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[12px] font-medium text-emerald-300">
                           {editCfg.cameraKeyframes?.length} shot
                         </span>
                       )}
                     </button>
                     {[
-                      { id: 'static', label: 'Statis', sub: 'Stabil tanpa zoom' },
-                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Bergantian kiri-kanan' },
-                      { id: 'punch_zoom', label: 'Punch-In Halus', sub: 'Zoom ringan 1.06x' },
-                      { id: 'ken_burns', label: 'Slow Zoom', sub: 'Sinematik 1→1.07x' },
+                      { id: 'static', label: 'Diam', sub: 'Tanpa gerakan' },
+                      { id: 'auto_podcast', label: 'Ganti-ganti orang', sub: 'Pindah kiri–kanan' },
+                      { id: 'punch_zoom', label: 'Zoom saat penting', sub: 'Mendekat sedikit' },
+                      { id: 'ken_burns', label: 'Zoom pelan', sub: 'Mendekat perlahan' },
                     ].map((cam) => {
                       const activeCam = (editCfg.cameraStyle || 'static') === cam.id;
                       return (
@@ -2418,7 +2492,7 @@ export function StudioPage() {
                           }`}
                         >
                           <div className="text-xs font-medium">{cam.label}</div>
-                          <div className="font-mono text-[10px] text-zinc-500">{cam.sub}</div>
+                          <div className="font-mono text-[11.5px] text-zinc-500">{cam.sub}</div>
                         </button>
                       );
                     })}
@@ -2428,12 +2502,12 @@ export function StudioPage() {
                     <div className="mt-2 rounded-lg border border-orange-500/30 bg-zinc-950 p-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-[11px] font-medium text-zinc-200">
+                          <div className="text-[12px] font-medium text-zinc-200">
                             {(editCfg.cameraKeyframes?.length || 0) > 0
                               ? `${editCfg.cameraKeyframes?.length} shot wajah sudah dilacak`
                               : 'Belum ada data pelacakan wajah'}
                           </div>
-                          <div className="text-[10px] text-zinc-500">
+                          <div className="text-[11.5px] text-zinc-500">
                             {(editCfg.cameraKeyframes?.length || 0) > 0
                               ? 'Preview & Render MP4 otomatis mengikuti pembicara aktif.'
                               : 'Klik tombol di kanan untuk preview langsung (atau otomatis saat Render).'}
@@ -2443,7 +2517,7 @@ export function StudioPage() {
                           type="button"
                           onClick={handleAutoTrackFaces}
                           disabled={trackingFace}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
                         >
                           {trackingFace ? <Loader2 className="h-3 w-3 animate-spin" /> : <Focus className="h-3 w-3" />}
                           {trackingFace
@@ -2459,7 +2533,7 @@ export function StudioPage() {
 
                 {/* Aspect Ratio */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Rasio aspek</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Ukuran video</label>
                   <div className="grid grid-cols-3 gap-1.5">
                     {[
                       { id: '9:16', label: '9:16', sub: 'Vertikal' },
@@ -2479,7 +2553,7 @@ export function StudioPage() {
                         }`}
                       >
                         <div className="font-mono text-xs font-medium">{ar.label}</div>
-                        <div className="text-[10px] text-zinc-500">{ar.sub}</div>
+                        <div className="text-[11.5px] text-zinc-500">{ar.sub}</div>
                       </button>
                     ))}
                   </div>
@@ -2487,15 +2561,15 @@ export function StudioPage() {
 
                 {/* Layout Frame */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Layout frame</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Bagian gambar yang ditampilkan</label>
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
-                      { id: 'fit', label: 'Blur BG penuh' },
-                      { id: 'gaming_split', label: 'Gaming Split (Cam+Game)' },
-                      { id: 'center', label: 'Crop tengah' },
-                      { id: 'split', label: 'Split 2 pembicara' },
-                      { id: 'left', label: 'Fokus kiri' },
-                      { id: 'right', label: 'Fokus kanan' },
+                      { id: 'fit', label: 'Utuh + latar blur' },
+                      { id: 'gaming_split', label: 'Facecam atas, game bawah' },
+                      { id: 'center', label: 'Potong tengah' },
+                      { id: 'split', label: '2 orang atas-bawah' },
+                      { id: 'left', label: 'Potong kiri' },
+                      { id: 'right', label: 'Potong kanan' },
                     ].map((cm) => (
                       <button
                         key={cm.id}
@@ -2521,7 +2595,7 @@ export function StudioPage() {
                   {(draft.crop_mode === 'center' || draft.crop_mode === 'left' || draft.crop_mode === 'right') &&
                     draft.aspect_ratio !== '16:9' && (
                       <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
-                        <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <div className="mb-1 flex items-center justify-between text-[12px]">
                           <span className="text-zinc-400">
                             {autoTrackLive ? 'Posisi kamera (Auto-Track AI aktif)' : 'Geser fokus kamera (Kiri ↔ Kanan)'}
                           </span>
@@ -2541,7 +2615,7 @@ export function StudioPage() {
                           }
                           className="w-full accent-orange-500"
                         />
-                        <div className="mt-0.5 flex justify-between font-mono text-[9.5px] text-zinc-500">
+                        <div className="mt-0.5 flex justify-between font-mono text-[12px] text-zinc-500">
                           <span>Kiri (0%)</span>
                           <span>Tengah (50%)</span>
                           <span>Kanan (100%)</span>
@@ -2553,13 +2627,13 @@ export function StudioPage() {
                   {draft.crop_mode === 'gaming_split' && (
                     <div className="mt-2.5 space-y-2.5 rounded-lg border border-orange-500/30 bg-zinc-950 p-3">
                       <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-orange-400">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-orange-400">
                           <Gamepad2 className="h-3.5 w-3.5" />
                           Posisi Facecam di Video Asli
                         </span>
-                        <span className="font-mono text-[10px] text-zinc-400">Cam {camRatioPct}%</span>
+                        <span className="font-mono text-[11.5px] text-zinc-400">Cam {camRatioPct}%</span>
                       </div>
-                      <div className="grid grid-cols-4 gap-1 text-[10px]">
+                      <div className="grid grid-cols-4 gap-1 text-[11.5px]">
                         {[
                           { label: 'Kanan Bwh', box: { x: 0.72, y: 0.66, w: 0.26, h: 0.3 } },
                           { label: 'Kiri Bwh', box: { x: 0.02, y: 0.66, w: 0.26, h: 0.3 } },
@@ -2576,7 +2650,7 @@ export function StudioPage() {
                           </button>
                         ))}
                       </div>
-                      <div className="grid grid-cols-2 gap-2 font-mono text-[10px] text-zinc-400">
+                      <div className="grid grid-cols-2 gap-2 font-mono text-[11.5px] text-zinc-400">
                         <label className="space-y-1">
                           <div className="flex justify-between">
                             <span>X (Kiri-Kanan)</span>
@@ -2639,7 +2713,9 @@ export function StudioPage() {
                     </div>
                   )}
                 </div>
+                </Group>
 
+                <Group title="Tampilan subtitle" hint="Gaya huruf, warna sorotan, ukuran, dan posisi." defaultOpen={false}>
                 {/* Subtitle Style + Color + Scale + Position */}
                 <div className="space-y-3">
                   <div>
@@ -2673,7 +2749,7 @@ export function StudioPage() {
                   {draft.subtitle_style !== 'none' && (
                     <div className="space-y-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] text-zinc-400">Warna sorotan</span>
+                        <span className="text-[12px] text-zinc-400">Warna sorotan</span>
                         <div className="flex items-center gap-1.5">
                           {(Object.keys(HIGHLIGHT_HEX) as EditConfig['highlightColor'][]).map((col) => (
                             <button
@@ -2692,7 +2768,7 @@ export function StudioPage() {
 
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <span className="mb-1 block text-[11px] text-zinc-500">Ukuran teks</span>
+                          <span className="mb-1 block text-[12px] text-zinc-500">Ukuran teks</span>
                           <div className="grid grid-cols-3 gap-1">
                             {[
                               { val: 0.85, label: 'S' },
@@ -2703,7 +2779,7 @@ export function StudioPage() {
                                 key={s.label}
                                 type="button"
                                 onClick={() => updateEditConfig({ subScale: s.val })}
-                                className={`rounded border py-1 font-mono text-[10px] transition ${
+                                className={`rounded border py-1 font-mono text-[11.5px] transition ${
                                   Math.abs((editCfg.subScale || 1) - s.val) < 0.05
                                     ? 'border-white bg-zinc-800 text-white'
                                     : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
@@ -2716,7 +2792,7 @@ export function StudioPage() {
                         </div>
 
                         <div>
-                          <span className="mb-1 block text-[11px] text-zinc-500">Posisi subtitle</span>
+                          <span className="mb-1 block text-[12px] text-zinc-500">Posisi subtitle</span>
                           <div className="grid grid-cols-3 gap-1">
                             {[
                               { id: 'top', label: 'Atas' },
@@ -2727,7 +2803,7 @@ export function StudioPage() {
                                 key={p.id}
                                 type="button"
                                 onClick={() => updateEditConfig({ subPosition: p.id as EditConfig['subPosition'] })}
-                                className={`rounded border py-1 text-[10px] transition ${
+                                className={`rounded border py-1 text-[11.5px] transition ${
                                   editCfg.subPosition === p.id
                                     ? 'border-white bg-zinc-800 text-white'
                                     : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
@@ -2742,10 +2818,12 @@ export function StudioPage() {
                     </div>
                   )}
                 </div>
+                </Group>
 
+                <Group title="Warna, tempo & efek" hint="Filter warna, kecepatan, nama akun, dan efek tambahan." defaultOpen={false}>
                 {/* Color Grading Preset */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Color grading</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Filter warna</label>
                   <div className="grid grid-cols-5 gap-1">
                     {[
                       { id: 'natural', label: 'Natural' },
@@ -2758,7 +2836,7 @@ export function StudioPage() {
                         key={cp.id}
                         type="button"
                         onClick={() => updateEditConfig({ colorPreset: cp.id as EditConfig['colorPreset'] })}
-                        className={`rounded-md border py-1.5 text-[11px] font-medium transition ${
+                        className={`rounded-md border py-1.5 text-[12px] font-medium transition ${
                           editCfg.colorPreset === cp.id
                             ? 'border-white bg-zinc-900 text-white'
                             : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
@@ -2772,14 +2850,14 @@ export function StudioPage() {
 
                 {/* Playback Speed */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Kecepatan klip</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Kecepatan putar</label>
                   <div className="grid grid-cols-5 gap-1">
                     {[0.9, 1, 1.08, 1.15, 1.25].map((sp) => (
                       <button
                         key={sp}
                         type="button"
                         onClick={() => updateEditConfig({ speed: sp })}
-                        className={`rounded-md border py-1.5 font-mono text-[11px] transition ${
+                        className={`rounded-md border py-1.5 font-mono text-[12px] transition ${
                           Math.abs((editCfg.speed || 1) - sp) < 0.01
                             ? 'border-white bg-zinc-900 text-white'
                             : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
@@ -2793,7 +2871,7 @@ export function StudioPage() {
 
                 {/* Creator Handle / Top CTA Header */}
                 <div>
-                  <label className="mb-1 block text-xs text-zinc-400">Handle kreator / Header CTA atas</label>
+                  <label className="mb-1 block text-xs text-zinc-400">Nama akun kamu (tampil di video)</label>
                   <input
                     type="text"
                     value={editCfg.creatorHandle}
@@ -2805,9 +2883,9 @@ export function StudioPage() {
 
                 {/* Efek Visual & Finishing Studio */}
                 <div className="space-y-1.5">
-                  <label className="mb-1 block text-xs text-zinc-400">Efek visual & audio</label>
+                  <label className="mb-1 block text-xs text-zinc-400">Efek tambahan</label>
                   <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
-                    <span className="text-zinc-300">Vignette sinematik (tepi gelap)</span>
+                    <span className="text-zinc-300">Tepi gelap (vignette)</span>
                     <input
                       type="checkbox"
                       checked={Boolean(editCfg.vignette)}
@@ -2816,7 +2894,7 @@ export function StudioPage() {
                     />
                   </label>
                   <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
-                    <span className="text-zinc-300">Progress bar retensi (atas)</span>
+                    <span className="text-zinc-300">Bar durasi di atas video</span>
                     <input
                       type="checkbox"
                       checked={Boolean(editCfg.progressBar)}
@@ -2825,7 +2903,7 @@ export function StudioPage() {
                     />
                   </label>
                   <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
-                    <span className="text-zinc-300">Letterbox cinema (2.35:1)</span>
+                    <span className="text-zinc-300">Garis hitam ala film</span>
                     <input
                       type="checkbox"
                       checked={Boolean(editCfg.letterbox)}
@@ -2868,7 +2946,7 @@ export function StudioPage() {
                         <Scissors className="h-3.5 w-3.5 text-orange-400" />
                         Magic Cut (Hapus Jeda Diam)
                       </div>
-                      <div className="text-[10px] text-zinc-500">Buang jeda hening &gt;0.65d saat export MP4</div>
+                      <div className="text-[11.5px] text-zinc-500">Buang jeda hening &gt;0.65d saat export MP4</div>
                     </div>
                     <input
                       type="checkbox"
@@ -2883,7 +2961,7 @@ export function StudioPage() {
                     <label className="flex cursor-pointer items-center justify-between text-xs">
                       <div>
                         <div className="font-medium text-zinc-200">Teaser Hook 3–5d di Depan</div>
-                        <div className="text-[10px] text-zinc-500">Taruh cuplikan klimaks di detik 00:00</div>
+                        <div className="text-[11.5px] text-zinc-500">Taruh cuplikan klimaks di detik 00:00</div>
                       </div>
                       <input
                         type="checkbox"
@@ -2901,7 +2979,7 @@ export function StudioPage() {
                       />
                     </label>
                     {hookTeaser.enabled && (
-                      <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-2.5 font-mono text-[10px]">
+                      <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-2.5 font-mono text-[11.5px]">
                         <div>
                           <span className="mb-1 block text-zinc-500">Ambil dari dtk</span>
                           <input
@@ -2935,6 +3013,7 @@ export function StudioPage() {
                     )}
                   </div>
                 </div>
+                </Group>
 
                 {/* Terapkan ke Semua Klip + Brand Kit Tersimpan */}
                 <div className="space-y-2.5 border-t border-zinc-800 pt-4">
@@ -2945,11 +3024,11 @@ export function StudioPage() {
                     className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-orange-500/40 bg-orange-600/15 py-2 text-xs font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-40"
                   >
                     {applyingAllStyle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Layers className="h-3.5 w-3.5" />}
-                    Terapkan Gaya ini ke Semua Klip ({clips.length})
+                    Pakai pengaturan ini di semua klip ({clips.length})
                   </button>
 
                   <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                    <div className="mb-2 flex items-center gap-1.5 text-[12px] font-medium text-zinc-300">
                       <Bookmark className="h-3.5 w-3.5 text-orange-400" />
                       Brand Kit Tersimpan
                     </div>
@@ -2959,13 +3038,13 @@ export function StudioPage() {
                         value={brandKitName}
                         onChange={(e) => setBrandKitName(e.target.value)}
                         placeholder="Nama template channel..."
-                        className="flex-1 rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                        className="flex-1 rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[12px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                       />
                       <button
                         type="button"
                         onClick={handleSaveBrandKit}
                         disabled={savingBrandKit || !brandKitName.trim()}
-                        className="rounded bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+                        className="rounded bg-zinc-800 px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
                       >
                         Simpan
                       </button>
@@ -2975,7 +3054,7 @@ export function StudioPage() {
                         {(user?.brand_kits || []).map((kit) => (
                           <div
                             key={kit.id}
-                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1 text-[10.5px] text-zinc-300"
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1 text-[12px] text-zinc-300"
                           >
                             <button
                               type="button"
@@ -3004,13 +3083,13 @@ export function StudioPage() {
             {inspectorTab === 'subtitles' && draft && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] text-zinc-500">0.0 – {clipDuration.toFixed(1)} dtk</span>
+                  <span className="font-mono text-[11.5px] text-zinc-500">0.0 – {clipDuration.toFixed(1)} dtk</span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {project.transcript && project.transcript.length > 0 && (
                       <button
                         type="button"
                         onClick={resliceSubtitlesFromTranscript}
-                        className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white"
+                        className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[12px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white"
                       >
                         Dari Transkrip
                       </button>
@@ -3019,7 +3098,7 @@ export function StudioPage() {
                       type="button"
                       onClick={handlePolishSubtitles}
                       disabled={polishingSubs || draft.subtitles.length === 0}
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[12px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                     >
                       {polishingSubs && <Loader2 className="h-3 w-3 animate-spin" />}
                       Rapikan AI
@@ -3027,7 +3106,7 @@ export function StudioPage() {
                     <button
                       type="button"
                       onClick={addSubtitleLine}
-                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200"
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[12px] font-medium text-zinc-950 hover:bg-zinc-200"
                     >
                       <Plus className="h-3 w-3" />
                       Baris
@@ -3042,7 +3121,7 @@ export function StudioPage() {
                       type="button"
                       onClick={handleWhisperTranscribe}
                       disabled={whispering}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
                     >
                       {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
                       Transkrip Audio AI
@@ -3052,7 +3131,7 @@ export function StudioPage() {
                       onClick={() => handleTranslateSubtitles('en')}
                       disabled={translating || draft.subtitles.length === 0}
                       title="Terjemahkan subtitle ke Bahasa Inggris"
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[12px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                     >
                       <Globe className="h-3 w-3" />
                       → EN
@@ -3062,12 +3141,12 @@ export function StudioPage() {
                       onClick={() => handleTranslateSubtitles('id')}
                       disabled={translating || draft.subtitles.length === 0}
                       title="Terjemahkan subtitle ke Bahasa Indonesia"
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[12px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                     >
                       → ID
                     </button>
                   </div>
-                  <label className="flex cursor-pointer items-center justify-between pt-1 text-[11px]">
+                  <label className="flex cursor-pointer items-center justify-between pt-1 text-[12px]">
                     <span className="text-zinc-300">Animasi Karaoke per Kata (menyala ikut suara)</span>
                     <input
                       type="checkbox"
@@ -3080,7 +3159,7 @@ export function StudioPage() {
 
                 {/* Sinkronisasi Timing Subtitle (Atasi delay ±0.05d real-time saat preview!) */}
                 <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center justify-between text-[12px]">
                     <span className="text-zinc-300">Sinkronisasi timing subtitle</span>
                     <span className="font-mono text-orange-400">
                       {(editCfg.subOffsetSec || 0) > 0 ? '+' : ''}
@@ -3096,11 +3175,11 @@ export function StudioPage() {
                     onChange={(e) => updateEditConfig({ subOffsetSec: Math.round(Number(e.target.value) * 100) / 100 })}
                     className="w-full accent-orange-500"
                   />
-                  <div className="flex items-center justify-between text-[9.5px] text-zinc-500">
+                  <div className="flex items-center justify-between text-[12px] text-zinc-500">
                     <span>← Teks telat? Geser kiri (-)</span>
                     <span>Teks terlalu cepat? Kanan (+) →</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1 font-mono text-[10px]">
+                  <div className="grid grid-cols-5 gap-1 font-mono text-[11.5px]">
                     {[
                       { label: '-0.5d', delta: -0.5 },
                       { label: '-0.1d', delta: -0.1 },
@@ -3144,7 +3223,7 @@ export function StudioPage() {
                   draft.subtitles.map((line, idx) => (
                     <div key={line.id || idx} className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
                       <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1 font-mono text-[11px]">
+                        <div className="flex items-center gap-1 font-mono text-[12px]">
                           <input
                             type="number"
                             step="0.1"
@@ -3225,7 +3304,7 @@ export function StudioPage() {
                   </div>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                    <div className="flex items-center justify-between font-mono text-[11.5px] text-zinc-500">
                       <span>{filteredTranscript.length} baris ditemukan</span>
                       <span>Klik + Klip untuk potong 30d</span>
                     </div>
@@ -3239,7 +3318,7 @@ export function StudioPage() {
                           <button
                             type="button"
                             onClick={() => seekTo(cue.start)}
-                            className="shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            className="shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
                           >
                             {formatTimecode(cue.start)}
                           </button>
@@ -3257,7 +3336,7 @@ export function StudioPage() {
                                 cue.text.slice(0, 42) + (cue.text.length > 42 ? '...' : '')
                               )
                             }
-                            className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-zinc-300 opacity-80 transition hover:border-white hover:bg-white hover:text-zinc-950 group-hover:opacity-100"
+                            className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11.5px] font-medium text-zinc-300 opacity-80 transition hover:border-white hover:bg-white hover:text-zinc-950 group-hover:opacity-100"
                           >
                             + Klip
                           </button>
@@ -3288,7 +3367,7 @@ export function StudioPage() {
                       type="button"
                       onClick={handleGenerateCaption}
                       disabled={generatingCaption}
-                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[12px] font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
                     >
                       {generatingCaption && <Loader2 className="h-3 w-3 animate-spin" />}
                       Generate AI
@@ -3302,14 +3381,14 @@ export function StudioPage() {
                     className="mt-2.5 w-full rounded-lg border border-zinc-800 bg-[#14161C] p-2.5 text-xs leading-relaxed text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-500"
                   />
                   <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] text-zinc-500">
+                    <span className="font-mono text-[11.5px] text-zinc-500">
                       {(draft.social_caption || '').length} karakter
                     </span>
                     <button
                       type="button"
                       onClick={handleCopyCaption}
                       disabled={!draft.social_caption}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1 text-[12px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                     >
                       {copiedCaption ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                       {copiedCaption ? 'Tersalin' : 'Salin Caption'}
@@ -3326,14 +3405,14 @@ export function StudioPage() {
                       value={editCfg.metaAuthor || ''}
                       onChange={(e) => updateEditConfig({ metaAuthor: e.target.value })}
                       placeholder="Author (mis. @namamu)"
-                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[12px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                     />
                     <input
                       type="text"
                       value={editCfg.metaCopyright || ''}
                       onChange={(e) => updateEditConfig({ metaCopyright: e.target.value })}
                       placeholder="Copyright (opsional)"
-                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[12px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                     />
                   </div>
                 </div>
@@ -3342,7 +3421,7 @@ export function StudioPage() {
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-orange-500/40 bg-orange-600/15 p-3">
                     <div>
                       <div className="text-xs font-semibold text-orange-300">Video Kompilasi Siap!</div>
-                      <div className="text-[10.5px] text-zinc-400">Gabungan klip hasil render dalam 1 file MP4.</div>
+                      <div className="text-[12px] text-zinc-400">Gabungan klip hasil render dalam 1 file MP4.</div>
                     </div>
                     <a
                       href={compiledUrl}
@@ -3357,7 +3436,7 @@ export function StudioPage() {
 
                 <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
                   <div className="text-xs font-medium text-zinc-200">Ekspor & Aset Klip</div>
-                  <p className="text-[11px] leading-relaxed text-zinc-500">
+                  <p className="text-[12px] leading-relaxed text-zinc-500">
                     Unduh video MP4 jadi (dengan subtitle & color grading terpasang) atau file .SRT terpisah untuk diimpor ke CapCut / Premiere.
                   </p>
                   <div className="grid grid-cols-2 gap-2 pt-1">
@@ -3377,7 +3456,7 @@ export function StudioPage() {
                         className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white py-2 text-xs font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
                       >
                         <Film className="h-3.5 w-3.5" />
-                        Export MP4
+                        Ekspor MP4
                       </button>
                     )}
                     <a
@@ -3390,7 +3469,7 @@ export function StudioPage() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 font-mono text-[10px] text-zinc-500">
+                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 font-mono text-[11.5px] text-zinc-500">
                   Shortcut Studio: Space (Putar/Jeda) • ←/→ (±1d) • [ / ] (Set Awal/Akhir) • Ctrl+S (Simpan)
                 </div>
               </div>

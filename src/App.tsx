@@ -10,6 +10,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { StudioPage } from './pages/StudioPage';
 import { BillingPage } from './pages/BillingPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { LegalPage } from './pages/LegalPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -40,6 +41,9 @@ function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
 function RouteTitleSync() {
   const { pathname } = useLocation();
   useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+  useEffect(() => {
     const titles: Record<string, string> = {
       '/': 'CobaKlip',
       '/harga': 'Harga · CobaKlip',
@@ -49,6 +53,9 @@ function RouteTitleSync() {
       '/dashboard': 'Proyek · CobaKlip',
       '/billing': 'Tagihan · CobaKlip',
       '/pengaturan': 'Pengaturan · CobaKlip',
+      '/syarat': 'Syarat & Ketentuan · CobaKlip',
+      '/privasi': 'Kebijakan Privasi · CobaKlip',
+      '/refund': 'Kebijakan Refund · CobaKlip',
     };
     if (pathname.startsWith('/studio/')) {
       document.title = 'Studio · CobaKlip';
@@ -69,6 +76,9 @@ export default function App() {
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/harga" element={<PricingPage />} />
+          <Route path="/syarat" element={<LegalPage doc="syarat" />} />
+          <Route path="/privasi" element={<LegalPage doc="privasi" />} />
+          <Route path="/refund" element={<LegalPage doc="refund" />} />
           <Route
             path="/masuk"
             element={

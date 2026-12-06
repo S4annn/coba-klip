@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Plus, Upload } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { PricingCards } from '../components/PricingCards';
-import { BrandMark } from '../components/BrandMark';
+import { SiteFooter } from '../components/SiteFooter';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { Project } from '../types';
@@ -53,9 +53,6 @@ const CUTS = [
     words: ['TINGGAL', 'SATU', 'NYAWA', 'DAN', 'MENANG'],
   },
 ];
-
-const STEP_COLORS = ['#2E3BFF', '#FF4F9A', '#2BD9A0', '#FFD23F'];
-const STEP_TEXT = ['#FFFFFF', '#14161C', '#14161C', '#14161C'];
 
 const STEPS = [
   {
@@ -287,7 +284,7 @@ export function LandingPage() {
               <label htmlFor="hero-url" className="sr-only">
                 Link video YouTube
               </label>
-              <div className="flex flex-col gap-2 rounded-[18px] border-[2.5px] border-ink bg-white p-2 shadow-[5px_5px_0_#14161C] sm:flex-row">
+              <div className="flex flex-col gap-2 rounded-[18px] border-2 border-ink bg-white p-2 sm:flex-row">
                 <input
                   id="hero-url"
                   type="url"
@@ -349,7 +346,7 @@ export function LandingPage() {
 
         {/* Timeline: elemen khas halaman ini */}
         <div className="mx-auto mt-14 max-w-6xl px-4 sm:px-6" aria-hidden="true">
-          <div className="rounded-[22px] border-[2.5px] border-ink bg-ink p-3 pb-11 text-white shadow-[6px_6px_0_#2E3BFF] sm:p-4 sm:pb-12">
+          <div className="rounded-[22px] bg-ink p-3 pb-11 text-white sm:p-4 sm:pb-12">
             <div className="mb-3 flex items-center justify-between px-1 font-mono text-[11px] text-zinc-400">
               <span>podcast-episode-47.mp4</span>
               <span>02:58:12</span>
@@ -412,7 +409,7 @@ export function LandingPage() {
             {CUTS.map((c, i) => (
               <figure key={c.tc} className="anim-rise" style={{ animationDelay: `${1100 + i * 140}ms` }}>
                 <div
-                  className="rounded-[18px] border-[2.5px] border-ink p-1.5 shadow-[5px_5px_0_#14161C]"
+                  className="rounded-[18px] p-1.5 shadow-[0_18px_40px_-20px_rgba(20,22,28,.6)]"
                   style={{ backgroundColor: c.color, transform: `rotate(${[-2.5, 1.5, -1][i]}deg)` }}
                 >
                   <VerticalClip img={c.img} pos={c.pos} words={c.words} tick={tick + i * 2} />
@@ -429,12 +426,13 @@ export function LandingPage() {
         </div>
 
         <p className="mx-auto mt-12 max-w-6xl px-4 pb-20 text-[14px] font-medium text-ink/75 sm:px-6">
-          Gratis 30 menit render setiap bulan. Tanpa kartu kredit.
+          Contoh: dari 3 jam podcast, tiga potongan ditandai dan langsung jadi klip vertikal. Gratis 30 menit render
+          setiap bulan, tanpa kartu kredit.
         </p>
       </section>
 
       {/* ============================== CARA KERJA ============================== */}
-      <section id="cara-kerja" className="border-y-[2.5px] border-ink bg-white">
+      <section id="cara-kerja" className="bg-white">
         <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
           <h2
             className="max-w-[18ch] font-display text-[clamp(32px,4.6vw,56px)] font-bold leading-[0.98]"
@@ -443,18 +441,17 @@ export function LandingPage() {
             Dari tautan sampai file MP4, empat langkah.
           </h2>
 
-          <ol className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <ol className="mt-14 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-4">
             {STEPS.map((s, i) => (
               <li
                 key={s.title}
-                className="flex flex-col rounded-[22px] border-[2.5px] border-ink p-6"
-                style={{ backgroundColor: STEP_COLORS[i], color: STEP_TEXT[i] }}
+                className="flex flex-col border-t-[3px] border-ink pt-5"
               >
-                <span className="font-display text-[64px] font-extrabold leading-none tracking-[-0.06em]" style={{ fontStretch: '75%' }}>
+                <span className="font-display text-[56px] font-extrabold leading-none tracking-[-0.06em] text-cut" style={{ fontStretch: '75%' }}>
                   {i + 1}
                 </span>
-                <h3 className="mt-8 font-display text-[21px] font-bold leading-snug">{s.title}</h3>
-                <p className="mt-2 text-[15px] leading-relaxed opacity-80">{s.desc}</p>
+                <h3 className="mt-6 font-display text-[21px] font-bold leading-snug">{s.title}</h3>
+                <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">{s.desc}</p>
               </li>
             ))}
           </ol>
@@ -462,7 +459,7 @@ export function LandingPage() {
       </section>
 
       {/* ============================== STUDIO ============================== */}
-      <section id="studio" className="studio-dark bg-cut text-white">
+      <section id="studio" className="studio-dark bg-ink text-white">
         <div className="mx-auto grid max-w-6xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] lg:items-center lg:py-28">
           <div className="mx-auto w-full max-w-[300px]">
             <VerticalClip
@@ -472,7 +469,7 @@ export function LandingPage() {
               words={layout.words}
               tick={tick}
               split={'split' in layout ? layout.split : undefined}
-              className="border-[2.5px] border-ink shadow-[8px_8px_0_#FF4F9A]"
+              className="ring-1 ring-white/15"
             />
           </div>
 
@@ -483,7 +480,7 @@ export function LandingPage() {
             >
               Satu klik untuk gaya yang cocok dengan kontenmu.
             </h2>
-            <p className="mt-5 max-w-[52ch] text-[16px] leading-relaxed text-white/80">
+            <p className="mt-5 max-w-[52ch] text-[16px] leading-relaxed text-zinc-400">
               Setiap jenis video punya kebutuhan berbeda. Pilih preset, lalu ubah detailnya di Studio: rasio, posisi
               kamera, gaya subtitle, warna, kecepatan, sampai cuplikan pembuka.
             </p>
@@ -497,7 +494,7 @@ export function LandingPage() {
                   aria-selected={layoutId === l.id}
                   onClick={() => setLayoutId(l.id)}
                   className={`rounded-full px-4 py-2 text-[14px] font-medium transition ${
-                    layoutId === l.id ? 'bg-sun text-ink' : 'bg-white/12 text-white hover:bg-white/20'
+                    layoutId === l.id ? 'bg-white text-ink' : 'bg-white/10 text-zinc-300 hover:bg-white/15'
                   }`}
                 >
                   {l.label}
@@ -505,10 +502,10 @@ export function LandingPage() {
               ))}
             </div>
 
-            <dl className="mt-8 divide-y divide-white/20 border-y border-white/20">
+            <dl className="mt-8 divide-y divide-white/10 border-y border-white/10">
               {layout.rows.map(([k, v]) => (
                 <div key={k} className="flex items-baseline justify-between gap-6 py-3.5 text-[15px]">
-                  <dt className="text-white/70">{k}</dt>
+                  <dt className="text-zinc-400">{k}</dt>
                   <dd className="text-right font-medium text-white">{v}</dd>
                 </div>
               ))}
@@ -518,7 +515,7 @@ export function LandingPage() {
       </section>
 
       {/* ============================== HARGA ============================== */}
-      <section id="harga" className="border-b-[2.5px] border-ink bg-lilac">
+      <section id="harga" className="bg-paper">
         <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
           <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
             <h2
@@ -527,9 +524,8 @@ export function LandingPage() {
             >
               Bayar sesuai menit yang kamu render.
             </h2>
-            <p className="max-w-[44ch] text-[15px] leading-relaxed text-ink/80">
-              Mulai gratis dengan 30 menit per bulan. Pengguna baru dapat potongan 20% dengan kode{' '}
-              <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[13px] font-semibold text-ink">COBA20</code>.
+            <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">
+              Mulai gratis dengan 30 menit per bulan. Semua fitur editor ada di setiap paket, tanpa tagihan otomatis.
             </p>
           </div>
           <PricingCards />
@@ -537,19 +533,19 @@ export function LandingPage() {
       </section>
 
       {/* ============================== FAQ ============================== */}
-      <section id="faq" className="bg-mint">
+      <section id="faq" className="bg-white">
         <div className="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
           <h2 className="font-display text-[clamp(28px,3.6vw,44px)] font-bold leading-[1]" style={{ fontStretch: '82%' }}>
             Pertanyaan yang sering masuk
           </h2>
-          <div className="divide-y-[2px] divide-ink/80 border-y-[2.5px] border-ink">
+          <div className="divide-y divide-zinc-200 border-y border-zinc-200">
             {FAQS.map((f, i) => (
               <details key={f.q} className="group" open={i === 0}>
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-semibold text-ink [&::-webkit-details-marker]:hidden">
                   {f.q}
-                  <Plus className="h-6 w-6 shrink-0 text-ink transition-transform group-open:rotate-45" />
+                  <Plus className="h-5 w-5 shrink-0 text-zinc-500 transition-transform group-open:rotate-45" />
                 </summary>
-                <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-ink/80">{f.a}</p>
+                <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-zinc-600">{f.a}</p>
               </details>
             ))}
           </div>
@@ -557,8 +553,8 @@ export function LandingPage() {
       </section>
 
       {/* ============================== CTA ============================== */}
-      <section className="bg-mint px-4 pb-16 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[28px] border-[2.5px] border-ink bg-pink px-6 py-12 text-ink shadow-[8px_8px_0_#14161C] sm:px-10 lg:flex-row lg:items-center lg:py-16">
+      <section className="bg-white px-4 pb-20 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[28px] bg-sun px-6 py-12 text-ink sm:px-10 lg:flex-row lg:items-center lg:py-16">
           <h2
             className="max-w-[18ch] font-display text-[clamp(30px,4.4vw,54px)] font-bold leading-[0.98]"
             style={{ fontStretch: '80%' }}
@@ -567,46 +563,14 @@ export function LandingPage() {
           </h2>
           <Link
             to={user ? '/dashboard' : '/daftar'}
-            className="shrink-0 rounded-xl border-[2.5px] border-ink bg-sun px-6 py-3.5 text-[15px] font-bold text-ink shadow-[4px_4px_0_#14161C] transition hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_#14161C]"
+            className="shrink-0 rounded-xl bg-ink px-6 py-3.5 text-[15px] font-semibold text-white transition hover:bg-cut"
           >
             {user ? 'Buka proyek saya' : 'Buat akun gratis'}
           </Link>
         </div>
       </section>
 
-      <footer className="border-t-[2.5px] border-ink bg-ink text-white">
-        <div className="mx-auto flex max-w-6xl flex-col gap-8 px-4 py-12 sm:px-6 md:flex-row md:justify-between">
-          <div className="max-w-xs">
-            <BrandMark tone="dark" />
-            <p className="mt-3 text-[14px] leading-relaxed text-zinc-400">
-              Pemotong klip vertikal untuk kreator Indonesia. Dibuat di Yogyakarta.
-            </p>
-          </div>
-          <nav aria-label="Footer" className="grid grid-cols-2 gap-x-14 gap-y-2 text-[14px] text-zinc-300">
-            <a href="#cara-kerja" className="hover:text-sun">
-              Cara kerja
-            </a>
-            <Link to="/masuk" className="hover:text-sun">
-              Masuk
-            </Link>
-            <a href="#studio" className="hover:text-sun">
-              Studio
-            </a>
-            <Link to="/daftar" className="hover:text-sun">
-              Daftar
-            </Link>
-            <Link to="/harga" className="hover:text-sun">
-              Harga
-            </Link>
-            <a href="#faq" className="hover:text-sun">
-              FAQ
-            </a>
-          </nav>
-        </div>
-        <div className="mx-auto max-w-6xl px-4 pb-10 text-[13px] text-zinc-400 sm:px-6">
-          © {new Date().getFullYear()} CobaKlip
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

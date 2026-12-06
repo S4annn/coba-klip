@@ -58,8 +58,8 @@ export function PricingCards() {
           </button>
         </div>
 
-        <span className="text-xs text-zinc-500">
-          Kode promo:{' '}
+        <span className="text-[13px] text-zinc-500">
+          Pengguna baru diskon 20% dengan kode{' '}
           <code className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 font-semibold text-zinc-900">
             COBA20
           </code>
@@ -82,36 +82,36 @@ export function PricingCards() {
               }`}
             >
               <div className="flex items-center justify-between">
-                <h3 className="text-[15px] font-semibold">{plan.name}</h3>
+                <h3 className="font-display text-[20px] font-bold">{plan.name}</h3>
                 {isPopular && (
-                  <span className="rounded-md bg-orange-600 px-2 py-0.5 font-mono text-[10px] font-medium text-white">
-                    Populer
+                  <span className="rounded-full bg-sun px-2.5 py-0.5 text-[12px] font-semibold text-ink">
+                    Paling dipilih
                   </span>
                 )}
               </div>
 
-              <p className={`mt-2 min-h-[38px] text-xs leading-relaxed ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>
+              <p className={`mt-2 min-h-[44px] text-[14px] leading-relaxed ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>
                 {plan.description}
               </p>
 
               <div className={`my-5 border-y py-4 ${isPopular ? 'border-zinc-800' : 'border-zinc-100'}`}>
                 <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-semibold tracking-tight">
+                  <span className="font-display text-[30px] font-extrabold tracking-[-0.03em]">
                     {price === 0 ? 'Rp 0' : formatRupiah(price)}
                   </span>
                   {price > 0 && (
-                    <span className={`text-xs ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>/bln</span>
+                    <span className={`text-[14px] ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>/bulan</span>
                   )}
                 </div>
-                <div className={`mt-1 font-mono text-[11px] ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>
-                  {plan.creditsMinutes} menit kredit • {plan.maxResolution}
+                <div className={`mt-1 text-[13px] ${isPopular ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                  {plan.creditsMinutes.toLocaleString('id-ID')} menit render per bulan
                 </div>
               </div>
 
-              <ul className={`mb-6 flex-1 space-y-2.5 text-xs ${isPopular ? 'text-zinc-300' : 'text-zinc-600'}`}>
+              <ul className={`mb-6 flex-1 space-y-2.5 text-[14px] ${isPopular ? 'text-zinc-300' : 'text-zinc-600'}`}>
                 {plan.features.map((feat) => (
                   <li key={feat} className="flex items-start gap-2">
-                    <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${isPopular ? 'text-orange-400' : 'text-orange-600'}`} />
+                    <Check className={`mt-[3px] h-4 w-4 shrink-0 ${isPopular ? 'text-orange-400' : 'text-orange-600'}`} />
                     <span>{feat}</span>
                   </li>
                 ))}
@@ -120,7 +120,7 @@ export function PricingCards() {
               <button
                 type="button"
                 onClick={() => handleSelectPlan(plan)}
-                className={`w-full rounded-lg py-2.5 text-xs font-medium transition ${
+                className={`w-full rounded-xl py-3 text-[14px] font-semibold transition ${
                   isCurrent
                     ? isPopular
                       ? 'border border-zinc-700 bg-zinc-900 text-zinc-400'
@@ -130,7 +130,7 @@ export function PricingCards() {
                       : 'bg-zinc-950 text-white hover:bg-zinc-800'
                 }`}
               >
-                {isCurrent ? 'Paket Aktif' : plan.id === 'gratis' ? 'Mulai Gratis' : `Pilih ${plan.name}`}
+                {isCurrent ? 'Paket kamu sekarang' : plan.id === 'gratis' ? 'Mulai gratis' : `Pilih ${plan.name}`}
               </button>
             </div>
           );
