@@ -25,7 +25,8 @@ for (const dir of [DATA_DIR, STORAGE_DIR, UPLOADS_DIR, THUMBS_DIR, RENDERS_DIR, 
   }
 }
 
-const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const rawTursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const tursoUrl = /^(libsql|https?):\/\//i.test(rawTursoUrl) ? rawTursoUrl : '';
 const tursoToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
 const localDbPath = path.join(DATA_DIR, 'klipkilat.db').replace(/\\/g, '/');
 
