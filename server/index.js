@@ -172,6 +172,11 @@ function parseClipRow(row) {
       subPosition: editConfig.subPosition || 'bottom',
       highlightColor: editConfig.highlightColor || 'yellow',
       titlePosition: editConfig.titlePosition || 'auto',
+      titleTiming: editConfig.titleTiming || (editConfig.titlePosition === 'hidden' ? 'hidden' : 'full'),
+      cameraStyle: editConfig.cameraStyle || (row.enable_zoom ? 'punch_zoom' : 'static'),
+      vignette: Boolean(editConfig.vignette),
+      progressBar: Boolean(editConfig.progressBar),
+      letterbox: Boolean(editConfig.letterbox),
       creatorHandle: editConfig.creatorHandle || '',
       mirror: Boolean(editConfig.mirror),
       fadeInOut: editConfig.fadeInOut !== false,
@@ -1268,7 +1273,9 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
   const cropMode = ['center', 'left', 'right', 'fit', 'split'].includes(req.body?.crop_mode)
     ? req.body.crop_mode
     : clip.crop_mode;
-  const subtitleStyle = ['podcast', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(req.body?.subtitle_style)
+  const subtitleStyle = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(
+    req.body?.subtitle_style
+  )
     ? req.body.subtitle_style
     : clip.subtitle_style;
   const subtitlesJson = Array.isArray(req.body?.subtitles)

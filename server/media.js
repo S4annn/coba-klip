@@ -974,40 +974,153 @@ function buildSmartTranscriptDigest(transcript, heatmap, durationSec, clipFocus,
     .slice(0, 38000);
 }
 
+function getPresetEditConfig(presetName) {
+  switch (presetName) {
+    case 'podcast_pro':
+      return {
+        cropMode: 'split',
+        subtitleStyle: 'podcast_clean',
+        edit_config: {
+          colorPreset: 'cinema',
+          speed: 1,
+          subScale: 1,
+          subPosition: 'middle',
+          highlightColor: 'white',
+          titlePosition: 'hidden',
+          titleTiming: 'hidden',
+          cameraStyle: 'auto_podcast',
+          vignette: true,
+          progressBar: false,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+    case 'story_edukasi':
+      return {
+        cropMode: 'fit',
+        subtitleStyle: 'hormozi',
+        edit_config: {
+          colorPreset: 'crisp',
+          speed: 1.08,
+          subScale: 1,
+          subPosition: 'bottom',
+          highlightColor: 'yellow',
+          titlePosition: 'auto',
+          titleTiming: 'hook3s',
+          cameraStyle: 'ken_burns',
+          vignette: false,
+          progressBar: true,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+    case 'debat_opini':
+      return {
+        cropMode: 'center',
+        subtitleStyle: 'podcast',
+        edit_config: {
+          colorPreset: 'crisp',
+          speed: 1.08,
+          subScale: 1,
+          subPosition: 'middle',
+          highlightColor: 'yellow',
+          titlePosition: 'auto',
+          titleTiming: 'hook3s',
+          cameraStyle: 'punch_zoom',
+          vignette: true,
+          progressBar: true,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+    case 'raw_clean':
+      return {
+        cropMode: 'center',
+        subtitleStyle: 'none',
+        edit_config: {
+          colorPreset: 'natural',
+          speed: 1,
+          subScale: 1,
+          subPosition: 'bottom',
+          highlightColor: 'white',
+          titlePosition: 'hidden',
+          titleTiming: 'hidden',
+          cameraStyle: 'static',
+          vignette: false,
+          progressBar: false,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+    case 'gaming_pov':
+    default:
+      return {
+        cropMode: 'fit',
+        subtitleStyle: 'pov',
+        edit_config: {
+          colorPreset: 'vivid',
+          speed: 1,
+          subScale: 1,
+          subPosition: 'bottom',
+          highlightColor: 'yellow',
+          titlePosition: 'auto',
+          titleTiming: 'full',
+          cameraStyle: 'static',
+          vignette: false,
+          progressBar: false,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+  }
+}
+
 function inferLocalContentProfile({ videoTitle, channelName, description, tags, ytCategory, engine }) {
   const blob = `${channelName} ${videoTitle} ${ytCategory} ${(tags || []).join(' ')} ${(description || '').slice(0, 400)}`.toLowerCase();
 
   let contentType = 'Hiburan & Sorotan';
   let creatorStyle = 'Konten kreator YouTube dengan segmen utama yang cocok dipotong menjadi klip pendek.';
   let clipStrategy = 'Mengambil puncak Most-Replayed dan segmen percakapan paling padat dari transkrip.';
-  let defaultStyle = 'pov';
-  let defaultCrop = 'fit';
+  let editPreset = 'gaming_pov';
 
   if (/(windah|miawaug|gaming|game|horror|horor|minecraft|gta|valorant|mobile legends|mlbb|stream|live|malam sama|bocil|roblox)/i.test(blob)) {
     contentType = 'Gaming & Livestream';
     creatorStyle = `${channelName || 'Streamer ini'} dikenal dengan konten gameplay interaktif, reaksi spontan, dan momen tak terduga bersama penonton.`;
     clipStrategy = 'Prioritaskan momen kaget/jumpscare lucu, reaksi absurd, salah paham kocak, dan puncak Most-Replayed dengan format 9:16 Blur BG + judul POV.';
-    defaultStyle = 'pov';
-    defaultCrop = 'fit';
-  } else if (/(podcast|podhub|close the door|pwk|raditya|raymond|timothy|deddy|vindes|obrolan|bincang|wawancara|bisnis|saham|investasi|keuangan)/i.test(blob)) {
+    editPreset = 'gaming_pov';
+  } else if (/(podcast|podhub|close the door|pwk|raditya|raymond|timothy|deddy|vindes|obrolan|bincang|wawancara|bisnis|saham|investasi|keuangan|ft\.|pasangan)/i.test(blob)) {
     contentType = 'Podcast & Diskusi';
     creatorStyle = `${channelName || 'Kreator ini'} menyajikan obrolan mendalam, argumen kuat, cerita pengalaman, dan punchline cerdas.`;
-    clipStrategy = 'Prioritaskan argumen paling tajam, kisah personal dengan punchline utuh, atau insight bisnis konkret dengan gaya Podcast Kinetic.';
-    defaultStyle = 'podcast';
-    defaultCrop = 'center';
+    clipStrategy = 'Prioritaskan argumen tajam atau momen reaksi antar pembicara menggunakan Multi-Cam Podcast (Split + Close-Up), vignette studio, dan subtitle Podcast Clean tanpa judul atas mengganggu.';
+    editPreset = 'podcast_pro';
   } else if (/(marvel|avengers|film|movie|anime|review|sinopsis|alur cerita|ending|teori|penjelasan)/i.test(blob)) {
     contentType = 'Review & Analisis Pop Culture';
     creatorStyle = `${channelName || 'Kreator ini'} membahas teori, detail tersembunyi, dan bedah alur cerita secara terstruktur.`;
-    clipStrategy = 'Prioritaskan plot twist, fakta tersembunyi yang bikin penasaran, dan kesimpulan tajam dengan subtitle rapi.';
-    defaultStyle = 'podcast';
-    defaultCrop = 'fit';
+    clipStrategy = 'Prioritaskan plot twist & fakta menarik dengan Hook 3 detik awal, Slow Zoom, dan Progress Bar retensi.';
+    editPreset = 'story_edukasi';
   } else if (/(tutorial|cara|tips|belajar|coding|edukasi|fisika|sejarah|sains|dokter|kesehatan|produktif)/i.test(blob)) {
     contentType = 'Edukasi & Tutorial';
     creatorStyle = `${channelName || 'Kreator ini'} fokus membagikan pengetahuan praktis, langkah konkret, dan wawasan bernilai tinggi.`;
-    clipStrategy = 'Prioritaskan poin actionable, angka/fakta mengejutkan, dan rangkuman 1 topik tuntas yang layak disimpan penonton.';
-    defaultStyle = 'hormozi';
-    defaultCrop = 'fit';
+    clipStrategy = 'Prioritaskan poin actionable & rangkuman tuntas dengan kecepatan 1.08x, Hook 3 detik awal, dan Progress Bar.';
+    editPreset = 'story_edukasi';
   }
+
+  const presetObj = getPresetEditConfig(editPreset);
 
   return {
     creator_name: channelName || 'Kreator YouTube',
@@ -1015,8 +1128,10 @@ function inferLocalContentProfile({ videoTitle, channelName, description, tags, 
     content_type: contentType,
     video_summary: `Video "${videoTitle}" (${contentType}). Aktifkan AI Director di Pengaturan untuk ringkasan mendalam berbasis AI.`,
     clip_strategy: clipStrategy,
-    defaultStyle,
-    defaultCrop,
+    editPreset,
+    defaultStyle: presetObj.subtitleStyle,
+    defaultCrop: presetObj.cropMode,
+    defaultEditConfig: presetObj.edit_config,
     engine,
   };
 }
@@ -1092,11 +1207,12 @@ Fokus Pilihan User: ${focusMap[clipFocus] || focusMap.auto}
 ${customPrompt ? `Permintaan Khusus User: "${customPrompt}"` : ''}
 
 ATURAN KETAT CLIPPER PROFESIONAL:
-1. SELALU buatkan "top_title" (judul singkat 4–8 kata yang natural & bikin penasaran di bagian atas video, contoh: "Ketik 1 kalo lu kaget liat tempatnya", "Alasan kenapa pemula sering gagal di sini", "Detik-detik sadar salah masuk ruangan"). DILARANG memakai emoji (seperti 😭😂🔥) karena merusak rendering font video!
-2. Pilih "recommended_style" dan "recommended_crop" sesuai tipe video:
-   - Gaming / Livestream / Review Film (ada visual layar/UI penting): "recommended_crop": "fit" (Blur BG Penuh), "recommended_style": "pov".
-   - Podcast 1 orang / edukasi talking-head: "recommended_crop": "center" atau "fit", "recommended_style": "podcast" atau "hormozi".
-   - Podcast 2 orang duduk berdampingan: "recommended_crop": "split" atau "fit", "recommended_style": "podcast".
+1. Pilih "edit_preset" yang PALING SESUAI dengan jenis konten video ini (BUKAN selalu satu gaya yang sama!):
+   - "podcast_pro": Untuk podcast / wawancara / talkshow 2+ orang (seperti Podhub, Vindes, PWK, Close The Door, obrolan pasangan). Otomatis mengaktifkan Multi-Cam Cut (Split Atas-Bawah + Close-Up pembicara bergantian), vignette sinematik, TANPA judul atas yang mengganggu, dan subtitle putih tegas "podcast_clean" di tengah!
+   - "gaming_pov": Untuk gaming / livestream / komedi reaksi (seperti Windah Basudara, MiawAug). Otomatis pakai 9:16 Blur BG Penuh, warna Vivid, judul atas POV sepanjang klip, dan subtitle rapi di bawah!
+   - "story_edukasi": Untuk review film, teori, tutorial, edukasi, dan storytelling. Otomatis pakai Slow Zoom (Ken Burns), judul Hook 3 detik awal saja, Progress Bar retensi, dan kecepatan 1.08x!
+   - "debat_opini": Untuk opini tajam, bisnis, finansial, atau debat. Otomatis pakai Impact Punch-In Zoom, judul Hook 3 detik awal, Podcast Kinetic, Progress Bar, dan kecepatan 1.08x!
+2. Buatkan "top_title" (4–8 kata menarik TANPA emoji seperti 😭😂🔥). Untuk "podcast_pro" tetap isi "top_title" sebagai opsi cadangan, meski secara default disembunyikan agar frame bersih seperti clipper podcast pro.
 3. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik, dan antar klip TIDAK boleh tumpang tindih.
 4. start_sec HARUS mulai tepat di awal kalimat/setup, dan end_sec HARUS selesai tepat setelah punchline/reaksi/kesimpulan tuntas.
 5. Di "viral_reason", jelaskan SECARA SPESIFIK apa yang terjadi/diucapkan di momen tersebut dan kenapa cocok dengan audiens ${channelName || 'kreator ini'}.
@@ -1108,15 +1224,14 @@ Balas HANYA JSON valid:
     "creator_style": "1 kalimat tentang ciri khas & rata-rata konten kreator ini",
     "content_type": "Kategori spesifik (misal: Gaming Horor & Komedi / Podcast Bisnis / Review Film)",
     "video_summary": "1-2 kalimat ringkas tentang isi video ini",
-    "clip_strategy": "1-2 kalimat strategi momen apa yang paling tepat diambil untuk audiens kreator ini"
+    "clip_strategy": "1-2 kalimat strategi momen & gaya editan (multi-cam/zoom/POV) yang paling tepat untuk kreator ini"
   },
   "clips": [
     {
       "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
       "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
       "category": "Lucu | Informatif | Opini & Debat | Jumpscare | Plot Twist | Cerita",
-      "recommended_style": "pov | podcast | hormozi | minimal",
-      "recommended_crop": "fit | center | split",
+      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
       "start_sec": 120,
       "end_sec": 155,
       "viral_score": 95,
@@ -1153,14 +1268,14 @@ ${transcriptDigest}`;
       const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
       const e = Math.min(durationSec, Math.max(s + lenRange.minSec, Math.min(s + lenRange.maxSec + 5, rawEnd)));
       const subs = sliceTranscriptForClip(transcript, s, e);
-      const recStyle = ['pov', 'podcast', 'hormozi', 'neon', 'minimal', 'none'].includes(item.recommended_style)
-        ? item.recommended_style
+      const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+        ? item.edit_preset
         : item.category === 'Lucu' || item.category === 'Jumpscare'
-          ? 'pov'
-          : 'podcast';
-      const recCrop = ['fit', 'center', 'split', 'left', 'right'].includes(item.recommended_crop)
-        ? item.recommended_crop
-        : 'fit';
+          ? 'gaming_pov'
+          : item.category === 'Opini & Debat'
+            ? 'debat_opini'
+            : 'story_edukasi';
+      const preset = getPresetEditConfig(presetKey);
 
       const topTitle = stripEmoji(String(item.top_title || item.pov_caption || item.title || '').trim()).slice(0, 62);
       const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
@@ -1177,9 +1292,10 @@ ${transcriptDigest}`;
         start_sec: Math.round(s * 10) / 10,
         end_sec: Math.round(e * 10) / 10,
         aspect_ratio: '9:16',
-        crop_mode: recCrop,
-        subtitle_style: recStyle,
-        enable_zoom: 0,
+        crop_mode: preset.cropMode,
+        subtitle_style: preset.subtitleStyle,
+        enable_zoom: preset.edit_config.cameraStyle === 'punch_zoom' ? 1 : 0,
+        edit_config: preset.edit_config,
         subtitles: subs,
         viral_score: vScore,
         score_breakdown: scoreBreakdown,
@@ -1438,8 +1554,9 @@ export async function buildYoutubeClipsPlan({
       end_sec: Math.round(p.end * 10) / 10,
       aspect_ratio: '9:16',
       crop_mode: localProfile.defaultCrop,
-      subtitle_style: p.category === 'Lucu' ? 'pov' : localProfile.defaultStyle,
-      enable_zoom: 0,
+      subtitle_style: p.category === 'Lucu' && localProfile.editPreset === 'gaming_pov' ? 'pov' : localProfile.defaultStyle,
+      enable_zoom: localProfile.defaultEditConfig?.cameraStyle === 'punch_zoom' ? 1 : 0,
+      edit_config: localProfile.defaultEditConfig,
       subtitles: p.subs,
       viral_score: p.score,
       score_breakdown: {
@@ -1722,6 +1839,7 @@ function buildProClipperAssFile({
   const wmFontSize = Math.round(Math.min(width, height) * 0.024);
 
   const titlePos = editConfig.titlePosition || 'auto'; // 'auto' | 'near' | 'hidden'
+  const titleTiming = editConfig.titleTiming || (titlePos === 'hidden' ? 'hidden' : 'full'); // 'full' | 'hook3s' | 'hidden'
   const titleY = isVertical
     ? titlePos === 'near'
       ? Math.round(height * 0.285)
@@ -1730,16 +1848,16 @@ function buildProClipperAssFile({
         : Math.round(height * 0.155)
     : Math.round(height * 0.14);
 
-  const subPos = editConfig.subPosition || 'bottom'; // 'top' | 'middle' | 'bottom'
+  const subPos = editConfig.subPosition || (subtitleStyle === 'podcast_clean' ? 'middle' : 'bottom'); // 'top' | 'middle' | 'bottom'
   const subY =
     subPos === 'top'
       ? Math.round(height * (isVertical ? 0.27 : 0.2))
       : subPos === 'middle'
-        ? Math.round(height * 0.52)
+        ? Math.round(height * 0.56)
         : isVertical
           ? cropMode === 'fit'
             ? Math.round(height * 0.725)
-            : Math.round(height * 0.73)
+            : Math.round(height * 0.75)
           : Math.round(height * 0.84);
 
   const highlightHexMap = {
@@ -1754,7 +1872,10 @@ function buildProClipperAssFile({
     (subtitleStyle === 'neon' ? '&H0060D71E&' : '&H0000E6FF&');
 
   let mainStyleLine = '';
-  if (subtitleStyle === 'podcast') {
+  if (subtitleStyle === 'podcast_clean') {
+    const cleanPodSize = Math.round(width * (isVertical ? 0.052 : 0.042) * subScale);
+    mainStyleLine = `Style: Main,Swis721 Blk BT,${cleanPodSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,96,102,0.5,0,1,3.2,2.5,5,72,72,0,1`;
+  } else if (subtitleStyle === 'podcast') {
     mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
   } else if (subtitleStyle === 'pov' || subtitleStyle === 'minimal') {
     mainStyleLine = `Style: Main,Futura Md BT,${subFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.4,0,1,2.6,3,5,76,76,0,1`;
@@ -1769,16 +1890,17 @@ function buildProClipperAssFile({
   const events = [];
   const centerX = Math.round(width / 2);
 
-  // 1) Judul Atas
+  // 1) Judul Atas (mendukung Sepanjang Klip, Hook 3.5 Detik Awal Saja, atau Disembunyikan)
   const cleanHook = stripEmoji(hookText);
-  if (cleanHook && subtitleStyle !== 'none' && titlePos !== 'hidden') {
+  if (cleanHook && subtitleStyle !== 'none' && titlePos !== 'hidden' && titleTiming !== 'hidden') {
     const balancedTitle = balanceWrapLines(cleanHook, isVertical ? 24 : 36);
     const escapedTitle = balancedTitle
       .split('\\N')
       .map((part) => escapeAssText(part))
       .join('\\N');
+    const titleEndSec = titleTiming === 'hook3s' ? Math.min(clipDuration, 3.6) : clipDuration;
     events.push(
-      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(140,180)}${escapedTitle}`
+      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(titleEndSec)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(160,280)}${escapedTitle}`
     );
   }
 
@@ -1825,6 +1947,17 @@ function buildProClipperAssFile({
           `Dialogue: 1,${formatAssTime(lStart)},${formatAssTime(lEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${podY})\\blur0.6}${stacked}`
         );
       }
+      continue;
+    }
+
+    if (subtitleStyle === 'podcast_clean') {
+      const balanced = balanceWrapLines(rawText.toUpperCase(), isVertical ? 24 : 36)
+        .split('\\N')
+        .map((part) => escapeAssText(part))
+        .join('\\N');
+      events.push(
+        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5\\fscx97\\fscy97\\t(0,60,\\fscx100\\fscy100)}${balanced}`
+      );
       continue;
     }
 
@@ -1975,15 +2108,36 @@ export async function renderClipVideo({
   const colorGrade = getColorFilterExpr(editConfig.colorPreset || 'crisp');
   const mirrorFilter = editConfig.mirror ? ',hflip' : '';
   const speedFilter = speed !== 1 ? `,setpts=PTS/${speed.toFixed(3)}` : '';
+  const vignetteFilter = editConfig.vignette ? ',vignette=PI/4.6' : '';
+  const letterboxFilter = editConfig.letterbox
+    ? `,drawbox=x=0:y=0:w=iw:h=ih*0.09:color=black@1:t=fill,drawbox=x=0:y=ih*0.91:w=iw:h=ih*0.09:color=black@1:t=fill`
+    : '';
   const fadeFilter =
     editConfig.fadeInOut !== false
       ? `,fade=t=in:st=0:d=0.2,fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`
       : '';
 
-  const punchZoom = (tw, th) =>
-    enableZoom
-      ? `,scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.05)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.05)/2)*2':eval=frame,crop=${tw}:${th}`
-      : '';
+  const cameraStyle = editConfig.cameraStyle || (enableZoom ? 'punch_zoom' : 'static');
+  const motionZoomExpr = (tw, th) => {
+    if (cameraStyle === 'ken_burns') {
+      return `,scale=w='trunc(iw*(1+0.12*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.12*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
+    }
+    if (cameraStyle === 'punch_zoom' || enableZoom) {
+      return `,scale=w='trunc(iw*if(lt(mod(t,7),3.5),1,1.11)/2)*2':h='trunc(ih*if(lt(mod(t,7),3.5),1,1.11)/2)*2':eval=frame,crop=${tw}:${th}`;
+    }
+    return '';
+  };
+
+  // Progress bar warna sesuai highlightColor (di-overlay mulus per frame)
+  const barHexMap = {
+    yellow: '0xFFE600',
+    white: '0xFFFFFF',
+    green: '0x8CF73E',
+    red: '0xFF4D5E',
+    cyan: '0x38BDF8',
+  };
+  const barColor = barHexMap[editConfig.highlightColor] || '0xFFFFFF';
+  const postChain = `${speedFilter}${vignetteFilter}${letterboxFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}`;
 
   const args = ['-y'];
   if (!alreadySliced) {
@@ -1993,15 +2147,25 @@ export async function renderClipVideo({
   }
   args.push('-i', inputPath);
 
-  if (cropMode === 'fit') {
-    const fgAndBg = `[0:v]split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=42:12,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${speedFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}[vout]`;
-    args.push('-filter_complex', fgAndBg, '-map', '[vout]');
-    if (hasAudio) args.push('-map', '0:a?');
+  let baseGraph = '';
+  if (cameraStyle === 'auto_podcast' && h > w) {
+    // MULTI-CAM PODCAST CUT: Bergantian otomatis Split Atas-Bawah -> Close-Up Kiri -> Close-Up Kanan setiap 4.5 detik!
+    const halfH = Math.floor(h / 2);
+    baseGraph = [
+      `[0:v]split=4[vl][vr][cl][cr]`,
+      `[vl]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[top]`,
+      `[vr]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}[bot]`,
+      `[top][bot]vstack=inputs=2[camsplit]`,
+      `[cl]crop=iw/2:ih:0:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camleft]`,
+      `[cr]crop=iw/2:ih:iw/2:0,scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${colorGrade}${mirrorFilter}[camright]`,
+      `[camsplit][camleft]overlay=0:0:enable='between(mod(t,13.5),4.5,9.0)'[sw1]`,
+      `[sw1][camright]overlay=0:0:enable='gte(mod(t,13.5),9.0)'${postChain}[vpre]`,
+    ].join(';');
+  } else if (cropMode === 'fit') {
+    baseGraph = `[0:v]split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=42:12,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${motionZoomExpr(w, h)}${postChain}[vpre]`;
   } else if (cropMode === 'split' && h > w) {
     const halfH = Math.floor(h / 2);
-    const splitGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${punchZoom(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${punchZoom(w, halfH)}[bot];[top][bot]vstack=inputs=2${speedFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}[vout]`;
-    args.push('-filter_complex', splitGraph, '-map', '[vout]');
-    if (hasAudio) args.push('-map', '0:a?');
+    baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2${postChain}[vpre]`;
   } else {
     let cropExpr = `crop=${w}:${h}`;
     if (cropMode === 'left') {
@@ -2009,22 +2173,17 @@ export async function renderClipVideo({
     } else if (cropMode === 'right') {
       cropExpr = `crop=${w}:${h}:iw-${w}:(ih-${h})/2`;
     }
-    const vfParts = [
-      `scale=${w}:${h}:force_original_aspect_ratio=increase`,
-      cropExpr,
-      colorGrade,
-      ...(editConfig.mirror ? ['hflip'] : []),
-      ...(enableZoom
-        ? [`scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.05)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.05)/2)*2':eval=frame`, `crop=${w}:${h}`]
-        : []),
-      ...(speed !== 1 ? [`setpts=PTS/${speed.toFixed(3)}`] : []),
-      ...(editConfig.fadeInOut !== false
-        ? [`fade=t=in:st=0:d=0.2`, `fade=t=out:st=${Math.max(0.3, outDuration - 0.25).toFixed(2)}:d=0.25`]
-        : []),
-    ];
-    if (assFilter) vfParts.push(assFilter);
-    args.push('-vf', vfParts.join(','));
+    baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
   }
+
+  if (editConfig.progressBar) {
+    const barH = Math.max(6, Math.round(h * 0.005));
+    const fullGraph = `${baseGraph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
+    args.push('-filter_complex', fullGraph, '-map', '[vout]');
+  } else {
+    args.push('-filter_complex', baseGraph, '-map', '[vpre]');
+  }
+  if (hasAudio) args.push('-map', '0:a?');
 
   args.push('-r', '30', '-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-pix_fmt', 'yuv420p');
 

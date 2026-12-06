@@ -89,6 +89,11 @@ export interface EditConfig {
   subPosition: 'top' | 'middle' | 'bottom';
   highlightColor: 'yellow' | 'white' | 'green' | 'red' | 'cyan';
   titlePosition: 'auto' | 'near' | 'hidden';
+  titleTiming?: 'full' | 'hook3s' | 'hidden';
+  cameraStyle?: 'static' | 'auto_podcast' | 'punch_zoom' | 'ken_burns';
+  vignette?: boolean;
+  progressBar?: boolean;
+  letterbox?: boolean;
   creatorHandle: string;
   mirror: boolean;
   fadeInOut: boolean;
@@ -113,7 +118,7 @@ export interface Clip {
   end_sec: number;
   aspect_ratio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
   crop_mode: 'center' | 'left' | 'right' | 'fit' | 'split';
-  subtitle_style: 'podcast' | 'pov' | 'hormozi' | 'neon' | 'minimal' | 'none';
+  subtitle_style: 'podcast' | 'podcast_clean' | 'pov' | 'hormozi' | 'neon' | 'minimal' | 'none';
   subtitles: SubtitleLine[];
   edit_config?: EditConfig;
   score_breakdown?: ScoreBreakdown;

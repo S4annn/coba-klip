@@ -33,11 +33,111 @@ const DEFAULT_EDIT_CONFIG: EditConfig = {
   subPosition: 'bottom',
   highlightColor: 'yellow',
   titlePosition: 'auto',
+  titleTiming: 'full',
+  cameraStyle: 'static',
+  vignette: false,
+  progressBar: false,
+  letterbox: false,
   creatorHandle: '',
   mirror: false,
   fadeInOut: true,
   voiceBoost: true,
 };
+
+const SMART_PRESETS: Array<{
+  id: string;
+  label: string;
+  sub: string;
+  patch: Partial<Clip>;
+  edit: Partial<EditConfig>;
+}> = [
+  {
+    id: 'podcast_pro',
+    label: 'Podcast Pro',
+    sub: 'Multi-Cam + Clean',
+    patch: { aspect_ratio: '9:16', crop_mode: 'split', subtitle_style: 'podcast_clean', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'auto_podcast',
+      titleTiming: 'hidden',
+      titlePosition: 'hidden',
+      subPosition: 'middle',
+      colorPreset: 'cinema',
+      vignette: true,
+      progressBar: false,
+      letterbox: false,
+      speed: 1,
+    },
+  },
+  {
+    id: 'gaming_pov',
+    label: 'Gaming / POV',
+    sub: 'Blur BG + Judul',
+    patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'pov', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'full',
+      titlePosition: 'auto',
+      subPosition: 'bottom',
+      colorPreset: 'vivid',
+      vignette: false,
+      progressBar: false,
+      letterbox: false,
+      speed: 1,
+    },
+  },
+  {
+    id: 'story_edukasi',
+    label: 'Edukasi / Story',
+    sub: 'Slow Zoom + 3d Hook',
+    patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'hormozi', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'ken_burns',
+      titleTiming: 'hook3s',
+      titlePosition: 'auto',
+      subPosition: 'bottom',
+      highlightColor: 'yellow',
+      colorPreset: 'crisp',
+      vignette: false,
+      progressBar: true,
+      letterbox: false,
+      speed: 1.08,
+    },
+  },
+  {
+    id: 'debat_opini',
+    label: 'Debat / Opini',
+    sub: 'Punch Cut + Kinetic',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast', enable_zoom: 1 },
+    edit: {
+      cameraStyle: 'punch_zoom',
+      titleTiming: 'hook3s',
+      titlePosition: 'auto',
+      subPosition: 'middle',
+      highlightColor: 'yellow',
+      colorPreset: 'crisp',
+      vignette: true,
+      progressBar: true,
+      letterbox: false,
+      speed: 1.08,
+    },
+  },
+  {
+    id: 'raw_clean',
+    label: 'Raw Bersih',
+    sub: 'Tanpa Teks',
+    patch: { aspect_ratio: '4:3', crop_mode: 'center', subtitle_style: 'none', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'hidden',
+      titlePosition: 'hidden',
+      colorPreset: 'natural',
+      vignette: false,
+      progressBar: false,
+      letterbox: false,
+      speed: 1,
+    },
+  },
+];
 
 const COLOR_FILTERS: Record<EditConfig['colorPreset'], string> = {
   natural: 'none',
@@ -469,6 +569,9 @@ export function StudioPage() {
     if (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov') {
       return { mode: 'line' as const, lines: [hit.text], activeIndex: 0 };
     }
+    if (draft.subtitle_style === 'podcast_clean') {
+      return { mode: 'podcast_clean' as const, lines: [hit.text.toUpperCase()], activeIndex: 0 };
+    }
 
     const allWords = hit.text.trim().split(/\s+/).filter(Boolean);
     if (allWords.length === 0) return null;
@@ -491,11 +594,55 @@ export function StudioPage() {
     return { mode: 'karaoke' as const, lines: words, activeIndex: globalWordIdx - groupStart };
   }, [draft, currentTime]);
 
+  const relClipTime = draft ? Math.max(0, currentTime - draft.start_sec) : 0;
+  const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
+  const clipProgressPct = Math.max(0, Math.min(100, (relClipTime / Math.max(0.5, clipDuration)) * 100));
+
+  const effectiveTitleTiming =
+    editCfg.titleTiming || (editCfg.titlePosition === 'hidden' ? 'hidden' : 'full');
+
   const showPovText = useMemo(() => {
     if (!draft || !draft.hook_text?.trim() || draft.subtitle_style === 'none') return false;
-    if (editCfg.titlePosition === 'hidden') return false;
+    if (editCfg.titlePosition === 'hidden' || effectiveTitleTiming === 'hidden') return false;
+    if (effectiveTitleTiming === 'hook3s' && relClipTime > 3.6) return false;
     return true;
-  }, [draft, editCfg.titlePosition]);
+  }, [draft, editCfg.titlePosition, effectiveTitleTiming, relClipTime]);
+
+  // Live Multi-Cam & Motion preview calculation (sinkron dengan FFmpeg!)
+  const liveCameraMode = useMemo(() => {
+    const style = editCfg.cameraStyle || (draft?.enable_zoom ? 'punch_zoom' : 'static');
+    if (style === 'auto_podcast' && draft?.aspect_ratio === '9:16') {
+      const cycle = relClipTime % 13.5;
+      if (cycle < 4.5) return { crop: 'split' as const, zoom: 1, label: 'CAM: SPLIT' };
+      if (cycle < 9.0) return { crop: 'left' as const, zoom: 1.04, label: 'CAM: KIRI' };
+      return { crop: 'right' as const, zoom: 1.04, label: 'CAM: KANAN' };
+    }
+    if (style === 'punch_zoom') {
+      const zoomed = relClipTime % 7 >= 3.5;
+      return { crop: draft?.crop_mode || 'fit', zoom: zoomed ? 1.11 : 1, label: zoomed ? 'PUNCH 1.11x' : 'NORMAL' };
+    }
+    if (style === 'ken_burns') {
+      const z = 1 + 0.12 * Math.min(1, relClipTime / Math.max(1, clipDuration));
+      return { crop: draft?.crop_mode || 'fit', zoom: z, label: `ZOOM ${z.toFixed(2)}x` };
+    }
+    return { crop: draft?.crop_mode || 'fit', zoom: 1, label: '' };
+  }, [editCfg.cameraStyle, draft?.enable_zoom, draft?.aspect_ratio, draft?.crop_mode, relClipTime, clipDuration]);
+
+  const applySmartPreset = (preset: (typeof SMART_PRESETS)[number]) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ...preset.patch,
+        edit_config: {
+          ...mergeEditConfig(prev.edit_config),
+          ...preset.edit,
+        },
+      };
+    });
+    setDirty(true);
+    showToast(`Preset "${preset.label}" diterapkan.`);
+  };
 
   const filteredTranscript = useMemo(() => {
     const list = project?.transcript || [];
@@ -603,7 +750,6 @@ export function StudioPage() {
     );
   }
 
-  const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
   const effectiveDuration = clipDuration / (editCfg.speed || 1);
   const breakdown = draft?.score_breakdown || {
     hook: draft?.viral_score || 85,
@@ -950,23 +1096,28 @@ export function StudioPage() {
                     )}
 
                     {isYoutubeStream && project.youtube_id ? (
-                      <YoutubePreviewPlayer
-                        videoId={project.youtube_id}
-                        startSec={draft.start_sec}
-                        endSec={draft.end_sec}
-                        playing={playing}
-                        muted={muted}
-                        speed={editCfg.speed}
-                        filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
-                        mirror={editCfg.mirror}
-                        seekTrigger={ytSeek}
-                        aspectRatio={draft.aspect_ratio}
-                        cropMode={draft.crop_mode}
-                        onTimeUpdate={setCurrentTime}
-                        onPlayStateChange={setPlaying}
-                      />
+                      <div
+                        className="h-full w-full transition-transform duration-300"
+                        style={{ transform: liveCameraMode.zoom !== 1 ? `scale(${liveCameraMode.zoom})` : undefined }}
+                      >
+                        <YoutubePreviewPlayer
+                          videoId={project.youtube_id}
+                          startSec={draft.start_sec}
+                          endSec={draft.end_sec}
+                          playing={playing}
+                          muted={muted}
+                          speed={editCfg.speed}
+                          filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
+                          mirror={editCfg.mirror}
+                          seekTrigger={ytSeek}
+                          aspectRatio={draft.aspect_ratio}
+                          cropMode={liveCameraMode.crop}
+                          onTimeUpdate={setCurrentTime}
+                          onPlayStateChange={setPlaying}
+                        />
+                      </div>
                     ) : (
-                      <div className="relative z-10 flex h-full w-full items-center justify-center">
+                      <div className="relative z-10 flex h-full w-full items-center justify-center overflow-hidden">
                         <video
                           ref={videoRef}
                           src={project.video_url || undefined}
@@ -983,14 +1134,53 @@ export function StudioPage() {
                           onClick={togglePlay}
                           style={{
                             filter: previewFilterCss !== 'none' ? previewFilterCss : undefined,
-                            transform: editCfg.mirror ? 'scaleX(-1)' : undefined,
+                            transform: `${editCfg.mirror ? 'scaleX(-1) ' : ''}${liveCameraMode.zoom !== 1 ? `scale(${liveCameraMode.zoom})` : ''}`.trim() || undefined,
                           }}
-                          className={`cursor-pointer ${
-                            draft.crop_mode === 'fit'
+                          className={`cursor-pointer transition-transform duration-300 ${
+                            liveCameraMode.crop === 'fit'
                               ? 'w-full object-contain'
-                              : `h-full w-full ${videoObjectClass}`
+                              : liveCameraMode.crop === 'left'
+                                ? 'h-full w-full object-cover object-left'
+                                : liveCameraMode.crop === 'right'
+                                  ? 'h-full w-full object-cover object-right'
+                                  : `h-full w-full ${videoObjectClass}`
                           }`}
                         />
+                      </div>
+                    )}
+
+                    {/* Vignette Sinematik Overlay */}
+                    {editCfg.vignette && (
+                      <div
+                        className="pointer-events-none absolute inset-0 z-15"
+                        style={{
+                          background: 'radial-gradient(circle, transparent 48%, rgba(0,0,0,0.72) 100%)',
+                        }}
+                      />
+                    )}
+
+                    {/* Letterbox Cinema 2.35:1 */}
+                    {editCfg.letterbox && (
+                      <>
+                        <div className="pointer-events-none absolute inset-x-0 top-0 z-15 h-[9%] bg-black" />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-15 h-[9%] bg-black" />
+                      </>
+                    )}
+
+                    {/* Progress Bar Retensi */}
+                    {editCfg.progressBar && (
+                      <div className="pointer-events-none absolute inset-x-0 top-0 z-25 h-1 bg-white/15">
+                        <div
+                          className="h-full transition-all duration-150"
+                          style={{ width: `${clipProgressPct}%`, backgroundColor: activeHighlightColor }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Live Multi-Cam / Motion Badge */}
+                    {liveCameraMode.label && (
+                      <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                        {liveCameraMode.label}
                       </div>
                     )}
 
@@ -1057,6 +1247,16 @@ export function StudioPage() {
                               </span>
                             ))}
                           </div>
+                        ) : karaokeCue.mode === 'podcast_clean' ? (
+                          <span
+                            className="inline-block max-w-[235px] text-balance text-[13px] font-black uppercase leading-tight tracking-tight text-white"
+                            style={{
+                              textShadow:
+                                '0 2px 6px rgba(0,0,0,0.95), -1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000',
+                            }}
+                          >
+                            {karaokeCue.lines[0]}
+                          </span>
                         ) : karaokeCue.mode === 'line' ? (
                           <span
                             className="inline-block text-sm font-semibold leading-snug text-white"
@@ -1364,6 +1564,24 @@ export function StudioPage() {
                   )}
                 </div>
 
+                {/* 1-Klik Smart Edit Presets */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Smart Edit Preset (1 klik sesuai konten)</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SMART_PRESETS.map((pr) => (
+                      <button
+                        key={pr.id}
+                        type="button"
+                        onClick={() => applySmartPreset(pr)}
+                        className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-left transition hover:border-zinc-500 hover:bg-zinc-900"
+                      >
+                        <div className="text-xs font-medium text-zinc-100">{pr.label}</div>
+                        <div className="font-mono text-[10px] text-zinc-500">{pr.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Titles */}
                 <div className="space-y-3">
                   <div>
@@ -1380,21 +1598,26 @@ export function StudioPage() {
                       <label className="text-xs text-zinc-400">Judul atas video</label>
                       <div className="flex gap-1 text-[10px]">
                         {[
-                          { id: 'auto', label: 'Atas' },
-                          { id: 'near', label: 'Dekat' },
+                          { id: 'full', label: 'Penuh' },
+                          { id: 'hook3s', label: 'Hook 3d' },
                           { id: 'hidden', label: 'Off' },
-                        ].map((pos) => (
+                        ].map((tm) => (
                           <button
-                            key={pos.id}
+                            key={tm.id}
                             type="button"
-                            onClick={() => updateEditConfig({ titlePosition: pos.id as EditConfig['titlePosition'] })}
+                            onClick={() =>
+                              updateEditConfig({
+                                titleTiming: tm.id as EditConfig['titleTiming'],
+                                titlePosition: tm.id === 'hidden' ? 'hidden' : 'auto',
+                              })
+                            }
                             className={`rounded px-1.5 py-0.5 transition ${
-                              editCfg.titlePosition === pos.id
+                              effectiveTitleTiming === tm.id
                                 ? 'bg-zinc-800 text-white'
                                 : 'text-zinc-500 hover:text-zinc-300'
                             }`}
                           >
-                            {pos.label}
+                            {tm.label}
                           </button>
                         ))}
                       </div>
@@ -1403,9 +1626,42 @@ export function StudioPage() {
                       type="text"
                       value={draft.hook_text}
                       onChange={(e) => updateDraft({ hook_text: e.target.value })}
-                      placeholder="Kosongkan untuk menyembunyikan judul atas..."
+                      placeholder="Kosongkan atau pilih Off untuk tampilan podcast bersih..."
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-zinc-500"
                     />
+                  </div>
+                </div>
+
+                {/* Gerakan Kamera & Cut Otomatis */}
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera & potongan otomatis</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { id: 'static', label: 'Statis', sub: '1 frame stabil' },
+                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Split ↔ Close-Up' },
+                      { id: 'punch_zoom', label: 'Punch-In Cut', sub: 'Zoom ritmis 1.11x' },
+                      { id: 'ken_burns', label: 'Slow Zoom', sub: 'Sinematik 1→1.12x' },
+                    ].map((cam) => {
+                      const activeCam = (editCfg.cameraStyle || 'static') === cam.id;
+                      return (
+                        <button
+                          key={cam.id}
+                          type="button"
+                          onClick={() => {
+                            updateEditConfig({ cameraStyle: cam.id as EditConfig['cameraStyle'] });
+                            updateDraft({ enable_zoom: cam.id === 'punch_zoom' ? 1 : 0 });
+                          }}
+                          className={`rounded-lg border p-2 text-left transition ${
+                            activeCam
+                              ? 'border-white bg-zinc-900 text-white'
+                              : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div className="text-xs font-medium">{cam.label}</div>
+                          <div className="font-mono text-[10px] text-zinc-500">{cam.sub}</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1470,6 +1726,7 @@ export function StudioPage() {
                     <label className="mb-2 block text-xs text-zinc-400">Gaya subtitle</label>
                     <div className="grid grid-cols-2 gap-1.5">
                       {[
+                        { id: 'podcast_clean', label: 'Podcast Clean' },
                         { id: 'podcast', label: 'Podcast Kinetic' },
                         { id: 'pov', label: 'Meme / POV' },
                         { id: 'hormozi', label: 'Hormozi Bold' },
@@ -1626,14 +1883,33 @@ export function StudioPage() {
                   />
                 </div>
 
-                {/* Pro Toggles */}
+                {/* Efek Visual & Finishing Studio */}
                 <div className="space-y-1.5">
+                  <label className="mb-1 block text-xs text-zinc-400">Efek visual & audio</label>
                   <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
-                    <span className="text-zinc-300">Dynamic punch-in zoom</span>
+                    <span className="text-zinc-300">Vignette sinematik (tepi gelap)</span>
                     <input
                       type="checkbox"
-                      checked={Boolean(draft.enable_zoom)}
-                      onChange={(e) => updateDraft({ enable_zoom: e.target.checked ? 1 : 0 })}
+                      checked={Boolean(editCfg.vignette)}
+                      onChange={(e) => updateEditConfig({ vignette: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Progress bar retensi (atas)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.progressBar)}
+                      onChange={(e) => updateEditConfig({ progressBar: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Letterbox cinema (2.35:1)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.letterbox)}
+                      onChange={(e) => updateEditConfig({ letterbox: e.target.checked })}
                       className="h-4 w-4 accent-white"
                     />
                   </label>
