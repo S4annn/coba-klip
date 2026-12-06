@@ -44,7 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Link to="/" className="hover:opacity-80">
             <BrandMark tone="light" />
           </Link>
-          <span className="rounded border border-orange-200 bg-orange-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-orange-700">
+          <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700">
             {user.planDetails?.name || user.plan}
           </span>
         </div>
@@ -74,7 +74,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="space-y-3">
         <div className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3">
-          <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+          <div className="flex items-center justify-between text-[12px] text-zinc-500">
             <span>Kredit</span>
             <span className="font-semibold text-zinc-900">
               {user.credits_remaining.toFixed(1)}/{user.credits_minutes}m
@@ -95,7 +95,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <div className="space-y-1.5 rounded-xl border border-zinc-200 bg-[#EEF0F4] p-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 font-mono text-[11px] font-semibold text-white">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-[11px] font-semibold text-white">
               {initials}
             </div>
             <div className="min-w-0">

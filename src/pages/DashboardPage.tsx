@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Clock, Download, Film, Loader2, Search, Trash2, Upload } from 'lucide-react';
+import { Clock, Download, Film, Loader2, Search, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
 import { api, formatBytes, formatDateId, formatDurationShort } from '../lib/api';
@@ -127,28 +127,21 @@ export function DashboardPage() {
       <div className="mx-auto max-w-5xl space-y-8">
         <div className="flex flex-col justify-between gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-950">Proyek & Video</h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-              <span>{projects.length} proyek</span>
-              <span>•</span>
-              <span>{renderedVideos.length} MP4 tersimpan</span>
-              <span>•</span>
-              <span>sisa kredit {user?.credits_remaining.toFixed(1)} menit</span>
-              <span>•</span>
-              {user?.has_ai_key ? (
-                <span className="font-medium text-emerald-700">AI Director aktif</span>
-              ) : (
-                <Link to="/pengaturan" className="font-medium text-orange-600 underline underline-offset-4 hover:text-orange-700">
-                  Aktifkan AI Director
-                </Link>
-              )}
-              {user?.has_groq_key && (
+            <h1 className="font-display text-[32px] font-bold leading-none tracking-[-0.03em] text-zinc-950" style={{ fontStretch: '82%' }}>
+              Proyek
+            </h1>
+            <p className="mt-2.5 text-[14px] text-zinc-500">
+              {projects.length} proyek, {renderedVideos.length} MP4 tersimpan, sisa{' '}
+              <span className="font-medium text-zinc-800">{user?.credits_remaining.toFixed(1)} menit</span> render bulan ini.
+              {!user?.has_ai_key && (
                 <>
-                  <span>•</span>
-                  <span className="font-medium text-zinc-700">Whisper STT siap</span>
+                  {' '}
+                  <Link to="/pengaturan" className="font-medium text-orange-600 underline underline-offset-4 hover:text-orange-700">
+                    Aktifkan pemilihan momen AI
+                  </Link>
                 </>
               )}
-            </div>
+            </p>
           </div>
 
           <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-xs shadow-2xs">
@@ -194,15 +187,14 @@ export function DashboardPage() {
                     type="url"
                     value={ytUrl}
                     onChange={(e) => setYtUrl(e.target.value)}
-                    placeholder="Tempel tautan YouTube (https://www.youtube.com/watch?v=...)"
+                    placeholder="Tempel link YouTube, misalnya https://youtu.be/…"
                     className="w-full bg-transparent py-1.5 text-sm text-zinc-950 placeholder-zinc-400 outline-none"
                   />
                   <button
                     type="submit"
                     className="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700"
                   >
-                    Proses
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    Cari momen
                   </button>
                 </div>
 
@@ -348,15 +340,11 @@ export function DashboardPage() {
                       <div>
                         <div className="line-clamp-1 text-[13px] font-semibold text-zinc-950">{vid.title}</div>
                         <div className="mt-0.5 truncate text-[11px] text-zinc-500">{vid.project_title}</div>
-                        <div className="mt-1.5 flex items-center gap-2 font-mono text-[10.5px] text-zinc-400">
-                          {vid.duration_sec > 0 && (
-                            <>
-                              <span>{formatDurationShort(vid.duration_sec)}</span>
-                              <span>•</span>
-                            </>
-                          )}
-                          <span>{formatBytes(vid.file_size_bytes)}</span>
-                          <span>•</span>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-zinc-500">
+                          <span>
+                            {vid.duration_sec > 0 ? `${formatDurationShort(vid.duration_sec)}, ` : ''}
+                            {formatBytes(vid.file_size_bytes)}
+                          </span>
                           <span>{formatDateId(vid.created_at)}</span>
                         </div>
                       </div>
@@ -475,7 +463,7 @@ export function DashboardPage() {
                           <Film className="h-7 w-7" />
                         </div>
                       )}
-                      <div className="absolute bottom-2 right-2 rounded bg-zinc-950/85 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                      <div className="absolute bottom-2 right-2 rounded bg-zinc-950/85 px-1.5 py-0.5 text-[11px] font-medium text-white">
                         {formatDurationShort(prj.duration_sec)}
                       </div>
                     </Link>
@@ -484,22 +472,19 @@ export function DashboardPage() {
                       <div>
                         <Link
                           to={`/studio/${prj.id}`}
-                          className="line-clamp-1 text-[13px] font-semibold text-zinc-950 hover:text-orange-600"
+                          className="line-clamp-1 text-[14px] font-semibold text-zinc-950 hover:text-orange-600"
                         >
                           {prj.title}
                         </Link>
                         {(prj.channel_name || prj.analysis?.content_type) && (
-                          <div className="mt-0.5 truncate text-[11px] text-zinc-500">
-                            {prj.channel_name}
-                            {prj.channel_name && prj.analysis?.content_type ? ' • ' : ''}
-                            {prj.analysis?.content_type}
+                          <div className="mt-0.5 truncate text-[12px] text-zinc-500">
+                            {prj.channel_name || prj.analysis?.content_type}
                           </div>
                         )}
-                        <div className="mt-1.5 flex items-center gap-2 font-mono text-[10.5px] text-zinc-400">
-                          <span>{prj.clip_count || 0} klip</span>
-                          <span>•</span>
-                          <span>{prj.rendered_count || 0} MP4</span>
-                          <span>•</span>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-zinc-500">
+                          <span>
+                            {prj.clip_count || 0} klip{(prj.rendered_count || 0) > 0 ? `, ${prj.rendered_count} siap diunduh` : ''}
+                          </span>
                           <span>{formatDateId(prj.created_at)}</span>
                         </div>
                       </div>
@@ -510,7 +495,6 @@ export function DashboardPage() {
                           className="inline-flex items-center gap-1 text-xs font-medium text-zinc-900 hover:text-orange-600"
                         >
                           Buka Studio
-                          <ArrowRight className="h-3 w-3" />
                         </Link>
                         <button
                           type="button"

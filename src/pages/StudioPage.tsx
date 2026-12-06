@@ -32,6 +32,7 @@ import { api, formatDurationShort, formatTimecode } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
 import { UserMenu } from '../components/UserMenu';
+import { clipColor } from '../lib/clipColors';
 import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, SubtitleLine, TranscriptCue, User } from '../types';
 
 const DEFAULT_FACECAM: FacecamBox = { x: 0.72, y: 0.66, w: 0.26, h: 0.3, camRatio: 0.38 };
@@ -427,6 +428,13 @@ export function StudioPage() {
     else list.sort((a, b) => a.start_sec - b.start_sec);
     return list;
   }, [clips, sortBy]);
+
+  // Warna klip tetap berdasarkan urutan waktu (tidak berubah saat daftar diurutkan ulang)
+  const colorIndexById = useMemo(() => {
+    const byTime = [...clips].sort((a, b) => a.start_sec - b.start_sec || String(a.created_at).localeCompare(String(b.created_at)));
+    return Object.fromEntries(byTime.map((c, i) => [c.id, i])) as Record<string, number>;
+  }, [clips]);
+  const activeClipColor = draft ? clipColor(colorIndexById[draft.id] ?? 0).hex : '#FFFFFF';
 
   const selectClip = (clip: Clip) => {
     setSelectedClipId(clip.id);
@@ -1411,8 +1419,8 @@ export function StudioPage() {
           </Link>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="hidden font-mono text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500 md:inline">
-                CobaKlip
+              <span className="hidden text-[11.5px] font-semibold text-zinc-500 md:inline">
+                cobaklip
               </span>
               <span className="hidden text-zinc-700 md:inline">/</span>
               <h1 className="truncate text-sm font-medium text-white">{project.title}</h1>
@@ -1420,7 +1428,7 @@ export function StudioPage() {
                 {formatDurationShort(project.duration_sec)}
               </span>
             </div>
-            <div className="font-mono text-[11.5px] text-zinc-500">
+            <div className="text-[11.5px] text-zinc-500">
               {project.channel_name ? `${project.channel_name} • ` : ''}
               {project.analysis?.content_type ? `${project.analysis.content_type} • ` : ''}
               Kredit {user?.credits_remaining.toFixed(1)} mnt
@@ -1650,35 +1658,47 @@ export function StudioPage() {
           <div className="max-h-[260px] flex-1 divide-y divide-zinc-800/60 overflow-y-auto lg:max-h-none">
             {sortedClips.map((c, idx) => {
               const active = c.id === selectedClipId;
+              const color = clipColor(colorIndexById[c.id] ?? idx).hex;
               return (
                 <div
                   key={c.id}
                   onClick={() => selectClip(c)}
-                  className={`cursor-pointer px-3.5 py-3 transition ${
+                  className={`relative cursor-pointer py-3 pl-4 pr-3.5 transition ${
                     active ? 'bg-zinc-900' : 'hover:bg-zinc-900/40'
                   }`}
                 >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute bottom-2 left-0 top-2 rounded-r-full transition-all ${active ? 'w-[4px]' : 'w-[3px] opacity-60'}`}
+                    style={{ backgroundColor: color }}
+                  />
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-zinc-100">
-                        {idx + 1}. {c.title}
-                      </div>
+                      <div className="truncate text-[13px] font-medium text-zinc-100">{c.title}</div>
                       <div className="mt-1 font-mono text-[12px] text-zinc-500">
                         {formatTimecode(c.start_sec)} → {formatTimecode(c.end_sec)} ({(c.end_sec - c.start_sec).toFixed(1)}s)
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[12px] text-zinc-400">{c.viral_score}</span>
+                    <span
+                      title="Skor momen"
+                      className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-semibold text-ink"
+                      style={{ backgroundColor: color }}
+                    >
+                      {c.viral_score}
+                    </span>
                   </div>
 
                   <div className="mt-2 flex items-center justify-between text-[11.5px]">
-                    <div className="flex items-center gap-1.5 font-mono text-zinc-500">
+                    <div className="flex items-center gap-1.5 text-zinc-500">
                       {c.category && (
                         <span className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300">
                           {c.category}
                         </span>
                       )}
                       <span>{c.aspect_ratio}</span>
-                      {c.status === 'rendered' && <span className="text-emerald-400">● MP4</span>}
+                      {c.status === 'rendered' && <span className="font-medium text-emerald-400">MP4 siap</span>}
+                      {c.status === 'rendering' && <span className="font-medium text-orange-300">Merender…</span>}
+                      {c.status === 'failed' && <span className="font-medium text-rose-400">Gagal</span>}
                     </div>
                     <div className="flex items-center gap-0.5">
                       <button
@@ -1940,11 +1960,11 @@ export function StudioPage() {
                     {draft.crop_mode === 'split' && draft.aspect_ratio === '9:16' && (
                       <div className="pointer-events-none absolute inset-0 z-15">
                         <div className="absolute inset-x-0 top-0 h-1/2 border-b-2 border-zinc-200/70 bg-black/5">
-                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-200">
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-zinc-200">
                             PEMBICARA KIRI (ATAS)
                           </span>
                         </div>
-                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-zinc-300">
                           PEMBICARA KANAN (BAWAH)
                         </span>
                       </div>
@@ -1957,11 +1977,11 @@ export function StudioPage() {
                           className="absolute inset-x-0 top-0 border-b-2 border-orange-500/80 bg-orange-500/5"
                           style={{ height: `${camRatioPct}%` }}
                         >
-                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-orange-400">
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-orange-400">
                             FACECAM {camRatioPct}% • X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
                           </span>
                         </div>
-                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-zinc-300">
                           GAMEPLAY {100 - camRatioPct}%
                         </span>
                       </div>
@@ -1969,14 +1989,14 @@ export function StudioPage() {
 
                     {/* Teaser Hook Indicator (posisi kanan bawah agar tidak menabrak FACECAM maupun Watermark) */}
                     {hookTeaser.enabled && (
-                      <div className="pointer-events-none absolute bottom-2 right-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[12px] font-bold text-white shadow">
+                      <div className="pointer-events-none absolute bottom-2 right-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 text-[12px] font-bold text-white shadow">
                         + TEASER {hookTeaser.durationSec}d
                       </div>
                     )}
 
                     {/* Live Multi-Cam / Motion Badge */}
                     {liveCameraMode.label && (
-                      <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-zinc-300">
+                      <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-zinc-300">
                         {liveCameraMode.label}
                       </div>
                     )}
@@ -2036,7 +2056,7 @@ export function StudioPage() {
                         }}
                       >
                         {karaokeCue.isSamplePreview && (
-                          <div className="mb-1 font-mono text-[8px] uppercase tracking-wider text-orange-300/90">
+                          <div className="mb-1 text-[10px] font-semibold text-orange-300/90">
                             Preview gaya subtitle (belum ada teks)
                           </div>
                         )}
@@ -2109,7 +2129,7 @@ export function StudioPage() {
 
                     {showSafeZone && (
                       <div className="pointer-events-none absolute inset-0 z-25">
-                        <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-dashed border-rose-500/70 bg-rose-500/15 px-2 pt-1 font-mono text-[12px] text-rose-300">
+                        <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-dashed border-rose-500/70 bg-rose-500/15 px-2 pt-1 text-[12px] text-rose-300">
                           AREA CAPTION TIKTOK/REELS
                         </div>
                         <div className="absolute bottom-[20%] right-0 top-[38%] w-[16%] border-l border-dashed border-rose-500/70 bg-rose-500/15" />
@@ -2204,11 +2224,28 @@ export function StudioPage() {
                     }}
                     className="relative h-8 cursor-pointer overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
                   >
+                    {/* Semua klip lain tampil samar dengan warnanya masing-masing */}
+                    {clips
+                      .filter((c) => c.id !== draft.id)
+                      .map((c) => (
+                        <div
+                          key={c.id}
+                          aria-hidden="true"
+                          className="absolute inset-y-[30%] rounded-sm opacity-40"
+                          style={{
+                            left: `${(c.start_sec / Math.max(1, project.duration_sec)) * 100}%`,
+                            width: `${Math.max(0.4, ((c.end_sec - c.start_sec) / Math.max(1, project.duration_sec)) * 100)}%`,
+                            backgroundColor: clipColor(colorIndexById[c.id] ?? 0).hex,
+                          }}
+                        />
+                      ))}
                     <div
-                      className="absolute inset-y-0 bg-white/15 ring-1 ring-inset ring-white/50"
+                      className="absolute inset-y-0 rounded-[3px] border-2"
                       style={{
                         left: `${(draft.start_sec / Math.max(1, project.duration_sec)) * 100}%`,
-                        width: `${((draft.end_sec - draft.start_sec) / Math.max(1, project.duration_sec)) * 100}%`,
+                        width: `${Math.max(0.6, ((draft.end_sec - draft.start_sec) / Math.max(1, project.duration_sec)) * 100)}%`,
+                        borderColor: activeClipColor,
+                        backgroundColor: `${activeClipColor}33`,
                       }}
                     />
                     <div
@@ -2219,7 +2256,7 @@ export function StudioPage() {
 
                   <div className="grid grid-cols-3 gap-2 text-xs">
                     <div>
-                      <label className="mb-1 block font-mono text-[11.5px] text-zinc-500">Mulai (dtk)</label>
+                      <label className="mb-1 block text-[11.5px] text-zinc-500">Mulai (dtk)</label>
                       <input
                         type="number"
                         step="0.5"
@@ -2235,7 +2272,7 @@ export function StudioPage() {
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block font-mono text-[11.5px] text-zinc-500">Selesai (dtk)</label>
+                      <label className="mb-1 block text-[11.5px] text-zinc-500">Selesai (dtk)</label>
                       <input
                         type="number"
                         step="0.5"
@@ -2253,7 +2290,7 @@ export function StudioPage() {
                       />
                     </div>
                     <div className="flex flex-col justify-end">
-                      <div className="mb-1 flex items-center justify-between font-mono text-[11.5px] text-zinc-500">
+                      <div className="mb-1 flex items-center justify-between text-[11.5px] text-zinc-500">
                         <span>Durasi</span>
                         <span className="text-zinc-200">
                           {effectiveDuration.toFixed(1)}d{editCfg.speed !== 1 ? ` (${editCfg.speed}x)` : ''}
@@ -2320,13 +2357,13 @@ export function StudioPage() {
                           {project.analysis.creator_name || project.channel_name || 'Kreator Video'}
                         </div>
                         {project.analysis.content_type && (
-                          <div className="mt-0.5 font-mono text-[11.5px] text-zinc-400">
+                          <div className="mt-0.5 text-[11.5px] text-zinc-400">
                             {project.analysis.content_type}
                           </div>
                         )}
                       </div>
                       {project.analysis.engine && (
-                        <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[12px] text-zinc-400">
+                        <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[12px] text-zinc-400">
                           {project.analysis.engine}
                         </span>
                       )}
@@ -2371,7 +2408,7 @@ export function StudioPage() {
                       { label: 'Dibagikan', val: breakdown.shareability },
                     ].map((m) => (
                       <div key={m.label}>
-                        <div className="flex justify-between font-mono text-[11.5px] text-zinc-500">
+                        <div className="flex justify-between text-[11.5px] text-zinc-500">
                           <span>{m.label}</span>
                           <span className="text-zinc-300">{m.val}</span>
                         </div>
@@ -2401,7 +2438,7 @@ export function StudioPage() {
                         className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-left transition last:odd:col-span-2 hover:border-zinc-500 hover:bg-zinc-900"
                       >
                         <div className="text-xs font-medium text-zinc-100">{pr.label}</div>
-                        <div className="font-mono text-[11.5px] text-zinc-500">{pr.sub}</div>
+                        <div className="text-[11.5px] text-zinc-500">{pr.sub}</div>
                       </button>
                     ))}
                   </div>
@@ -2486,12 +2523,12 @@ export function StudioPage() {
                           <Focus className="h-3.5 w-3.5 text-orange-400" />
                           Ikuti wajah pembicara otomatis
                         </div>
-                        <div className="mt-0.5 font-mono text-[11.5px] text-zinc-400">
+                        <div className="mt-0.5 text-[11.5px] text-zinc-400">
                           AI menggeser bingkai ke orang yang sedang bicara
                         </div>
                       </div>
                       {(editCfg.cameraKeyframes?.length || 0) > 0 && (
-                        <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[12px] font-medium text-emerald-300">
+                        <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[12px] font-medium text-emerald-300">
                           {editCfg.cameraKeyframes?.length} shot
                         </span>
                       )}
@@ -2518,7 +2555,7 @@ export function StudioPage() {
                           }`}
                         >
                           <div className="text-xs font-medium">{cam.label}</div>
-                          <div className="font-mono text-[11.5px] text-zinc-500">{cam.sub}</div>
+                          <div className="text-[11.5px] text-zinc-500">{cam.sub}</div>
                         </button>
                       );
                     })}
@@ -2578,7 +2615,7 @@ export function StudioPage() {
                             : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
                         }`}
                       >
-                        <div className="font-mono text-xs font-medium">{ar.label}</div>
+                        <div className="text-xs font-medium">{ar.label}</div>
                         <div className="text-[11.5px] text-zinc-500">{ar.sub}</div>
                       </button>
                     ))}
@@ -2641,7 +2678,7 @@ export function StudioPage() {
                           }
                           className="w-full accent-orange-500"
                         />
-                        <div className="mt-0.5 flex justify-between font-mono text-[12px] text-zinc-500">
+                        <div className="mt-0.5 flex justify-between text-[12px] text-zinc-500">
                           <span>Kiri (0%)</span>
                           <span>Tengah (50%)</span>
                           <span>Kanan (100%)</span>
@@ -2657,7 +2694,7 @@ export function StudioPage() {
                           <Gamepad2 className="h-3.5 w-3.5" />
                           Posisi Facecam di Video Asli
                         </span>
-                        <span className="font-mono text-[11.5px] text-zinc-400">Cam {camRatioPct}%</span>
+                        <span className="text-[11.5px] text-zinc-400">Cam {camRatioPct}%</span>
                       </div>
                       <div className="grid grid-cols-4 gap-1 text-[11.5px]">
                         {[
@@ -2676,7 +2713,7 @@ export function StudioPage() {
                           </button>
                         ))}
                       </div>
-                      <div className="grid grid-cols-2 gap-2 font-mono text-[11.5px] text-zinc-400">
+                      <div className="grid grid-cols-2 gap-2 text-[11.5px] text-zinc-400">
                         <label className="space-y-1">
                           <div className="flex justify-between">
                             <span>X (Kiri-Kanan)</span>
@@ -3005,7 +3042,7 @@ export function StudioPage() {
                       />
                     </label>
                     {hookTeaser.enabled && (
-                      <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-2.5 font-mono text-[11.5px]">
+                      <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-2.5 text-[11.5px]">
                         <div>
                           <span className="mb-1 block text-zinc-500">Ambil dari dtk</span>
                           <input
@@ -3407,7 +3444,7 @@ export function StudioPage() {
                     className="mt-2.5 w-full rounded-lg border border-zinc-800 bg-[#14161C] p-2.5 text-xs leading-relaxed text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-500"
                   />
                   <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11.5px] text-zinc-500">
+                    <span className="text-[11.5px] text-zinc-500">
                       {(draft.social_caption || '').length} karakter
                     </span>
                     <button
@@ -3495,7 +3532,7 @@ export function StudioPage() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 font-mono text-[11.5px] text-zinc-500">
+                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 text-[11.5px] text-zinc-500">
                   Shortcut Studio: Space (Putar/Jeda) • ←/→ (±1d) • [ / ] (Set Awal/Akhir) • Ctrl+S (Simpan)
                 </div>
               </div>

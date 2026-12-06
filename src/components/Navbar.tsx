@@ -20,10 +20,14 @@ export function Navbar() {
   };
 
   return (
-    <header className={`sticky top-0 z-50 backdrop-blur-md ${isLanding ? 'bg-sun/90' : 'bg-paper/85'}`}>
+    <header
+      className={`sticky top-0 z-50 backdrop-blur-md ${
+        isLanding ? 'dark-nav border-b border-white/8 bg-night/80' : 'bg-paper/85'
+      }`}
+    >
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
         <Link to="/" className="transition-opacity hover:opacity-80">
-          <BrandMark tone="light" />
+          <BrandMark tone={isLanding ? 'dark' : 'light'} />
         </Link>
 
         <nav className="hidden items-center gap-6 text-[14px] font-medium text-zinc-600 md:flex">

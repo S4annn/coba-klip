@@ -6,50 +6,44 @@ import { PricingCards } from '../components/PricingCards';
 import { SiteFooter } from '../components/SiteFooter';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { CLIP_COLORS } from '../lib/clipColors';
 import type { Project } from '../types';
 
 /* ------------------------------------------------------------------ */
-/* Data konten                                                         */
+/* Konten                                                              */
 /* ------------------------------------------------------------------ */
 
 const FRAMES = ['/showcase/podcast.jpg', '/showcase/facecam.jpg', '/showcase/gameplay.jpg'];
 
-// Tiga momen yang "ditemukan" di timeline hero (posisi dalam persen panjang video)
 const CUTS = [
   {
-    left: 9,
+    left: 8,
     width: 9,
-    color: '#FF4F9A',
     img: '/showcase/podcast.jpg',
     pos: '38% 50%',
     tc: '00:14:08',
     dur: '41 dtk',
-    score: 94,
     title: 'Kenapa usaha sering boncos di bulan ketiga',
     words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG', 'ARUS KAS'],
   },
   {
-    left: 47,
+    left: 45,
     width: 8,
-    color: '#2BD9A0',
     img: '/showcase/facecam.jpg',
     pos: '62% 40%',
     tc: '01:12:40',
     dur: '33 dtk',
-    score: 91,
     title: 'Reaksi pas lorong rahasia kebuka',
     words: ['GILA', 'INI', 'SERIUSAN', 'ADA', 'JALAN?'],
   },
   {
     left: 76,
     width: 10,
-    color: '#FFD23F',
     img: '/showcase/gameplay.jpg',
     pos: '50% 50%',
     tc: '02:41:15',
     dur: '52 dtk',
-    score: 88,
-    title: 'Clutch 1 lawan 4 di menit terakhir',
+    title: 'Clutch satu lawan empat di menit terakhir',
     words: ['TINGGAL', 'SATU', 'NYAWA', 'DAN', 'MENANG'],
   },
 ];
@@ -57,89 +51,60 @@ const CUTS = [
 const STEPS = [
   {
     title: 'Tempel link atau unggah video',
-    desc: 'Link YouTube langsung dibaca tanpa mengunduh seluruh video, jadi livestream berjam-jam pun bisa. MP4 dari laptop maksimal 500 MB.',
+    desc: 'Link YouTube dibaca tanpa mengunduh seluruh video, jadi siaran berjam-jam pun bisa. File MP4 dari laptop sampai 500 MB.',
   },
   {
-    title: 'AI menandai momen terbaik',
-    desc: 'Transkrip, grafik bagian yang paling sering diputar ulang, dan bab video dipakai untuk memilih potongan yang punya pembuka kuat.',
+    title: 'Momen terbaik ditandai',
+    desc: 'Transkrip, bagian yang paling sering diputar ulang, dan bab video dipakai untuk memilih potongan dengan pembuka yang kuat.',
   },
   {
     title: 'Rapikan di Studio',
-    desc: 'Geser titik awal dan akhir, pilih rasio 9:16 atau 1:1, susun facecam di atas gameplay, dan edit subtitle kata per kata.',
+    desc: 'Geser titik awal dan akhir, pilih bingkai, susun facecam di atas gameplay, lalu edit subtitle kata per kata.',
   },
   {
-    title: 'Unduh MP4 siap unggah',
-    desc: 'Render H.264 1080×1920 dengan subtitle tertanam, plus file .SRT dan caption + hashtag untuk TikTok, Reels, atau Shorts.',
+    title: 'Unduh MP4',
+    desc: 'Video 1080×1920 dengan subtitle tertanam, ditambah file .SRT dan caption siap tempel untuk TikTok, Reels, atau Shorts.',
   },
 ];
 
-const LAYOUTS = [
+const FEATURES = [
   {
-    id: 'podcast',
-    label: 'Podcast',
-    img: '/showcase/podcast.jpg',
-    pos: '35% 50%',
-    words: ['YANG', 'MENANG', 'BUKAN', 'YANG', 'TERCEPAT'],
-    rows: [
-      ['Kamera', 'Statis, fokus ke pembicara'],
-      ['Jeda hening', 'Dibuang otomatis'],
-      ['Subtitle', 'Bersih, dua baris'],
-      ['Warna', 'Cinema'],
-    ],
+    title: 'Gaya cepat per jenis konten',
+    desc: 'Podcast dua orang, streaming game, kelas, atau debat. Satu klik mengatur bingkai, subtitle, dan warna sekaligus.',
   },
   {
-    id: 'gaming',
-    label: 'Streaming game',
-    img: '/showcase/gameplay.jpg',
-    pos: '50% 50%',
-    split: '/showcase/facecam.jpg',
-    words: ['KETIK', '1', 'KALAU', 'IKUT', 'KAGET'],
-    rows: [
-      ['Tata letak', 'Facecam atas, game bawah'],
-      ['Pembuka', 'Cuplikan klimaks 3 detik'],
-      ['Subtitle', 'Karaoke per kata'],
-      ['Warna', 'Vivid'],
-    ],
+    title: 'Subtitle yang menyala per kata',
+    desc: 'Kata yang sedang diucapkan disorot mengikuti suara. Teksnya bisa diedit, dirapikan AI, atau diterjemahkan.',
   },
   {
-    id: 'edukasi',
-    label: 'Kelas & webinar',
-    img: '/showcase/facecam.jpg',
-    pos: '55% 45%',
-    words: ['SIMPAN', 'DULU', 'POIN', 'KETIGA', 'INI'],
-    rows: [
-      ['Durasi', '30–60 detik per klip'],
-      ['Progress bar', 'Aktif'],
-      ['Branding', '@handle kamu di bawah'],
-      ['Ekspor', 'MP4 + .SRT'],
-    ],
+    title: 'Facecam di atas, game di bawah',
+    desc: 'Tandai kotak webcam sekali, lalu terapkan ke semua klip dalam proyek yang sama.',
   },
-] as const;
+];
 
 const FAQS = [
   {
     q: 'Apakah video YouTube yang panjang harus diunduh dulu?',
-    a: 'Tidak. CobaKlip membaca judul, transkrip, dan grafik bagian yang paling sering diputar ulang langsung dari YouTube. Hanya potongan detik yang kamu render yang diunduh.',
+    a: 'Tidak. CobaKlip membaca judul, transkrip, dan bagian yang paling sering diputar ulang langsung dari YouTube. Hanya potongan detik yang kamu render yang diunduh.',
   },
   {
-    q: 'Apa yang dihitung sebagai kredit menit?',
-    a: 'Kredit terpakai saat kamu merender klip menjadi MP4, sesuai panjang klip. Klip 30 detik memakai 0,5 menit. Membuka proyek, menganalisa, dan mengedit tidak memakai kredit. Kredit diisi ulang setiap bulan.',
+    q: 'Apa yang dihitung sebagai menit render?',
+    a: 'Menit terpakai saat klip dirender jadi MP4, sesuai panjang klip. Klip 30 detik memakai 0,5 menit. Membuka proyek, menganalisa, dan mengedit tidak memakai menit. Kuota diisi ulang tiap bulan.',
   },
   {
     q: 'Bisa pakai API key AI milik sendiri?',
-    a: 'Bisa. Di Pengaturan kamu dapat memasukkan key Google Gemini (gratis dari AI Studio), Groq, atau OpenAI. Key Groq dipakai untuk transkrip Whisper yang sinkron per kata.',
+    a: 'Bisa. Di Pengaturan kamu bisa memasukkan key Google Gemini (gratis dari AI Studio), Groq, atau OpenAI.',
   },
   {
-    q: 'Bisakah facecam ditaruh di atas dan gameplay di bawah?',
-    a: 'Bisa. Pilih tata letak "Facecam + game" di Studio, tandai kotak webcam di video, lalu terapkan ke semua klip dalam satu proyek.',
+    q: 'Kalau link YouTube tidak bisa diambil?',
+    a: 'Kadang YouTube membatasi akses dari server. Kalau itu terjadi, unggah file MP4-nya langsung. Semua fitur Studio tetap sama.',
   },
   {
     q: 'Bagaimana cara membayar paket berbayar?',
-    a: 'Pembayaran diproses Midtrans: QRIS (GoPay, OVO, DANA, ShopeePay), virtual account bank, atau kartu. Paket aktif otomatis begitu pembayaran terkonfirmasi.',
+    a: 'Lewat Midtrans: QRIS (GoPay, OVO, DANA, ShopeePay), virtual account bank, atau kartu. Paket aktif begitu pembayaran terkonfirmasi, tanpa tagihan otomatis.',
   },
 ];
 
-// Bentuk gelombang suara yang deterministik (tidak berubah setiap render)
 function useWaveform(count: number) {
   return useMemo(() => {
     const out: number[] = [];
@@ -155,7 +120,7 @@ function useWaveform(count: number) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Komponen kecil                                                      */
+/* Komponen                                                            */
 /* ------------------------------------------------------------------ */
 
 function VerticalClip({
@@ -163,42 +128,25 @@ function VerticalClip({
   pos,
   words,
   tick,
-  split,
-  className = '',
-  style,
+  accent,
 }: {
   img: string;
   pos: string;
   words: readonly string[];
   tick: number;
-  split?: string;
-  className?: string;
-  style?: React.CSSProperties;
+  accent: string;
 }) {
   const active = tick % words.length;
   return (
-    <div
-      className={`relative aspect-[9/16] overflow-hidden rounded-[14px] bg-zinc-900 ${className}`}
-      style={style}
-    >
-      {split ? (
-        <>
-          <img src={split} alt="" className="absolute inset-x-0 top-0 h-[38%] w-full object-cover" style={{ objectPosition: '70% 35%' }} />
-          <img src={img} alt="" className="absolute inset-x-0 bottom-0 h-[62%] w-full object-cover" style={{ objectPosition: pos }} />
-          <div className="absolute inset-x-0 top-[38%] h-[3px] bg-zinc-950" />
-        </>
-      ) : (
-        <img src={img} alt="" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: pos }} />
-      )}
-      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
-      <div className="absolute inset-x-3 bottom-[22%] flex flex-wrap justify-center gap-x-1.5 text-center">
+    <div className="relative aspect-[9/16] overflow-hidden rounded-[12px] bg-night-3">
+      <img src={img} alt="" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: pos }} />
+      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 to-transparent" />
+      <div className="absolute inset-x-2.5 bottom-[20%] flex flex-wrap justify-center gap-x-1.5 text-center">
         {words.map((w, i) => (
           <span
             key={`${w}-${i}`}
-            className={`font-display text-[clamp(13px,1.5vw,19px)] font-extrabold leading-tight tracking-[-0.01em] transition-colors duration-150 ${
-              i === active ? 'text-[#E8FF47]' : 'text-white'
-            }`}
-            style={{ textShadow: '0 2px 0 rgba(0,0,0,.55)' }}
+            className="font-display text-[clamp(12px,1.45vw,19px)] font-extrabold leading-tight text-white transition-colors duration-150"
+            style={{ color: i === active ? accent : undefined, textShadow: '0 2px 0 rgba(0,0,0,.6)' }}
           >
             {w}
           </span>
@@ -207,6 +155,8 @@ function VerticalClip({
     </div>
   );
 }
+
+const display: React.CSSProperties = { fontStretch: '76%' };
 
 /* ------------------------------------------------------------------ */
 /* Halaman                                                             */
@@ -221,21 +171,17 @@ export function LandingPage() {
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroErr, setHeroErr] = useState('');
   const [tick, setTick] = useState(0);
-  const [layoutId, setLayoutId] = useState<(typeof LAYOUTS)[number]['id']>('gaming');
-  const wave = useWaveform(160);
+  const wave = useWaveform(150);
 
   useEffect(() => {
     const id = window.setInterval(() => setTick((n) => n + 1), 620);
     return () => window.clearInterval(id);
   }, []);
 
-  const layout = LAYOUTS.find((l) => l.id === layoutId) || LAYOUTS[0];
-
   const handleHeroSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const url = heroUrl.trim();
     setHeroErr('');
-
     if (!url) {
       navigate(user ? '/dashboard' : '/daftar');
       return;
@@ -244,14 +190,9 @@ export function LandingPage() {
       navigate(`/daftar?yt=${encodeURIComponent(url)}`);
       return;
     }
-
     setHeroBusy(true);
     try {
-      const res = await api.post<{ project: Project }>('/api/projects/youtube', {
-        url,
-        clipFocus,
-        clipLength: 'auto',
-      });
+      const res = await api.post<{ project: Project }>('/api/projects/youtube', { url, clipFocus, clipLength: 'auto' });
       navigate(`/studio/${res.project.id}`);
     } catch (err: any) {
       setHeroErr(err.message || 'Link YouTube tidak bisa dibaca. Periksa lagi tautannya.');
@@ -261,30 +202,30 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-paper text-ink">
+    <div className="min-h-screen bg-night text-white">
       <Navbar />
 
       {/* ============================== HERO ============================== */}
-      <section className="relative overflow-hidden bg-sun">
+      <section className="overflow-hidden">
         <div className="mx-auto max-w-6xl px-4 pt-14 sm:px-6 lg:pt-20">
           <h1
-            className="max-w-[15ch] font-display text-[clamp(44px,8.2vw,108px)] font-extrabold leading-[0.9] tracking-[-0.045em]"
-            style={{ fontStretch: '78%' }}
+            className="max-w-[13ch] font-display text-[clamp(46px,8.6vw,116px)] font-extrabold leading-[0.88] tracking-[-0.045em]"
+            style={display}
           >
             Video panjang masuk. Klip vertikal keluar.
           </h1>
 
-          <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:items-end">
-            <p className="max-w-[46ch] text-[17px] leading-relaxed text-ink/75">
-              Tempel link YouTube atau unggah MP4. CobaKlip mencari momen yang layak dipotong, memasang subtitle,
-              lalu mengekspor MP4 9:16 untuk TikTok, Reels, dan Shorts.
+          <div className="mt-9 grid gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-end">
+            <p className="max-w-[44ch] text-[17px] leading-relaxed text-zinc-400">
+              Tempel link YouTube atau unggah MP4. CobaKlip menandai momen yang layak dipotong, memasang subtitle, lalu
+              mengekspor MP4 9:16 untuk TikTok, Reels, dan Shorts.
             </p>
 
-            <form onSubmit={handleHeroSubmit} className="w-full">
+            <form onSubmit={handleHeroSubmit}>
               <label htmlFor="hero-url" className="sr-only">
                 Link video YouTube
               </label>
-              <div className="flex flex-col gap-2 rounded-[18px] border-2 border-ink bg-white p-2 sm:flex-row">
+              <div className="flex flex-col gap-2 rounded-[16px] bg-white p-1.5 sm:flex-row">
                 <input
                   id="hero-url"
                   type="url"
@@ -297,13 +238,13 @@ export function LandingPage() {
                 <button
                   type="submit"
                   disabled={heroBusy}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-cut px-5 py-3 text-[15px] font-bold text-white transition hover:bg-orange-700 disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 rounded-[11px] bg-cut px-5 py-3 text-[15px] font-semibold text-white transition hover:bg-orange-500 disabled:opacity-60"
                 >
                   {heroBusy && <Loader2 className="h-4 w-4 animate-spin" />}
                   Cari momen
                 </button>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-ink/70">
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
                 <div role="radiogroup" aria-label="Jenis momen" className="flex flex-wrap gap-1">
                   {(
                     [
@@ -320,7 +261,7 @@ export function LandingPage() {
                       aria-checked={clipFocus === id}
                       onClick={() => setClipFocus(id)}
                       className={`rounded-full px-3 py-1 font-medium transition ${
-                        clipFocus === id ? 'bg-ink text-white' : 'text-ink/70 hover:bg-ink/10'
+                        clipFocus === id ? 'bg-white text-ink' : 'text-zinc-400 hover:bg-white/10 hover:text-white'
                       }`}
                     >
                       {label}
@@ -329,14 +270,14 @@ export function LandingPage() {
                 </div>
                 <Link
                   to={user ? '/dashboard' : '/daftar'}
-                  className="inline-flex items-center gap-1.5 font-medium text-ink underline decoration-ink/30 underline-offset-4"
+                  className="inline-flex items-center gap-1.5 font-medium text-zinc-300 underline decoration-white/25 underline-offset-4 hover:text-white"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   atau unggah MP4
                 </Link>
               </div>
               {heroErr && (
-                <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-[13px] text-rose-700">
+                <p role="alert" className="mt-3 rounded-lg bg-rose-500/15 px-3 py-2 text-[13px] text-rose-200">
                   {heroErr}
                 </p>
               )}
@@ -344,59 +285,52 @@ export function LandingPage() {
           </div>
         </div>
 
-        {/* Timeline: elemen khas halaman ini */}
-        <div className="mx-auto mt-14 max-w-6xl px-4 sm:px-6" aria-hidden="true">
-          <div className="rounded-[22px] bg-ink p-3 pb-11 text-white sm:p-4 sm:pb-12">
-            <div className="mb-3 flex items-center justify-between px-1 font-mono text-[11px] text-zinc-400">
+        {/* Timeline — elemen khas halaman */}
+        <div className="mx-auto mt-16 max-w-6xl px-4 sm:px-6" aria-hidden="true">
+          <div className="rounded-[20px] border border-white/8 bg-night-2 p-3 pb-11 sm:p-4 sm:pb-12">
+            <div className="mb-3 flex items-center justify-between px-1 text-[12px] text-zinc-500">
               <span>podcast-episode-47.mp4</span>
-              <span>02:58:12</span>
+              <span className="font-mono">02:58:12</span>
             </div>
-
             <div className="relative">
-              {/* Filmstrip */}
-              <div className="grid h-[64px] grid-cols-8 gap-[3px] overflow-hidden rounded-[10px] sm:h-[88px] sm:grid-cols-12">
+              <div className="grid h-[60px] grid-cols-8 gap-[3px] overflow-hidden rounded-[9px] sm:h-[84px] sm:grid-cols-12">
                 {Array.from({ length: 12 }).map((_, i) => (
                   <img
                     key={i}
                     src={FRAMES[i % FRAMES.length]}
                     alt=""
-                    className={`h-full w-full object-cover opacity-55 ${i >= 8 ? 'hidden sm:block' : ''}`}
+                    className={`h-full w-full object-cover opacity-45 ${i >= 8 ? 'hidden sm:block' : ''}`}
                     style={{ objectPosition: `${(i * 37) % 100}% 50%` }}
                   />
                 ))}
               </div>
-
-              {/* Gelombang suara */}
-              <div className="mt-2 flex h-[38px] items-center gap-[2px]">
+              <div className="mt-2 flex h-[36px] items-center gap-[2px]">
                 {wave.map((v, i) => (
-                  <span key={i} className="flex-1 rounded-full bg-zinc-600" style={{ height: `${v * 100}%` }} />
+                  <span key={i} className="flex-1 rounded-full bg-white/18" style={{ height: `${v * 100}%` }} />
                 ))}
               </div>
-
-              {/* Playhead */}
-              <div className="anim-playhead pointer-events-none absolute -top-1 bottom-0 w-px bg-white/70">
+              <div className="anim-playhead pointer-events-none absolute -top-1 bottom-0 w-px bg-white/60">
                 <span className="absolute -left-[4px] -top-1 h-2 w-[9px] rounded-sm bg-white" />
               </div>
-
-              {/* Bingkai potong */}
               {CUTS.map((c, i) => (
                 <div
                   key={c.tc}
-                  className="anim-cut absolute -top-1.5 bottom-[-6px] rounded-[9px] border-[3px]"
+                  className="anim-cut absolute -top-1.5 bottom-[-6px] rounded-[8px] border-[2.5px]"
                   style={
                     {
                       left: `${c.left}%`,
                       width: `${c.width}%`,
-                      borderColor: c.color,
-                      backgroundColor: `${c.color}33`,
+                      borderColor: CLIP_COLORS[i].hex,
+                      backgroundColor: `${CLIP_COLORS[i].hex}2E`,
                       animationDelay: `${250 + i * 220}ms`,
                       '--from': `${-60 - i * 40}%`,
                     } as React.CSSProperties
                   }
                 >
-                  <span className="absolute -left-[3px] top-1/2 h-5 w-[5px] -translate-y-1/2 rounded-full bg-white" />
-                  <span className="absolute -right-[3px] top-1/2 h-5 w-[5px] -translate-y-1/2 rounded-full bg-white" />
-                  <span className="absolute left-0 top-[calc(100%+8px)] whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink" style={{ backgroundColor: c.color }}>
+                  <span
+                    className="absolute left-0 top-[calc(100%+8px)] whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink"
+                    style={{ backgroundColor: CLIP_COLORS[i].hex }}
+                  >
                     {c.tc}
                   </span>
                 </div>
@@ -404,20 +338,16 @@ export function LandingPage() {
             </div>
           </div>
 
-          {/* Hasil klip */}
-          <div className="relative grid grid-cols-3 gap-3 px-[4%] pt-6 sm:gap-6 sm:px-[10%] lg:px-[16%]">
+          <div className="grid grid-cols-3 gap-3 px-[3%] pt-8 sm:gap-6 sm:px-[10%] lg:px-[15%]">
             {CUTS.map((c, i) => (
               <figure key={c.tc} className="anim-rise" style={{ animationDelay: `${1100 + i * 140}ms` }}>
-                <div
-                  className="rounded-[18px] p-1.5 shadow-[0_18px_40px_-20px_rgba(20,22,28,.6)]"
-                  style={{ backgroundColor: c.color, transform: `rotate(${[-2.5, 1.5, -1][i]}deg)` }}
-                >
-                  <VerticalClip img={c.img} pos={c.pos} words={c.words} tick={tick + i * 2} />
+                <div className="rounded-[16px] p-[5px]" style={{ backgroundColor: CLIP_COLORS[i].hex }}>
+                  <VerticalClip img={c.img} pos={c.pos} words={c.words} tick={tick + i * 2} accent={CLIP_COLORS[i].hex} />
                 </div>
                 <figcaption className="mt-3 hidden sm:block">
-                  <div className="text-[14px] font-semibold leading-snug text-ink">{c.title}</div>
-                  <div className="mt-1 text-[13px] text-ink/65">
-                    {c.dur}, skor momen {c.score}
+                  <div className="text-[14px] font-semibold leading-snug text-white">{c.title}</div>
+                  <div className="mt-1 text-[13px] text-zinc-500">
+                    <span className="font-mono">{c.tc}</span>, {c.dur}
                   </div>
                 </figcaption>
               </figure>
@@ -425,103 +355,71 @@ export function LandingPage() {
           </div>
         </div>
 
-        <p className="mx-auto mt-12 max-w-6xl px-4 pb-20 text-[14px] font-medium text-ink/75 sm:px-6">
-          Contoh: dari 3 jam podcast, tiga potongan ditandai dan langsung jadi klip vertikal. Gratis 30 menit render
-          setiap bulan, tanpa kartu kredit.
+        <p className="mx-auto mt-12 max-w-6xl px-4 pb-24 text-[14px] text-zinc-500 sm:px-6">
+          Dari tiga jam podcast, tiga potongan ditandai dan langsung jadi klip vertikal. Gratis 30 menit render setiap
+          bulan, tanpa kartu kredit.
         </p>
       </section>
 
-      {/* ============================== CARA KERJA ============================== */}
-      <section id="cara-kerja" className="bg-white">
-        <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
-          <h2
-            className="max-w-[18ch] font-display text-[clamp(32px,4.6vw,56px)] font-bold leading-[0.98]"
-            style={{ fontStretch: '82%' }}
-          >
-            Dari tautan sampai file MP4, empat langkah.
-          </h2>
+      {/* ============================== STUDIO ============================== */}
+      <section id="studio" className="border-t border-white/8">
+        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] lg:items-end">
+            <h2 className="max-w-[14ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
+              Satu layar untuk memotong, merapikan, dan mengekspor.
+            </h2>
+            <p className="max-w-[46ch] text-[16px] leading-relaxed text-zinc-400">
+              Daftar klip di kiri, pratinjau 9:16 di tengah, pengaturan di kanan. Semua yang kamu ubah langsung terlihat
+              sebelum dirender.
+            </p>
+          </div>
 
+          <div className="mt-12 overflow-hidden rounded-[18px] border border-white/10 bg-night-2">
+            <img
+              src="/showcase/studio.jpg"
+              alt="Tampilan Studio CobaKlip: daftar klip, pratinjau video vertikal dengan subtitle, dan panel pengaturan"
+              className="block w-full"
+              loading="lazy"
+            />
+          </div>
+
+          <div className="mt-12 grid gap-10 sm:grid-cols-3">
+            {FEATURES.map((f, i) => (
+              <div key={f.title}>
+                <span className="block h-1 w-10 rounded-full" style={{ backgroundColor: CLIP_COLORS[i].hex }} />
+                <h3 className="mt-4 font-display text-[20px] font-bold leading-snug">{f.title}</h3>
+                <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">{f.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ============================== CARA KERJA ============================== */}
+      <section id="cara-kerja" className="bg-night-2">
+        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
+          <h2 className="max-w-[16ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
+            Dari tautan sampai file MP4.
+          </h2>
           <ol className="mt-14 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-4">
             {STEPS.map((s, i) => (
-              <li
-                key={s.title}
-                className="flex flex-col border-t-[3px] border-ink pt-5"
-              >
-                <span className="font-display text-[56px] font-extrabold leading-none tracking-[-0.06em] text-cut" style={{ fontStretch: '75%' }}>
+              <li key={s.title} className="border-t border-white/12 pt-5">
+                <span className="font-display text-[44px] font-extrabold leading-none text-zinc-600" style={display}>
                   {i + 1}
                 </span>
-                <h3 className="mt-6 font-display text-[21px] font-bold leading-snug">{s.title}</h3>
-                <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">{s.desc}</p>
+                <h3 className="mt-5 font-display text-[20px] font-bold leading-snug">{s.title}</h3>
+                <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">{s.desc}</p>
               </li>
             ))}
           </ol>
         </div>
       </section>
 
-      {/* ============================== STUDIO ============================== */}
-      <section id="studio" className="studio-dark bg-ink text-white">
-        <div className="mx-auto grid max-w-6xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] lg:items-center lg:py-28">
-          <div className="mx-auto w-full max-w-[300px]">
-            <VerticalClip
-              key={layout.id}
-              img={layout.img}
-              pos={layout.pos}
-              words={layout.words}
-              tick={tick}
-              split={'split' in layout ? layout.split : undefined}
-              className="ring-1 ring-white/15"
-            />
-          </div>
-
-          <div>
-            <h2
-              className="max-w-[16ch] font-display text-[clamp(32px,4.6vw,56px)] font-bold leading-[0.98]"
-              style={{ fontStretch: '82%' }}
-            >
-              Satu klik untuk gaya yang cocok dengan kontenmu.
-            </h2>
-            <p className="mt-5 max-w-[52ch] text-[16px] leading-relaxed text-zinc-400">
-              Setiap jenis video punya kebutuhan berbeda. Pilih preset, lalu ubah detailnya di Studio: rasio, posisi
-              kamera, gaya subtitle, warna, kecepatan, sampai cuplikan pembuka.
-            </p>
-
-            <div role="tablist" aria-label="Preset gaya" className="mt-8 flex flex-wrap gap-2">
-              {LAYOUTS.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={layoutId === l.id}
-                  onClick={() => setLayoutId(l.id)}
-                  className={`rounded-full px-4 py-2 text-[14px] font-medium transition ${
-                    layoutId === l.id ? 'bg-white text-ink' : 'bg-white/10 text-zinc-300 hover:bg-white/15'
-                  }`}
-                >
-                  {l.label}
-                </button>
-              ))}
-            </div>
-
-            <dl className="mt-8 divide-y divide-white/10 border-y border-white/10">
-              {layout.rows.map(([k, v]) => (
-                <div key={k} className="flex items-baseline justify-between gap-6 py-3.5 text-[15px]">
-                  <dt className="text-zinc-400">{k}</dt>
-                  <dd className="text-right font-medium text-white">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </div>
-      </section>
-
       {/* ============================== HARGA ============================== */}
-      <section id="harga" className="bg-paper">
-        <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
+      <section id="harga" className="bg-paper text-ink">
+        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
           <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <h2
-              className="max-w-[14ch] font-display text-[clamp(32px,4.6vw,56px)] font-bold leading-[0.98]"
-              style={{ fontStretch: '82%' }}
-            >
+            <h2 className="max-w-[14ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
               Bayar sesuai menit yang kamu render.
             </h2>
             <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">
@@ -533,19 +431,19 @@ export function LandingPage() {
       </section>
 
       {/* ============================== FAQ ============================== */}
-      <section id="faq" className="bg-white">
-        <div className="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
-          <h2 className="font-display text-[clamp(28px,3.6vw,44px)] font-bold leading-[1]" style={{ fontStretch: '82%' }}>
+      <section id="faq">
+        <div className="mx-auto grid max-w-6xl gap-10 px-4 py-24 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-32">
+          <h2 className="font-display text-[clamp(30px,3.8vw,48px)] font-bold leading-[1]" style={display}>
             Pertanyaan yang sering masuk
           </h2>
-          <div className="divide-y divide-zinc-200 border-y border-zinc-200">
+          <div className="divide-y divide-white/10 border-y border-white/10">
             {FAQS.map((f, i) => (
               <details key={f.q} className="group" open={i === 0}>
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
                   {f.q}
                   <Plus className="h-5 w-5 shrink-0 text-zinc-500 transition-transform group-open:rotate-45" />
                 </summary>
-                <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-zinc-600">{f.a}</p>
+                <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-zinc-400">{f.a}</p>
               </details>
             ))}
           </div>
@@ -553,17 +451,14 @@ export function LandingPage() {
       </section>
 
       {/* ============================== CTA ============================== */}
-      <section className="bg-white px-4 pb-20 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[28px] bg-sun px-6 py-12 text-ink sm:px-10 lg:flex-row lg:items-center lg:py-16">
-          <h2
-            className="max-w-[18ch] font-display text-[clamp(30px,4.4vw,54px)] font-bold leading-[0.98]"
-            style={{ fontStretch: '80%' }}
-          >
+      <section className="px-4 pb-24 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[24px] bg-cut px-6 py-12 sm:px-10 lg:flex-row lg:items-center lg:py-16">
+          <h2 className="max-w-[17ch] font-display text-[clamp(30px,4.4vw,56px)] font-bold leading-[0.95]" style={display}>
             Arsip video panjangmu sudah berisi puluhan klip.
           </h2>
           <Link
             to={user ? '/dashboard' : '/daftar'}
-            className="shrink-0 rounded-xl bg-ink px-6 py-3.5 text-[15px] font-semibold text-white transition hover:bg-cut"
+            className="shrink-0 rounded-xl bg-white px-6 py-3.5 text-[15px] font-semibold text-ink transition hover:bg-zinc-100"
           >
             {user ? 'Buka proyek saya' : 'Buat akun gratis'}
           </Link>

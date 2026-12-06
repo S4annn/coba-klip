@@ -16,11 +16,13 @@
   --color-ink: #14161C;
   --color-cut: #2E3BFF;
   --color-mark: #FF2E7E;
-  --color-pink: #FF4F9A;
+  --color-night: #0D0F14;
+  --color-night-2: #151821;
+  --color-night-3: #1D2130;
+  --color-pink: #FF5C9A;
+  --color-mint: #35E0A8;
+  --color-lilac: #A99BFF;
   --color-sun: #FFD23F;
-  --color-mint: #2BD9A0;
-  --color-tomato: #FF6A3D;
-  --color-lilac: #B9A7FF;
 
   --color-orange-50: #EEF0FF;
   --color-orange-100: #DFE2FF;
@@ -112,3 +114,15 @@
 .studio-dark ::-webkit-scrollbar-track { background: #121419; }
 .studio-dark ::-webkit-scrollbar-thumb { background: #262A33; }
 .studio-dark ::-webkit-scrollbar-thumb:hover { background: #3A3F4B; }
+
+/* Navbar di atas landing gelap */
+.dark-nav nav,
+.dark-nav nav a { color: #A3AABB; }
+.dark-nav nav a:hover { color: #FFFFFF; }
+.dark-nav a[href='/masuk'] { color: #C9CEDA; }
+.dark-nav a[href='/masuk']:hover { color: #FFFFFF; background: rgba(255,255,255,.08); }
+.dark-nav a[href='/daftar'] { background: #2E3BFF; border-color: #2E3BFF; }
+.dark-nav a[href='/daftar']:hover { background: #4552FF; }
+.dark-nav button { color: #C9CEDA; }
+.dark-nav a[href='/dashboard'] { background: #2E3BFF; }
+.dark-nav a[href='/dashboard']:hover { background: #4552FF; }
