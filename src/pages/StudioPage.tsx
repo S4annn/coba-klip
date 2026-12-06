@@ -242,6 +242,31 @@ function faceXToPanPct(faceX: number, aspectRatio: Clip['aspect_ratio']): number
 }
 
 
+type RenderResult = { clip: Clip; user?: User; creditCostMinutes?: number };
+
+/** Mulai render lalu pantau statusnya sampai MP4 selesai (render berjalan di latar belakang server). */
+async function renderAndWait(clipId: string, onTick?: (sec: number) => void): Promise<RenderResult> {
+  const first = await api.post<RenderResult & { queued?: boolean }>(`/api/clips/${clipId}/render`);
+  if (!first.queued) return first;
+  const started = Date.now();
+  // Maks 20 menit
+  while (Date.now() - started < 20 * 60 * 1000) {
+    await new Promise((r) => setTimeout(r, 3000));
+    onTick?.(Math.round((Date.now() - started) / 1000));
+    let res: { clip: Clip; user: User };
+    try {
+      res = await api.get<{ clip: Clip; user: User }>(`/api/clips/${clipId}`);
+    } catch {
+      continue; // jaringan putus sesaat, coba lagi
+    }
+    if (res.clip.status === 'rendered') return { ...res, creditCostMinutes: first.creditCostMinutes };
+    if (res.clip.status === 'failed') {
+      throw new Error(res.clip.error_message || 'Render gagal.');
+    }
+  }
+  throw new Error('Render terlalu lama. Muat ulang halaman sebentar lagi untuk melihat hasilnya.');
+}
+
 /** Kelompok pengaturan yang bisa dibuka-tutup agar panel Edit tidak penuh sesak. */
 function Group({
   title,
@@ -677,14 +702,13 @@ export function StudioPage() {
 
     setRendering(true);
     try {
-      const res = await api.post<{ clip: Clip; user: User; creditCostMinutes: number }>(
-        `/api/clips/${activeClip.id}/render`
-      );
+      setClips((prev) => prev.map((c) => (c.id === activeClip.id ? { ...c, status: 'rendering' } : c)));
+      const res = await renderAndWait(activeClip.id);
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
       setDraft(res.clip);
-      setUser(res.user);
+      if (res.user) setUser(res.user);
       setViewMode('rendered');
-      showToast(`MP4 selesai dirender (-${res.creditCostMinutes} mnt kredit).`);
+      showToast(`MP4 selesai dirender (-${res.creditCostMinutes ?? 0} mnt kredit).`);
     } catch (err: any) {
       setError(err.message || 'Gagal merender klip.');
     } finally {
@@ -902,7 +926,9 @@ export function StudioPage() {
       const c = targets[i];
       setBatchRenderProgress(`Merender ${i + 1}/${targets.length}...`);
       try {
-        const res = await api.post<{ clip: Clip; user: User }>(`/api/clips/${c.id}/render`);
+        const res = await renderAndWait(c.id, (sec) =>
+          setBatchRenderProgress(`Merender ${i + 1}/${targets.length}… ${sec} dtk`)
+        );
         setClips((prev) => prev.map((x) => (x.id === res.clip.id ? res.clip : x)));
         if (draft?.id === res.clip.id) setDraft(res.clip);
         if (res.user) setUser(res.user);
@@ -1997,7 +2023,7 @@ export function StudioPage() {
 
                     {user?.planDetails.watermark && (
                       <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 font-mono text-[11.5px] text-white/60">
-                        CobaKlip.id
+                        {window.location.host}
                       </div>
                     )}
 

@@ -6,7 +6,17 @@ services:
       - "3000:3000"
     env_file:
       - .env
+    environment:
+      # PO Token provider: membuat yt-dlp lolos cek "bukan bot" tanpa cookies
+      - YTDLP_POT_URL=http://bgutil:4416
+    depends_on:
+      - bgutil
     volumes:
       - ./data:/app/data
       - ./storage:/app/storage
+    restart: unless-stopped
+
+  bgutil:
+    image: brainicism/bgutil-ytdlp-pot-provider
+    container_name: cobaklip-pot
     restart: unless-stopped

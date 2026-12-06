@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-# Install FFmpeg, Python3, yt-dlp, dan font bold untuk burn-in subtitle .ASS di Linux
+# Install FFmpeg, Python3, yt-dlp (+ yt-dlp-ejs untuk tantangan JS YouTube), dan font bold untuk burn-in subtitle .ASS di Linux
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fontconfig \
     fonts-dejavu-core \
     fonts-liberation \
-    && pip3 install --no-cache-dir --break-system-packages yt-dlp \
+    && pip3 install --no-cache-dir --break-system-packages "yt-dlp[default]" bgutil-ytdlp-pot-provider \
     && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
