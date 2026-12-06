@@ -71,13 +71,13 @@ const SMART_PRESETS: Array<{
   {
     id: 'podcast_pro',
     label: 'Podcast Pro',
-    sub: 'Bersih + Vignette',
-    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast_clean', enable_zoom: 0 },
+    sub: 'Split 2 + Bersih',
+    patch: { aspect_ratio: '9:16', crop_mode: 'split', subtitle_style: 'podcast_clean', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
       titleTiming: 'hidden',
       titlePosition: 'hidden',
-      subPosition: 'bottom',
+      subPosition: 'middle',
       colorPreset: 'cinema',
       vignette: true,
       progressBar: false,
@@ -142,8 +142,8 @@ const SMART_PRESETS: Array<{
   {
     id: 'debat_opini',
     label: 'Debat / Opini',
-    sub: 'Kinetic + Bar',
-    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast', enable_zoom: 0 },
+    sub: 'Blur BG + Kinetic',
+    patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'podcast', enable_zoom: 0 },
     edit: {
       cameraStyle: 'static',
       titleTiming: 'hook3s',
@@ -1544,6 +1544,20 @@ export function StudioPage() {
                       </div>
                     )}
 
+                    {/* Split 2 Pembicara Visual Guide Overlay (Atas: Kiri, Bawah: Kanan) */}
+                    {draft.crop_mode === 'split' && draft.aspect_ratio === '9:16' && (
+                      <div className="pointer-events-none absolute inset-0 z-15">
+                        <div className="absolute inset-x-0 top-0 h-1/2 border-b-2 border-zinc-200/70 bg-black/5">
+                          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-200">
+                            PEMBICARA KIRI (ATAS)
+                          </span>
+                        </div>
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                          PEMBICARA KANAN (BAWAH)
+                        </span>
+                      </div>
+                    )}
+
                     {/* Gaming Split Visual Guide Overlay (Facecam Atas + Gameplay Bawah) */}
                     {draft.crop_mode === 'gaming_split' && draft.aspect_ratio === '9:16' && (
                       <div className="pointer-events-none absolute inset-0 z-15">
@@ -2631,7 +2645,7 @@ export function StudioPage() {
                       className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
                     >
                       {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
-                      Whisper Presisi Kata
+                      Transkrip Audio AI
                     </button>
                     <button
                       type="button"
@@ -2701,8 +2715,17 @@ export function StudioPage() {
                 </div>
 
                 {draft.subtitles.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-                    Belum ada subtitle.
+                  <div className="space-y-2.5 rounded-lg border border-dashed border-zinc-800 p-5 text-center text-xs text-zinc-400">
+                    <p>Video ini belum memiliki subtitle (atau YouTube menonaktifkan auto-caption).</p>
+                    <button
+                      type="button"
+                      onClick={handleWhisperTranscribe}
+                      disabled={whispering}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-orange-500 disabled:opacity-50"
+                    >
+                      {whispering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mic className="h-3.5 w-3.5" />}
+                      {whispering ? 'Mentranskrip Audio...' : 'Buat Subtitle Otomatis dari Audio'}
+                    </button>
                   </div>
                 ) : (
                   draft.subtitles.map((line, idx) => (

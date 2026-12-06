@@ -31,6 +31,7 @@ import {
   inspectYoutubeInstant,
   downloadYoutubeSlice,
   transcribeWithGroqWhisper,
+  transcribeWithGeminiAudio,
   buildYoutubeClipsPlan,
   sliceTranscriptForClip,
   polishSubtitlesWithAI,
@@ -961,19 +962,31 @@ app.post('/api/projects/upload', requireAuth, async (req, res) => {
         (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
         process.env.GROQ_API_KEY ||
         '';
+      const effectiveGemini =
+        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+          ? req.user.ai_api_key
+          : '') ||
+        process.env.GEMINI_API_KEY ||
+        '';
       let drafts = [];
       let uploadTranscript = [];
       let uploadAnalysis = null;
 
-      if (effectiveGroq && meta.durationSec <= 2100) {
+      if ((effectiveGroq && meta.durationSec <= 2100) || (effectiveGemini && meta.durationSec <= 900)) {
         try {
-          const wh = await transcribeWithGroqWhisper({
-            inputPath: videoPath,
-            groqApiKey: effectiveGroq,
-            language: 'id',
-          });
-          if (wh.lines.length >= 2) {
-            uploadTranscript = wh.lines;
+          const sttRes = effectiveGroq
+            ? await transcribeWithGroqWhisper({
+                inputPath: videoPath,
+                groqApiKey: effectiveGroq,
+                language: 'id',
+              })
+            : await transcribeWithGeminiAudio({
+                inputPath: videoPath,
+                apiKey: effectiveGemini,
+                durationSec: meta.durationSec,
+              });
+          if (sttRes.lines.length >= 2) {
+            uploadTranscript = sttRes.lines;
             const planRes = await buildYoutubeClipsPlan({
               videoTitle: title,
               durationSec: meta.durationSec,
@@ -992,7 +1005,7 @@ app.post('/api/projects/upload', requireAuth, async (req, res) => {
             ]);
           }
         } catch (whErr) {
-          console.warn('[CobaKlip Upload Whisper skipped]:', whErr.message);
+          console.warn('[CobaKlip Upload STT skipped]:', whErr.message);
         }
       }
 
@@ -1663,7 +1676,7 @@ app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
 app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
   if (IS_VERCEL) {
     return res.status(501).json({
-      error: 'Transkrip audio Groq Whisper butuh FFmpeg di server (jalankan lokal npm start atau deploy Docker).',
+      error: 'Transkrip audio AI butuh FFmpeg di server (jalankan lokal npm start atau deploy Docker).',
     });
   }
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
@@ -1674,9 +1687,16 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
     (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
     process.env.GROQ_API_KEY ||
     '';
-  if (!groqKey) {
+  const geminiKey =
+    (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+      ? req.user.ai_api_key
+      : '') ||
+    process.env.GEMINI_API_KEY ||
+    '';
+
+  if (!groqKey && !geminiKey) {
     return res.status(400).json({
-      error: 'Groq API Key (gsk_...) belum diatur. Masukkan Groq API Key gratis di menu Pengaturan untuk transkripsi Whisper presisi kata.',
+      error: 'Masukkan API Key Gemini atau Groq di menu Pengaturan untuk transkripsi audio AI.',
     });
   }
 
@@ -1704,15 +1724,22 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
       throw new Error('Video sumber tidak tersedia untuk diekstrak audionya.');
     }
 
-    const wh = await transcribeWithGroqWhisper({
-      inputPath,
-      groqApiKey: groqKey,
-      startSec: alreadySliced ? 0 : clip.start_sec,
-      durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-      language: req.body?.language || 'id',
-    });
+    const sttRes = groqKey
+      ? await transcribeWithGroqWhisper({
+          inputPath,
+          groqApiKey: groqKey,
+          startSec: alreadySliced ? 0 : clip.start_sec,
+          durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+          language: req.body?.language || 'id',
+        })
+      : await transcribeWithGeminiAudio({
+          inputPath,
+          apiKey: geminiKey,
+          startSec: alreadySliced ? 0 : clip.start_sec,
+          durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+        });
 
-    if (wh.lines.length === 0) {
+    if (sttRes.lines.length === 0) {
       throw new Error('Tidak ada ucapan yang terdeteksi pada rentang detik klip ini.');
     }
 
@@ -1722,16 +1749,16 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
     } catch {
       currentEditCfg = {};
     }
-    const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, karaokeMode: true };
+    const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, karaokeMode: Boolean(groqKey || currentEditCfg.karaokeMode) };
     await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
-      JSON.stringify(wh.lines),
+      JSON.stringify(sttRes.lines),
       JSON.stringify(nextEditCfg),
       clip.id,
     ]);
     const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
-    res.json({ clip: parseClipRow(updated), modelUsed: wh.modelUsed, wordCount: wh.lines.length });
+    res.json({ clip: parseClipRow(updated), modelUsed: sttRes.modelUsed, wordCount: sttRes.lines.length });
   } catch (err) {
-    res.status(400).json({ error: err.message || 'Transkrip Whisper gagal.' });
+    res.status(400).json({ error: err.message || 'Transkrip audio AI gagal.' });
   } finally {
     if (tempSlicePath && fs.existsSync(tempSlicePath)) {
       try {
@@ -1866,6 +1893,46 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       editConfig = JSON.parse(clip.edit_config_json || '{}');
     } catch {
       editConfig = {};
+    }
+
+    // AUTO-TRANSKRIP SEBELUM RENDER: Jika subtitle masih kosong padahal gaya subtitle aktif,
+    // otomatis transkrip audio potongan klip lewat Groq Whisper / Gemini Audio agar hasil MP4 PASTI punya subtitle!
+    if (clip.subtitle_style !== 'none' && subtitles.length === 0) {
+      const groqKey =
+        req.user.groq_api_key ||
+        (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
+        process.env.GROQ_API_KEY ||
+        '';
+      const geminiKey =
+        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+          ? req.user.ai_api_key
+          : '') ||
+        process.env.GEMINI_API_KEY ||
+        '';
+      if (groqKey || geminiKey) {
+        try {
+          const autoStt = groqKey
+            ? await transcribeWithGroqWhisper({
+                inputPath,
+                groqApiKey: groqKey,
+                startSec: alreadySliced ? 0 : clip.start_sec,
+                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+                language: 'id',
+              })
+            : await transcribeWithGeminiAudio({
+                inputPath,
+                apiKey: geminiKey,
+                startSec: alreadySliced ? 0 : clip.start_sec,
+                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+              });
+          if (autoStt.lines.length > 0) {
+            subtitles = autoStt.lines;
+            await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(subtitles), clip.id]);
+          }
+        } catch (autoErr) {
+          console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
+        }
+      }
     }
 
     await renderClipVideo({

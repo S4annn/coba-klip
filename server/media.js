@@ -783,6 +783,171 @@ export async function transcribeWithGroqWhisper({
   }
 }
 
+/**
+ * Gemini Inline Audio STT (gemini-flash-latest):
+ * Mengekstrak audio 16kHz mono MP3 (~30-200KB per klip) dan mentranskrip langsung via Gemini multimodal!
+ * Bekerja 100% dengan API Key Gemini (tanpa perlu Groq key) dan tahan video YouTube tanpa CC!
+ */
+export async function transcribeWithGeminiAudio({
+  inputPath,
+  apiKey,
+  startSec = 0,
+  durationSec = 0,
+}) {
+  const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!key || key.startsWith('gsk_') || key.startsWith('sk-')) {
+    throw new Error('Transkrip audio Gemini membutuhkan API Key Google Gemini.');
+  }
+  if (!inputPath || !fs.existsSync(inputPath)) {
+    throw new Error('File video/audio tidak ditemukan untuk transkripsi AI.');
+  }
+
+  const audioOut = path.join(SUBS_DIR, `gma_${crypto.randomBytes(6).toString('hex')}.mp3`);
+  try {
+    const ffArgs = ['-y'];
+    if (startSec > 0) ffArgs.push('-ss', String(Math.max(0, startSec)));
+    if (durationSec > 0) ffArgs.push('-t', String(Math.max(2, durationSec)));
+    ffArgs.push('-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '40k', audioOut);
+    await runProcess(FFMPEG_BIN, ffArgs, { timeoutMs: 90000 });
+
+    if (!fs.existsSync(audioOut) || fs.statSync(audioOut).size < 800) {
+      throw new Error('Gagal mengekstrak trek audio dari video.');
+    }
+    const stat = fs.statSync(audioOut);
+    if (stat.size > 16 * 1024 * 1024) {
+      throw new Error('Audio terlalu panjang (>16MB) untuk sekali transkrip Gemini. Perpendek rentang klip.');
+    }
+
+    const b64 = fs.readFileSync(audioOut).toString('base64');
+    const durHint = durationSec > 0 ? Math.round(durationSec) : 30;
+    const prompt = `Transkrip SELURUH ucapan audio ini (durasi sekitar ${durHint} detik) secara akurat ke Bahasa Indonesia / bahasa asli pembicara.
+ATURAN WAJIB:
+1. Pecah menjadi baris pendek 2–5 kata per baris (setiap 1.5–2.8 detik) yang mencakup seluruh ucapan dari awal sampai akhir.
+2. Timestamp start dan end HARUS dalam detik relatif mulai dari 0.0, ketat berurutan, dan tidak tumpang tindih.
+3. Ejaan natural dan rapi tanpa emoji.
+
+Balas HANYA JSON valid:
+{"lines":[{"start":0.2,"end":2.1,"text":"Teks ucapan di sini"}]}`;
+
+    const candidates = ['gemini-flash-latest', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+    let lastErr = null;
+    for (const model of candidates) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [{ inlineData: { mimeType: 'audio/mp3', data: b64 } }, { text: prompt }],
+                },
+              ],
+              generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+            }),
+            signal: AbortSignal.timeout(35000),
+          }
+        );
+        if (!resp.ok) {
+          lastErr = new Error(`${model} (${resp.status}): ${(await resp.text()).slice(0, 160)}`);
+          continue;
+        }
+        const data = await resp.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = safeParseJsonObject(rawText);
+        const rawLines = Array.isArray(parsed?.lines) ? parsed.lines : Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
+        const lines = normalizeTimelineCues(
+          rawLines.map((l, idx) => ({
+            id: `gm_${idx + 1}`,
+            start: Math.max(0, Number(l.start) || 0),
+            end: Math.max((Number(l.start) || 0) + 0.35, Number(l.end) || (Number(l.start) || 0) + 1.8),
+            text: cleanSubtitleDisplayText(l.text),
+          }))
+        );
+        if (lines.length > 0) {
+          return {
+            lines,
+            fullText: lines.map((l) => l.text).join(' '),
+            modelUsed: `Gemini Audio (${model})`,
+          };
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Gagal mentranskrip audio lewat Gemini.');
+  } finally {
+    if (fs.existsSync(audioOut)) {
+      try {
+        fs.unlinkSync(audioOut);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export async function downloadYoutubeAudioSlice(url, outPath, startSec, endSec, cookiesText = '') {
+  const runner = process.env.VERCEL ? null : await detectYtDlpRunner();
+  if (!runner) return null;
+
+  const ffmpegDir = path.isAbsolute(FFMPEG_BIN) ? path.dirname(FFMPEG_BIN) : null;
+  const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
+  const safeEnd = Math.max(safeStart + 15, Math.ceil(Number(endSec) || safeStart + 600));
+  const sectionSpec = `*${safeStart}-${safeEnd}`;
+
+  let tempCookiePath = null;
+  let activeCookiePath = null;
+  const cleanCookies = String(cookiesText || '').trim();
+  if (cleanCookies.length > 20) {
+    tempCookiePath = path.join(SUBS_DIR, `yt_ack_${crypto.randomBytes(6).toString('hex')}.txt`);
+    fs.writeFileSync(tempCookiePath, cleanCookies, 'utf8');
+    activeCookiePath = tempCookiePath;
+  } else {
+    const defaultCookieFile = path.join(DATA_DIR, 'cookies.txt');
+    if (fs.existsSync(defaultCookieFile)) activeCookiePath = defaultCookieFile;
+  }
+
+  try {
+    await runProcess(
+      runner.bin,
+      [
+        ...runner.prefixArgs,
+        '--no-playlist',
+        '--no-warnings',
+        '--force-overwrites',
+        '--no-part',
+        ...(activeCookiePath ? ['--cookies', activeCookiePath] : []),
+        ...(ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : []),
+        '--download-sections',
+        sectionSpec,
+        '-f',
+        'ba[ext=m4a]/ba/bestaudio',
+        '-o',
+        outPath,
+        url,
+      ],
+      { timeoutMs: 90000 }
+    );
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2000) {
+      return outPath;
+    }
+  } catch {
+    return null;
+  } finally {
+    if (tempCookiePath && fs.existsSync(tempCookiePath)) {
+      try {
+        fs.unlinkSync(tempCookiePath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return null;
+}
+
 export async function probeVideo(filePath) {
   const { stdout } = await runProcess(FFPROBE_BIN, [
     '-v',
@@ -927,11 +1092,12 @@ export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeout
     return { text: data?.choices?.[0]?.message?.content || '', modelUsed: 'OpenAI GPT-4o-mini' };
   }
 
-  // Google Gemini: dahulukan generativelanguage.googleapis.com (terbukti tercepat untuk AIza & AQ.), lalu fallback Vertex AI
+  // Google Gemini: dahulukan gemini-flash-latest & 3.1-flash-lite yang stabil (tidak 503/404), lalu fallback 3.5
   const modelCandidates = [
-    'gemini-3.5-flash',
+    'gemini-flash-latest',
+    'gemini-3.1-flash-lite',
     'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
+    'gemini-3.5-flash',
   ];
 
   const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -999,9 +1165,10 @@ export async function callGeminiYoutubeVideoJson({
 
   const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
   const endpoints = [
-    { url: `${studioBase}/gemini-3.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Flash' },
+    { url: `${studioBase}/gemini-flash-latest:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video Flash' },
+    { url: `${studioBase}/gemini-3.1-flash-lite:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.1 Lite' },
     { url: `${studioBase}/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Lite' },
-    { url: `${studioBase}/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 2.5 Flash' },
+    { url: `${studioBase}/gemini-3.5-flash:generateContent?key=${encodeURIComponent(key)}`, label: 'Gemini Video 3.5 Flash' },
   ];
 
   // CRITICAL UNTUK LIVESTREAM PANJANG & ANTI-TIMEOUT VERCEL 504:
@@ -1021,7 +1188,7 @@ export async function callGeminiYoutubeVideoJson({
   };
 
   let lastErr = null;
-  for (const ep of endpoints.slice(0, 2)) {
+  for (const ep of endpoints) {
     try {
       const resp = await fetch(ep.url, {
         method: 'POST',
@@ -1249,15 +1416,16 @@ function getPresetEditConfig(presetName) {
   switch (presetName) {
     case 'podcast_pro':
       return {
-        cropMode: 'center',
+        cropMode: 'split',
         subtitleStyle: 'podcast_clean',
         edit_config: {
           colorPreset: 'cinema',
           speed: 1,
           subScale: 1,
-          subPosition: 'bottom',
+          subPosition: 'middle',
           subOffsetSec: 0,
-          highlightColor: 'white',
+          highlightColor: 'yellow',
+          karaokeMode: false,
           titlePosition: 'hidden',
           titleTiming: 'hidden',
           cameraStyle: 'static',
@@ -1281,6 +1449,7 @@ function getPresetEditConfig(presetName) {
           subPosition: 'bottom',
           subOffsetSec: 0,
           highlightColor: 'yellow',
+          karaokeMode: true,
           titlePosition: 'auto',
           titleTiming: 'hook3s',
           cameraStyle: 'static',
@@ -1295,7 +1464,7 @@ function getPresetEditConfig(presetName) {
       };
     case 'debat_opini':
       return {
-        cropMode: 'center',
+        cropMode: 'fit',
         subtitleStyle: 'podcast',
         edit_config: {
           colorPreset: 'crisp',
@@ -1304,6 +1473,7 @@ function getPresetEditConfig(presetName) {
           subPosition: 'bottom',
           subOffsetSec: 0,
           highlightColor: 'yellow',
+          karaokeMode: false,
           titlePosition: 'auto',
           titleTiming: 'hook3s',
           cameraStyle: 'static',
@@ -1819,6 +1989,143 @@ export async function buildYoutubeClipsPlan({
     } catch (err) {
       aiError = err.message;
       console.warn('[CobaKlip Gemini Direct Video error]:', err.message);
+    }
+
+    // Jalur 3 (RESCUE AUDIO LOKAL / DOCKER): Jika YouTube tidak punya CC & fileUri 503/timeout,
+    // unduh audio ringan 5-6 menit (hanya ~1MB MP3) lalu analisa + transkrip langsung lewat Gemini Inline Audio!
+    if (!process.env.VERCEL && !effectiveKey.startsWith('gsk_') && !effectiveKey.startsWith('sk-')) {
+      const winStart = hasScanWindow
+        ? Math.max(0, Math.floor(Number(scanStartSec)))
+        : durationSec > 480
+          ? 60
+          : 0;
+      const winDur = Math.min(360, Math.max(45, (hasScanWindow ? Number(scanEndSec) : durationSec || 360) - winStart));
+      const rawAudioPath = path.join(SUBS_DIR, `yta_${crypto.randomBytes(6).toString('hex')}.m4a`);
+      const mp3Path = path.join(SUBS_DIR, `yta_${crypto.randomBytes(6).toString('hex')}.mp3`);
+      try {
+        const downloaded = await downloadYoutubeAudioSlice(videoUrl, rawAudioPath, winStart, winStart + winDur);
+        if (downloaded && fs.existsSync(downloaded)) {
+          await runProcess(FFMPEG_BIN, ['-y', '-i', downloaded, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '24k', mp3Path], {
+            timeoutMs: 60000,
+          });
+          if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 1000 && fs.statSync(mp3Path).size < 16 * 1024 * 1024) {
+            const b64 = fs.readFileSync(mp3Path).toString('base64');
+            const audioPrompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia.
+DENGARKAN audio video "${videoTitle}" (Channel: "${channelName || 'Kreator YouTube'}") ini!
+Audio ini adalah potongan ${Math.round(winDur)} detik (dimulai dari detik ${winStart}s video asli; jadi semua timestamp start_sec/end_sec yang kamu kembalikan HARUS dalam detik relatif audio ini 0 s/d ${Math.round(winDur)}).
+Target durasi tiap klip: ${lenRange.minSec}–${lenRange.maxSec} detik.
+${customPrompt ? `Permintaan khusus user: "${customPrompt}"` : ''}
+
+TUGAS WAJIB:
+1. Buat "content_profile" berisi nama kreator, ciri khasnya, kategori konten, ringkasan isi audio ini, dan strategi klip.
+2. Pilih 4 klip TERBAIK yang benar-benar diucapkan di audio ini (DILARANG judul generik!).
+3. Pilih "edit_preset": "podcast_pro" (podcast/obrolan 2+ orang -> otomatis Split 2 Pembicara + subtitle Podcast Clean), "gaming_pov", "story_edukasi", atau "debat_opini".
+4. Sertakan "subtitles" hasil transkripsi AKURAT ucapan di dalam klip (1 baris setiap 2–3 detik, timestamp start/end relatif mulai dari 0.0 sampai durasi klip, 2–5 kata per baris, tidak tumpang tindih!).
+
+Balas HANYA JSON valid:
+{
+  "content_profile": { "creator_name": "...", "creator_style": "...", "content_type": "...", "video_summary": "...", "clip_strategy": "..." },
+  "clips": [
+    {
+      "title": "Judul spesifik menarik",
+      "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
+      "category": "Lucu | Informatif | Opini & Debat | Cerita",
+      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
+      "start_sec": 15,
+      "end_sec": 52,
+      "viral_score": 94,
+      "hook_score": 95,
+      "retention_score": 92,
+      "share_score": 93,
+      "social_caption": "Caption siap posting + 4 hashtag",
+      "viral_reason": "Alasan spesifik kejadian di momen ini",
+      "subtitles": [{ "start": 0.2, "end": 2.3, "text": "Ucapan pertama di klip" }]
+    }
+  ]
+}`;
+            for (const m of ['gemini-flash-latest', 'gemini-3.1-flash-lite']) {
+              const r = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/mp3', data: b64 } }, { text: audioPrompt }] }],
+                    generationConfig: { responseMimeType: 'application/json', temperature: 0.25 },
+                  }),
+                  signal: AbortSignal.timeout(45000),
+                }
+              );
+              if (!r.ok) continue;
+              const data = await r.json();
+              const parsed = safeParseJsonObject(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+              const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
+              if (items.length > 0) {
+                const rawProf = parsed?.content_profile || {};
+                const audioAnalysis = {
+                  creator_name: stripEmoji(String(rawProf.creator_name || channelName || 'Kreator YouTube')).slice(0, 80),
+                  creator_style: stripEmoji(String(rawProf.creator_style || '')).slice(0, 220),
+                  content_type: stripEmoji(String(rawProf.content_type || 'Konten YouTube')).slice(0, 60),
+                  video_summary: stripEmoji(String(rawProf.video_summary || '')).slice(0, 320),
+                  clip_strategy: stripEmoji(String(rawProf.clip_strategy || '')).slice(0, 320),
+                  engine: `Gemini Audio (${m})`,
+                };
+                const audioClips = items.slice(0, 5).map((item) => {
+                  const relS = Math.max(0, Math.min(winDur - 8, Number(item.start_sec) || 0));
+                  const relE = Math.min(winDur, Math.max(relS + 8, Math.min(relS + lenRange.maxSec + 10, Number(item.end_sec) || relS + lenRange.targetSec)));
+                  const absS = Math.round((winStart + relS) * 10) / 10;
+                  const absE = Math.round((winStart + relE) * 10) / 10;
+                  const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+                    ? item.edit_preset
+                    : 'podcast_pro';
+                  const preset = getPresetEditConfig(presetKey);
+                  const topTitle = stripEmoji(String(item.top_title || item.title || '').trim()).slice(0, 62);
+                  const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
+                  const rawSubs = Array.isArray(item.subtitles)
+                    ? item.subtitles.map((sub, idx) => ({
+                        id: `ga_sub_${idx + 1}`,
+                        start: Math.max(0, Number(sub.start) || 0),
+                        end: Math.min(relE - relS, Math.max((Number(sub.start) || 0) + 0.4, Number(sub.end) || (Number(sub.start) || 0) + 2)),
+                        text: cleanSubtitleDisplayText(sub.text),
+                      }))
+                    : [];
+                  const cleanSubs = normalizeTimelineCues(rawSubs).map((sub, idx) => ({ ...sub, id: `ga_sub_${idx + 1}` }));
+                  return {
+                    title: stripEmoji(String(item.title || 'Momen Pilihan AI')).slice(0, 72),
+                    hook_text: topTitle,
+                    category: String(item.category || 'Sorotan'),
+                    start_sec: absS,
+                    end_sec: absE,
+                    aspect_ratio: '9:16',
+                    crop_mode: preset.cropMode,
+                    subtitle_style: preset.subtitleStyle,
+                    enable_zoom: 0,
+                    edit_config: preset.edit_config,
+                    subtitles: cleanSubs,
+                    viral_score: vScore,
+                    score_breakdown: {
+                      hook: Math.max(70, Math.min(99, Math.round(Number(item.hook_score) || vScore))),
+                      retention: Math.max(70, Math.min(99, Math.round(Number(item.retention_score) || vScore - 2))),
+                      shareability: Math.max(70, Math.min(99, Math.round(Number(item.share_score) || vScore - 1))),
+                    },
+                    social_caption: String(item.social_caption || `${topTitle} #cobaklip #fyp #shorts`).slice(0, 260),
+                    viral_reason: `Gemini Audio (${m}) • ${String(item.viral_reason || 'Momen pilihan AI dari audio asli.')}`,
+                  };
+                });
+                return { clips: audioClips, analysis: audioAnalysis, engine: `Gemini Audio (${m})`, aiError: null };
+              }
+            }
+          }
+        }
+      } catch (audioErr) {
+        console.warn('[CobaKlip Gemini Audio Rescue error]:', audioErr.message);
+      } finally {
+        for (const p of [rawAudioPath, mp3Path]) {
+          if (fs.existsSync(p)) {
+            try { fs.unlinkSync(p); } catch { /* ignore */ }
+          }
+        }
+      }
     }
   }
 
@@ -2968,8 +3275,8 @@ export async function renderClipVideo({
       const bgH = Math.max(120, Math.floor(h / 4 / 2) * 2);
       baseGraph = `[0:v]split=2[bg][fg];[bg]scale=${bgW}:${bgH}:force_original_aspect_ratio=increase,crop=${bgW}:${bgH},boxblur=10:4,scale=${w}:${h}:flags=bilinear,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${motionZoomExpr(w, h)}${postChain}[vpre]`;
     } else if (cropMode === 'split' && h > w) {
-      const halfH = Math.floor(h / 2);
-      baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2${postChain}[vpre]`;
+      const halfH = Math.floor(h / 2 / 2) * 2;
+      baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2,drawbox=x=0:y=${halfH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`;
     } else {
       let cropExpr = `crop=${w}:${h}`;
       if (cropMode === 'left') {
