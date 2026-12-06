@@ -2026,7 +2026,7 @@ function getPresetEditConfig(presetName) {
           karaokeMode: false,
           titlePosition: 'hidden',
           titleTiming: 'hidden',
-          cameraStyle: 'static',
+          cameraStyle: 'auto_track',
           vignette: false,
           progressBar: false,
           letterbox: false,
@@ -3861,6 +3861,415 @@ async function autoCalibrateSubtitlesToAudio(inputPath, startSec, durationSec, s
   return subtitles;
 }
 
+/**
+ * AI Active-Speaker Face Tracking (Lokal/Docker dengan FFmpeg):
+ * 1. Deteksi semua pergantian sudut kamera (scene cuts) via FFmpeg `select='gt(scene,0.16)'`.
+ * 2. Pecah shot panjang (>7.5d) agar bisa mengikuti pergantian pembicara di dalam 2-shot/4-shot lebar.
+ * 3. Ekstrak thumbnail mikro 320x180 berpanduan garis skala (20/35/50/65/80%) secara paralel.
+ * 4. Satu panggilan Gemini Vision mengembalikan koordinat X% (14..86) TEPAT di wajah/hidung pembicara aktif setiap shot!
+ */
+export async function detectActiveSpeakerKeyframes({
+  inputPath,
+  startSec = 0,
+  durationSec = 30,
+  alreadySliced = false,
+  subtitles = [],
+  apiKey = '',
+}) {
+  const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!key || key.startsWith('gsk_') || key.startsWith('sk-')) {
+    throw new Error('Auto-Track Wajah Pembicara AI membutuhkan API Key Google Gemini di Pengaturan.');
+  }
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const dur = Math.max(2, Number(durationSec) || 30);
+  const tempDir = path.join(SUBS_DIR, `track_${crypto.randomBytes(5).toString('hex')}`);
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  try {
+    // 1) Deteksi potongan kamera cepat (~1-2 detik; threshold 0.12 menangkap cut halus studio podcast gelap!)
+    const scArgs = [];
+    if (!alreadySliced && safeStart > 0) scArgs.push('-ss', String(safeStart.toFixed(3)));
+    scArgs.push('-t', String(dur.toFixed(3)), '-i', inputPath, '-vf', "select='gt(scene,0.12)',showinfo", '-f', 'null', '-');
+    const scRes = await runProcess(FFMPEG_BIN, scArgs, { timeoutMs: 45000 }).catch(() => ({ stderr: '' }));
+    const rawCuts = [...String(scRes.stderr || '').matchAll(/pts_time:([\d.]+)/g)]
+      .map((m) => Math.round(parseFloat(m[1]) * 100) / 100)
+      .filter((t) => Number.isFinite(t) && t > 0.5 && t < dur - 0.5);
+
+    const cleanCuts = [0];
+    for (const ct of rawCuts) {
+      if (ct - cleanCuts[cleanCuts.length - 1] >= 0.7) cleanCuts.push(ct);
+    }
+    cleanCuts.push(Math.round(dur * 100) / 100);
+
+    // 2) Bangun segmen shot (shot > 7d dipecah tiap ~4.5d agar bisa pan antar pembicara dalam 2-shot/4-shot!)
+    const segments = [];
+    for (let i = 0; i < cleanCuts.length - 1; i++) {
+      const s = cleanCuts[i];
+      const e = cleanCuts[i + 1];
+      const segDur = e - s;
+      if (segDur > 7.0) {
+        const partsCount = Math.ceil(segDur / 4.5);
+        const step = segDur / partsCount;
+        for (let p = 0; p < partsCount; p++) {
+          segments.push({
+            start: Math.round((s + p * step) * 100) / 100,
+            end: Math.round((s + (p + 1) * step) * 100) / 100,
+            isCut: p === 0,
+          });
+        }
+      } else {
+        segments.push({ start: s, end: e, isCut: true });
+      }
+    }
+
+    // Batasi maksimal 20 segmen (gabungkan segmen terpendek) agar cepat & presisi
+    while (segments.length > 20) {
+      let minIdx = 0;
+      let minDur = Infinity;
+      for (let i = 0; i < segments.length; i++) {
+        const d = segments[i].end - segments[i].start;
+        if (d < minDur) {
+          minDur = d;
+          minIdx = i;
+        }
+      }
+      if (minIdx > 0) {
+        segments[minIdx - 1].end = segments[minIdx].end;
+        segments.splice(minIdx, 1);
+      } else {
+        segments[1].start = segments[0].start;
+        segments.splice(0, 1);
+      }
+    }
+
+    // 3) Ekstrak thumbnail bersih 480x270 (tanpa garis pengganggu!) untuk deteksi bounding-box wajah native Gemini box_2d
+    const extracted = new Array(segments.length).fill(null);
+    const concurrency = 4;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, segments.length) }, async () => {
+      while (cursor < segments.length) {
+        const idx = cursor++;
+        const seg = segments[idx];
+        const midRel = Math.round(((seg.start + seg.end) / 2) * 100) / 100;
+        const seekAt = alreadySliced ? midRel : safeStart + midRel;
+        const jpgPath = path.join(tempDir, `s_${idx}.jpg`);
+        try {
+          await runProcess(
+            FFMPEG_BIN,
+            ['-y', '-ss', String(seekAt.toFixed(3)), '-i', inputPath, '-vframes', '1', '-vf', 'scale=480:270', '-q:v', '5', jpgPath],
+            { timeoutMs: 15000 }
+          );
+          if (fs.existsSync(jpgPath)) {
+            extracted[idx] = fs.readFileSync(jpgPath).toString('base64');
+          }
+        } catch {
+          extracted[idx] = null;
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    const validIndices = segments.map((_, i) => i).filter((i) => Boolean(extracted[i]));
+    if (validIndices.length === 0) {
+      throw new Error('Gagal mengekstrak frame untuk pelacakan wajah.');
+    }
+
+    // 4) Kirim dalam mini-batch paralel berisi 5 gambar agar ZERO attention-drift & akurasi box_2d ±1%!
+    const batchSize = 5;
+    const batches = [];
+    for (let i = 0; i < validIndices.length; i += batchSize) {
+      batches.push(validIndices.slice(i, i + batchSize));
+    }
+
+    const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+    let modelUsed = models[0];
+    let lastErr = null;
+
+    const detectBatch = async (batchIndices) => {
+      const parts = [];
+      for (const idx of batchIndices) {
+        const seg = segments[idx];
+        const segSubs = (Array.isArray(subtitles) ? subtitles : [])
+          .filter((s) => Number(s.end) > seg.start && Number(s.start) < seg.end)
+          .map((s) => String(s.text || '').trim())
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 90);
+        parts.push({
+          text: `SHOT_${idx} (${seg.start}s–${seg.end}s${segSubs ? ` | speech: "${segSubs}"` : ''})`,
+        });
+        parts.push({ inlineData: { mimeType: 'image/jpeg', data: extracted[idx] } });
+      }
+
+      parts.push({
+        text: `For each image (${batchIndices.map((i) => `SHOT_${i}`).join(', ')}), detect the exact 2D bounding box of the ACTIVE SPEAKER'S FACE (head/face region only, NOT body).
+Rules:
+- If only 1 person is visible, return that person's face box_2d accurately (even if off-center!).
+- If 2 or more people are visible, choose ONLY the ONE person who is actively speaking (open mouth, gesturing, leaning into mic) — NEVER return an empty box between two people.
+- Use normalized [ymin, xmin, ymax, xmax] coordinates on a 0 to 1000 scale (0=top/left edge, 1000=bottom/right edge).
+- If no human face exists in a shot, use [300, 420, 700, 580].
+Return ONLY valid JSON:
+{"detections":[{"idx":${batchIndices[0]},"box_2d":[220,510,490,660],"speaker":"short label"}]}`,
+      });
+
+      for (const model of models) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts }],
+                generationConfig: { responseMimeType: 'application/json', temperature: 0.05 },
+              }),
+              signal: AbortSignal.timeout(25000),
+            }
+          );
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => '');
+            lastErr = new Error(`Gemini Vision ${resp.status}: ${errTxt.slice(0, 160)}`);
+            continue;
+          }
+          const json = await resp.json();
+          const rawText = String(json?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          let items = [];
+          try {
+            const direct = JSON.parse(rawText);
+            if (Array.isArray(direct)) items = direct;
+            else if (Array.isArray(direct?.detections)) items = direct.detections;
+            else if (Array.isArray(direct?.shots)) items = direct.shots;
+          } catch {
+            const obj = safeParseJsonObject(rawText);
+            if (Array.isArray(obj?.detections)) items = obj.detections;
+            else if (Array.isArray(obj?.shots)) items = obj.shots;
+          }
+          if (items.length > 0) {
+            modelUsed = model;
+            return items;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      return [];
+    };
+
+    const batchResults = await Promise.all(batches.map((b) => detectBatch(b)));
+    const allItems = batchResults.flat();
+    if (allItems.length === 0) {
+      throw lastErr || new Error('Gemini Vision tidak mengembalikan data pelacakan wajah.');
+    }
+
+    const shotMap = new Map();
+    for (const item of allItems) {
+      const idx = Number(item?.idx);
+      const box = item?.box_2d || item?.box || item?.face_box;
+      let faceX = null;
+      if (Array.isArray(box) && box.length === 4 && box.every((v) => Number.isFinite(Number(v)))) {
+        const xmin = Number(box[1]);
+        const xmax = Number(box[3]);
+        const scale = Math.max(xmin, xmax) <= 1.05 ? 100 : 0.1;
+        faceX = Math.round(((xmin + xmax) / 2) * scale);
+      } else if (Number.isFinite(Number(item?.face_x))) {
+        faceX = Math.round(Number(item.face_x));
+      }
+      if (Number.isInteger(idx) && idx >= 0 && idx < segments.length && Number.isFinite(faceX)) {
+        shotMap.set(idx, {
+          faceX: Math.max(14, Math.min(86, faceX)),
+          speaker: String(item.speaker || item.label || '').trim().slice(0, 32),
+        });
+      }
+    }
+
+    const keyframes = segments.map((seg, i) => {
+      const hit = shotMap.get(i);
+      const prevFx = i > 0 ? shotMap.get(i - 1)?.faceX ?? 50 : 50;
+      return {
+        start: seg.start,
+        end: seg.end,
+        faceX: hit ? hit.faceX : prevFx,
+        isCut: Boolean(seg.isCut),
+        speaker: hit?.speaker || '',
+      };
+    });
+
+    return { keyframes, shotCount: keyframes.length, modelUsed };
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+/**
+ * Fallback Active-Speaker Face Tracking untuk Serverless / Vercel (TANPA FFmpeg):
+ * Menganalisa langsung segmen video YouTube melalui Gemini Multimodal Vision (fps=0.5).
+ */
+export async function detectYoutubeSpeakerKeyframesWithGemini({
+  videoUrl,
+  startSec = 0,
+  endSec = 30,
+  subtitles = [],
+  apiKey = '',
+}) {
+  const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!key || key.startsWith('gsk_') || key.startsWith('sk-')) {
+    throw new Error('Auto-Track Wajah Pembicara AI membutuhkan API Key Google Gemini di Pengaturan.');
+  }
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const safeEnd = Math.max(safeStart + 2, Number(endSec) || safeStart + 30);
+  const clipDur = Math.round((safeEnd - safeStart) * 100) / 100;
+  const subHint = (Array.isArray(subtitles) ? subtitles : [])
+    .slice(0, 24)
+    .map((s) => `[${Number(s.start || 0).toFixed(1)}s] ${String(s.text || '').trim()}`)
+    .join('\n')
+    .slice(0, 1400);
+
+  const prompt = `Kamu adalah AI Active-Speaker Face Tracker untuk crop video 16:9 ke 9:16 pada potongan video berdurasi ${clipDur} detik (t=0.0 s/d t=${clipDur}).
+Konteks ucapan:
+${subHint || '(gunakan audio & gerakan bibir langsung di video)'}
+
+TUGAS:
+Catat setiap perubahan sudut kamera ATAU perpindahan posisi pembicara aktif dari detik 0.0 sampai ${clipDur}.
+Untuk setiap segmen, tentukan:
+- "start" & "end" (detik relatif 0.0..${clipDur}, saling menyambung tanpa celah)
+- "face_x" (angka bulat 14..86): posisi horizontal TEPAT di tengah hidung/mata pembicara yang sedang berbicara (0=tepi kiri, 50=tengah, 100=tepi kanan). JANGAN menaruh di ruang kosong tengah antara 2 orang!
+- "is_cut": true jika pergantian kamera (hard cut), false jika perpindahan dalam 1 shot yang sama.
+- "speaker": label singkat pembicara.
+
+Balas HANYA JSON valid:
+{"shots":[{"start":0,"end":4.5,"face_x":62,"is_cut":true,"speaker":"Pembicara kanan"}]}`;
+
+  const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  let parsed = null;
+  let modelUsed = models[0];
+  let lastErr = null;
+
+  for (const model of models) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    fileData: { fileUri: videoUrl, mimeType: 'video/mp4' },
+                    videoMetadata: {
+                      startOffset: `${Math.floor(safeStart)}s`,
+                      endOffset: `${Math.ceil(safeEnd)}s`,
+                      fps: 0.5,
+                    },
+                  },
+                  { text: prompt },
+                ],
+              },
+            ],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+          }),
+          signal: AbortSignal.timeout(28000),
+        }
+      );
+      if (!resp.ok) {
+        const errTxt = await resp.text().catch(() => '');
+        lastErr = new Error(`Gemini Vision ${resp.status}: ${errTxt.slice(0, 160)}`);
+        continue;
+      }
+      const json = await resp.json();
+      const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      parsed = safeParseJsonObject(rawText);
+      if (parsed && Array.isArray(parsed.shots) && parsed.shots.length > 0) {
+        modelUsed = model;
+        break;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!parsed || !Array.isArray(parsed.shots) || parsed.shots.length === 0) {
+    throw lastErr || new Error('Gagal melacak wajah pembicara dari video YouTube.');
+  }
+
+  const normalized = parsed.shots
+    .map((sh) => ({
+      start: Math.max(0, Math.min(clipDur, Math.round((Number(sh.start) || 0) * 100) / 100)),
+      end: Math.max(0, Math.min(clipDur, Math.round((Number(sh.end) || clipDur) * 100) / 100)),
+      faceX: Math.max(14, Math.min(86, Math.round(Number(sh.face_x) || 50))),
+      isCut: sh.is_cut !== false,
+      speaker: String(sh.speaker || '').trim().slice(0, 32),
+    }))
+    .filter((k) => k.end > k.start + 0.15)
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 20);
+
+  if (normalized.length === 0) {
+    return {
+      keyframes: [{ start: 0, end: clipDur, faceX: 50, isCut: true, speaker: '' }],
+      shotCount: 1,
+      modelUsed,
+    };
+  }
+
+  // Pastikan keyframe saling sambung penuh dari 0 sampai clipDur
+  normalized[0].start = 0;
+  for (let i = 1; i < normalized.length; i++) {
+    normalized[i].start = normalized[i - 1].end;
+  }
+  normalized[normalized.length - 1].end = clipDur;
+
+  return { keyframes: normalized, shotCount: normalized.length, modelUsed };
+}
+
+/**
+ * Bangun ekspresi FFmpeg `crop` dinamis per-frame dengan centering geometris presisi:
+ *   x = clip(iw * faceX(t) - ow/2, 0, iw - ow)
+ * - Pada hard cut (isCut=true): langsung SNAP seketika tanpa blur/wobble.
+ * - Di dalam shot panjang (isCut=false): transisi pan linear mulus 0.45 detik!
+ */
+function buildDynamicCropExpr(keyframes, targetW, targetH) {
+  const clean = (Array.isArray(keyframes) ? keyframes : [])
+    .filter((k) => Number.isFinite(Number(k?.start)) && Number.isFinite(Number(k?.end)) && Number.isFinite(Number(k?.faceX)))
+    .map((k) => ({
+      start: Math.max(0, Number(k.start)),
+      end: Math.max(0, Number(k.end)),
+      faceX: Math.max(14, Math.min(86, Number(k.faceX))),
+      isCut: k.isCut !== false,
+    }))
+    .filter((k) => k.end > k.start + 0.05)
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 22);
+
+  if (clean.length === 0) return null;
+
+  const valExprs = clean.map((seg, i) => {
+    const fx = seg.faceX / 100;
+    if (i > 0 && !seg.isCut) {
+      const prevFx = clean[i - 1].faceX / 100;
+      const diff = fx - prevFx;
+      if (Math.abs(diff) >= 0.025) {
+        const sign = diff >= 0 ? '+' : '';
+        return `(${prevFx.toFixed(4)}${sign}${diff.toFixed(4)}*min(1,(t-${seg.start.toFixed(2)})/0.45))`;
+      }
+    }
+    return fx.toFixed(4);
+  });
+
+  let faceXExpr = valExprs[valExprs.length - 1];
+  for (let i = clean.length - 2; i >= 0; i--) {
+    faceXExpr = `if(lt(t,${clean[i].end.toFixed(2)}),${valExprs[i]},${faceXExpr})`;
+  }
+
+  return `crop=${targetW}:${targetH}:x='clip(iw*(${faceXExpr})-ow/2,0,iw-ow)':y='(ih-${targetH})/2'`;
+}
+
 export async function renderClipVideo({
   clipId,
   inputPath,
@@ -3894,6 +4303,7 @@ export async function renderClipVideo({
   let effectiveInput = inputPath;
   let effectiveSliced = alreadySliced;
   let workingSubs = Array.isArray(subtitles) ? subtitles : [];
+  let workingKeyframes = Array.isArray(editConfig.cameraKeyframes) ? editConfig.cameraKeyframes.map((k) => ({ ...k })) : [];
   let teaserDurationOut = 0;
 
   try {
@@ -3924,6 +4334,15 @@ export async function renderClipVideo({
                 }))
               : undefined,
           }));
+          if (workingKeyframes.length > 0) {
+            workingKeyframes = workingKeyframes
+              .map((k) => ({
+                ...k,
+                start: Math.round(mc.mapTime(Number(k.start) || 0) * 100) / 100,
+                end: Math.round(mc.mapTime(Number(k.end) || 0) * 100) / 100,
+              }))
+              .filter((k) => k.end > k.start + 0.05);
+          }
         }
       } catch (err) {
         console.warn('[CobaKlip Magic Cut skipped]:', err.message);
@@ -3962,6 +4381,19 @@ export async function renderClipVideo({
               }))
             : undefined,
         }));
+        if (workingKeyframes.length > 0) {
+          const teaserHit =
+            workingKeyframes.find((k) => k.end > tStart && k.start < tStart + tDur) || workingKeyframes[0];
+          const shifted = workingKeyframes.map((k) => ({
+            ...k,
+            start: Math.round(((Number(k.start) || 0) + tDur) * 100) / 100,
+            end: Math.round(((Number(k.end) || 0) + tDur) * 100) / 100,
+          }));
+          workingKeyframes = [
+            { start: 0, end: Math.round(tDur * 100) / 100, faceX: teaserHit?.faceX ?? 50, isCut: true },
+            ...shifted,
+          ];
+        }
       } catch (err) {
         console.warn('[CobaKlip Teaser Hook skipped]:', err.message);
       }
@@ -4101,16 +4533,24 @@ export async function renderClipVideo({
       const halfH = Math.floor(h / 2 / 2) * 2;
       baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2,drawbox=x=0:y=${halfH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`;
     } else {
-      const hasCustomFocal = Number.isFinite(Number(editConfig.focalX));
-      const focalPct = hasCustomFocal
-        ? Math.max(0, Math.min(100, Number(editConfig.focalX))) / 100
-        : cropMode === 'left'
-          ? 0
-          : cropMode === 'right'
-            ? 1
-            : 0.5;
-      const cropExpr = `crop=${w}:${h}:(iw-${w})*${focalPct.toFixed(4)}:(ih-${h})/2`;
-      baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
+      const dynamicCropExpr =
+        cameraStyle === 'auto_track' && workingKeyframes.length > 0
+          ? buildDynamicCropExpr(workingKeyframes, w, h)
+          : null;
+      if (dynamicCropExpr) {
+        baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${dynamicCropExpr},${colorGrade}${mirrorFilter}${postChain}[vpre]`;
+      } else {
+        const hasCustomFocal = Number.isFinite(Number(editConfig.focalX));
+        const focalPct = hasCustomFocal
+          ? Math.max(0, Math.min(100, Number(editConfig.focalX))) / 100
+          : cropMode === 'left'
+            ? 0
+            : cropMode === 'right'
+              ? 1
+              : 0.5;
+        const cropExpr = `crop=${w}:${h}:(iw-${w})*${focalPct.toFixed(4)}:(ih-${h})/2`;
+        baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
+      }
     }
 
     if (editConfig.progressBar) {

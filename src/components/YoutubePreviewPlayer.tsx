@@ -40,6 +40,7 @@ interface Props {
   filterCss?: string;
   mirror?: boolean;
   focalX?: number;
+  smoothPan?: boolean;
   seekTrigger: { sec: number; nonce: number } | null;
   aspectRatio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
   cropMode: 'center' | 'left' | 'right' | 'fit' | 'split' | 'gaming_split';
@@ -59,6 +60,7 @@ export function YoutubePreviewPlayer({
   filterCss,
   mirror = false,
   focalX,
+  smoothPan = true,
   seekTrigger,
   aspectRatio,
   cropMode,
@@ -291,7 +293,9 @@ export function YoutubePreviewPlayer({
       }}
     >
       <div
-        className={`pointer-events-none select-none transition-transform duration-150 ${
+        className={`pointer-events-none select-none ${
+          smoothPan ? 'transition-transform duration-200 ease-out' : ''
+        } ${
           cropMode === 'fit' ? 'aspect-video w-full overflow-hidden' : 'h-full w-full'
         }`}
         style={{

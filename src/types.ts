@@ -110,6 +110,14 @@ export interface HookTeaser {
   label?: string;
 }
 
+export interface CameraKeyframe {
+  start: number;
+  end: number;
+  faceX: number; // 14..86 (% horizontal posisi wajah di frame asli 16:9)
+  isCut?: boolean;
+  speaker?: string;
+}
+
 export interface EditConfig {
   colorPreset: 'natural' | 'vivid' | 'cinema' | 'crisp' | 'bw';
   speed: number;
@@ -121,8 +129,9 @@ export interface EditConfig {
   autoEmoji?: boolean;
   titlePosition: 'auto' | 'near' | 'hidden';
   titleTiming?: 'full' | 'hook3s' | 'hidden';
-  cameraStyle?: 'static' | 'auto_podcast' | 'punch_zoom' | 'ken_burns';
+  cameraStyle?: 'static' | 'auto_track' | 'auto_podcast' | 'punch_zoom' | 'ken_burns';
   focalX?: number; // 0..100 (% horizontal pan untuk Crop 9:16: 0=kiri, 50=tengah, 100=kanan)
+  cameraKeyframes?: CameraKeyframe[];
   facecamBox?: FacecamBox;
   hookTeaser?: HookTeaser;
   removeSilence?: boolean;

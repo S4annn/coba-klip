@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Film,
+  Focus,
   Gamepad2,
   Globe,
   Layers,
@@ -89,10 +90,10 @@ const SMART_PRESETS: Array<{
   {
     id: 'podcast_closeup',
     label: 'Podcast Viral',
-    sub: 'Close-Up + Neon',
+    sub: 'Auto-Track + Neon',
     patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast_clean', enable_zoom: 0 },
     edit: {
-      cameraStyle: 'static',
+      cameraStyle: 'auto_track',
       titleTiming: 'hidden',
       titlePosition: 'hidden',
       subPosition: 'middle',
@@ -218,6 +219,27 @@ function mergeEditConfig(cfg?: Partial<EditConfig>): EditConfig {
   };
 }
 
+/**
+ * Konversi posisi wajah pada frame asli 16:9 (faceX: 0..100%) ke persen pan CSS (0..100%)
+ * sehingga preview 100% identik secara geometris dengan FFmpeg `clip(iw*faceX/100 - ow/2, 0, iw-ow)`.
+ */
+function faceXToPanPct(faceX: number, aspectRatio: Clip['aspect_ratio']): number {
+  const scale =
+    aspectRatio === '9:16'
+      ? 3.1605
+      : aspectRatio === '4:5'
+        ? 2.2222
+        : aspectRatio === '1:1'
+          ? 1.7778
+          : aspectRatio === '4:3'
+            ? 1.3333
+            : 1;
+  if (scale <= 1.01) return 50;
+  const r = 1 / scale;
+  const pan = (faceX / 100 - r / 2) / (1 - r);
+  return Math.max(0, Math.min(100, pan * 100));
+}
+
 export function StudioPage() {
   const { projectId } = useParams();
   const { user, setUser } = useAuth();
@@ -251,6 +273,7 @@ export function StudioPage() {
   const [reanalyzeEndMin, setReanalyzeEndMin] = useState('');
 
   const [whispering, setWhispering] = useState(false);
+  const [trackingFace, setTrackingFace] = useState(false);
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   // Simpan salinan subtitle absolut (relatif ke awal video) per klip agar trim maju-mundur NON-DESTRUKTIF!
   const absSubCacheRef = useRef<Record<string, SubtitleLine[]>>({});
@@ -407,8 +430,26 @@ export function StudioPage() {
   const updateClipStartSynced = (nextStartRaw: number) => {
     if (!draft) return;
     const nextStart = Math.max(0, Math.min(draft.end_sec - 1, Math.round(nextStartRaw * 10) / 10));
+    const delta = nextStart - draft.start_sec;
     const shiftedSubs = projectAbsSubsToRange(draft.id, nextStart, draft.end_sec, draft.subtitles, draft.start_sec);
-    updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
+    const curKfs = mergeEditConfig(draft.edit_config).cameraKeyframes;
+    if (Array.isArray(curKfs) && curKfs.length > 0 && Math.abs(delta) > 0.01) {
+      const newDur = Math.max(1, draft.end_sec - nextStart);
+      const shiftedKfs = curKfs
+        .map((k) => ({
+          ...k,
+          start: Math.max(0, Math.round((k.start - delta) * 100) / 100),
+          end: Math.min(newDur, Math.round((k.end - delta) * 100) / 100),
+        }))
+        .filter((k) => k.end > k.start + 0.05);
+      updateDraft({
+        start_sec: nextStart,
+        subtitles: shiftedSubs,
+        edit_config: { ...mergeEditConfig(draft.edit_config), cameraKeyframes: shiftedKfs },
+      });
+    } else {
+      updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
+    }
   };
 
   const updateClipEndSynced = (nextEndRaw: number) => {
@@ -856,6 +897,31 @@ export function StudioPage() {
     }
   };
 
+  const handleAutoTrackFaces = async () => {
+    if (!draft) return;
+    setError('');
+    let activeClip = draft;
+    if (dirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+      activeClip = saved;
+    }
+    setTrackingFace(true);
+    try {
+      const res = await api.post<{ clip: Clip; shotCount: number; modelUsed?: string }>(
+        `/api/clips/${activeClip.id}/auto-track`
+      );
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft(res.clip);
+      setDirty(false);
+      showToast(`Auto-Track AI selesai: ${res.shotCount} shot wajah pembicara dilacak.`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal melacak wajah pembicara AI.');
+    } finally {
+      setTrackingFace(false);
+    }
+  };
+
   const handlePolishSubtitles = async () => {
     if (!draft) return;
     setPolishingSubs(true);
@@ -1017,9 +1083,44 @@ export function StudioPage() {
     return true;
   }, [draft, editCfg.titlePosition, effectiveTitleTiming, relClipTime]);
 
+  const autoTrackLive = useMemo(() => {
+    const style = editCfg.cameraStyle || (draft?.enable_zoom ? 'punch_zoom' : 'static');
+    const isSingleCrop = draft?.crop_mode === 'center' || draft?.crop_mode === 'left' || draft?.crop_mode === 'right';
+    const kfs = Array.isArray(editCfg.cameraKeyframes) ? editCfg.cameraKeyframes : [];
+    if (style !== 'auto_track' || !isSingleCrop || !draft || draft.aspect_ratio === '16:9' || kfs.length === 0) {
+      return null;
+    }
+    let idx = kfs.findIndex((k) => relClipTime >= k.start && relClipTime < k.end);
+    if (idx < 0) idx = relClipTime < kfs[0].start ? 0 : kfs.length - 1;
+    const cur = kfs[idx];
+    const prev = idx > 0 ? kfs[idx - 1] : null;
+    let faceX = cur.faceX;
+    let smoothPan = false;
+    if (prev && cur.isCut === false && Math.abs(cur.faceX - prev.faceX) >= 2.5) {
+      smoothPan = true;
+      const alpha = Math.max(0, Math.min(1, (relClipTime - cur.start) / 0.45));
+      faceX = prev.faceX + (cur.faceX - prev.faceX) * alpha;
+    }
+    const panPct = faceXToPanPct(faceX, draft.aspect_ratio);
+    return {
+      faceX,
+      panPct,
+      smoothPan,
+      speaker: cur.speaker || '',
+      shotIdx: idx + 1,
+      totalShots: kfs.length,
+    };
+  }, [editCfg.cameraStyle, editCfg.cameraKeyframes, draft?.enable_zoom, draft?.crop_mode, draft?.aspect_ratio, relClipTime]);
+
   // Live Multi-Cam & Motion preview calculation (sinkron 1-to-1 dengan FFmpeg!)
   const liveCameraMode = useMemo(() => {
     const style = editCfg.cameraStyle || (draft?.enable_zoom ? 'punch_zoom' : 'static');
+    if (style === 'auto_track') {
+      const lbl = autoTrackLive
+        ? `TRACK ${Math.round(autoTrackLive.faceX)}%${autoTrackLive.speaker ? ` • ${autoTrackLive.speaker}` : ''}`
+        : 'AUTO-TRACK SIAP';
+      return { crop: draft?.crop_mode || 'center', zoom: 1, label: lbl };
+    }
     if (style === 'auto_podcast' && draft?.aspect_ratio === '9:16') {
       const cycle = relClipTime % 13.5;
       if (cycle < 4.5) return { crop: 'split' as const, zoom: 1, label: 'CAM: SPLIT' };
@@ -1035,7 +1136,7 @@ export function StudioPage() {
       return { crop: draft?.crop_mode || 'fit', zoom: z, label: `ZOOM ${z.toFixed(2)}x` };
     }
     return { crop: draft?.crop_mode || 'fit', zoom: 1, label: '' };
-  }, [editCfg.cameraStyle, draft?.enable_zoom, draft?.aspect_ratio, draft?.crop_mode, relClipTime, clipDuration]);
+  }, [editCfg.cameraStyle, draft?.enable_zoom, draft?.aspect_ratio, draft?.crop_mode, relClipTime, clipDuration, autoTrackLive]);
 
   const applySmartPreset = (preset: (typeof SMART_PRESETS)[number]) => {
     setDraft((prev) => {
@@ -1118,13 +1219,16 @@ export function StudioPage() {
   }, [draft?.crop_mode]);
 
   const effectiveFocalX = useMemo(() => {
+    if (autoTrackLive) {
+      return autoTrackLive.panPct;
+    }
     if (typeof editCfg.focalX === 'number' && Number.isFinite(editCfg.focalX)) {
       return Math.max(0, Math.min(100, editCfg.focalX));
     }
     if (draft?.crop_mode === 'left') return 0;
     if (draft?.crop_mode === 'right') return 100;
     return 50;
-  }, [editCfg.focalX, draft?.crop_mode]);
+  }, [autoTrackLive, editCfg.focalX, draft?.crop_mode]);
 
   const hasCoarseSubtitles = useMemo(() => {
     if (!draft || draft.subtitles.length === 0) return false;
@@ -1575,6 +1679,27 @@ export function StudioPage() {
                       {editCfg.speed}x
                     </span>
                   )}
+                  {draft.aspect_ratio !== '16:9' &&
+                    (draft.crop_mode === 'center' || draft.crop_mode === 'left' || draft.crop_mode === 'right') && (
+                      <button
+                        type="button"
+                        onClick={handleAutoTrackFaces}
+                        disabled={trackingFace}
+                        title="Deteksi otomatis posisi wajah pembicara di setiap potongan kamera (Auto-Reframe AI)"
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition disabled:opacity-50 ${
+                          editCfg.cameraStyle === 'auto_track' && (editCfg.cameraKeyframes?.length || 0) > 0
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                            : 'border-orange-500/40 bg-orange-600/15 text-orange-300 hover:bg-orange-600/25'
+                        }`}
+                      >
+                        {trackingFace ? <Loader2 className="h-3 w-3 animate-spin" /> : <Focus className="h-3 w-3" />}
+                        {trackingFace
+                          ? 'Melacak...'
+                          : editCfg.cameraStyle === 'auto_track' && (editCfg.cameraKeyframes?.length || 0) > 0
+                            ? `Track AI (${editCfg.cameraKeyframes?.length})`
+                            : 'Auto-Track AI'}
+                      </button>
+                    )}
                   {hasCoarseSubtitles && (
                     <button
                       type="button"
@@ -1644,6 +1769,7 @@ export function StudioPage() {
                           filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
                           mirror={editCfg.mirror}
                           focalX={effectiveFocalX}
+                          smoothPan={autoTrackLive ? autoTrackLive.smoothPan : true}
                           seekTrigger={ytSeek}
                           aspectRatio={draft.aspect_ratio}
                           cropMode={liveCameraMode.crop}
@@ -2235,13 +2361,44 @@ export function StudioPage() {
                   </div>
                 </div>
 
-                {/* Gerakan Kamera (Opsional) */}
+                {/* Gerakan Kamera & Active-Speaker Tracking */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera (opsional, default stabil)</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Kamera & pelacakan pembicara</label>
                   <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateEditConfig({ cameraStyle: 'auto_track' });
+                        if (draft.crop_mode === 'fit' || draft.crop_mode === 'split' || draft.crop_mode === 'gaming_split') {
+                          updateDraft({ crop_mode: 'center', enable_zoom: 0 });
+                        } else {
+                          updateDraft({ enable_zoom: 0 });
+                        }
+                      }}
+                      className={`col-span-2 flex items-center justify-between gap-2 rounded-lg border p-2.5 text-left transition ${
+                        editCfg.cameraStyle === 'auto_track'
+                          ? 'border-orange-500 bg-orange-600/15 text-white'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Focus className="h-3.5 w-3.5 text-orange-400" />
+                          Auto-Track Wajah Pembicara AI
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                          Otomatis kunci wajah speaker di 2-shot, wide & close-up
+                        </div>
+                      </div>
+                      {(editCfg.cameraKeyframes?.length || 0) > 0 && (
+                        <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-300">
+                          {editCfg.cameraKeyframes?.length} shot
+                        </span>
+                      )}
+                    </button>
                     {[
-                      { id: 'static', label: 'Statis (Disarankan)', sub: 'Stabil tanpa zoom' },
-                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Khusus 2 pembicara' },
+                      { id: 'static', label: 'Statis', sub: 'Stabil tanpa zoom' },
+                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Bergantian kiri-kanan' },
                       { id: 'punch_zoom', label: 'Punch-In Halus', sub: 'Zoom ringan 1.06x' },
                       { id: 'ken_burns', label: 'Slow Zoom', sub: 'Sinematik 1→1.07x' },
                     ].map((cam) => {
@@ -2266,6 +2423,38 @@ export function StudioPage() {
                       );
                     })}
                   </div>
+
+                  {editCfg.cameraStyle === 'auto_track' && (
+                    <div className="mt-2 rounded-lg border border-orange-500/30 bg-zinc-950 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-zinc-200">
+                            {(editCfg.cameraKeyframes?.length || 0) > 0
+                              ? `${editCfg.cameraKeyframes?.length} shot wajah sudah dilacak`
+                              : 'Belum ada data pelacakan wajah'}
+                          </div>
+                          <div className="text-[10px] text-zinc-500">
+                            {(editCfg.cameraKeyframes?.length || 0) > 0
+                              ? 'Preview & Render MP4 otomatis mengikuti pembicara aktif.'
+                              : 'Klik tombol di kanan untuk preview langsung (atau otomatis saat Render).'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAutoTrackFaces}
+                          disabled={trackingFace}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-orange-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+                        >
+                          {trackingFace ? <Loader2 className="h-3 w-3 animate-spin" /> : <Focus className="h-3 w-3" />}
+                          {trackingFace
+                            ? 'Melacak...'
+                            : (editCfg.cameraKeyframes?.length || 0) > 0
+                              ? 'Lacak Ulang'
+                              : 'Lacak Wajah'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Aspect Ratio */}
@@ -2333,7 +2522,9 @@ export function StudioPage() {
                     draft.aspect_ratio !== '16:9' && (
                       <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
                         <div className="mb-1 flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-400">Geser fokus kamera (Kiri ↔ Kanan)</span>
+                          <span className="text-zinc-400">
+                            {autoTrackLive ? 'Posisi kamera (Auto-Track AI aktif)' : 'Geser fokus kamera (Kiri ↔ Kanan)'}
+                          </span>
                           <span className="font-mono text-zinc-200">{Math.round(effectiveFocalX)}%</span>
                         </div>
                         <input
@@ -2342,7 +2533,12 @@ export function StudioPage() {
                           max={100}
                           step={1}
                           value={Math.round(effectiveFocalX)}
-                          onChange={(e) => updateEditConfig({ focalX: Number(e.target.value) })}
+                          onChange={(e) =>
+                            updateEditConfig({
+                              focalX: Number(e.target.value),
+                              ...(editCfg.cameraStyle === 'auto_track' ? { cameraStyle: 'static' } : {}),
+                            })
+                          }
                           className="w-full accent-orange-500"
                         />
                         <div className="mt-0.5 flex justify-between font-mono text-[9.5px] text-zinc-500">

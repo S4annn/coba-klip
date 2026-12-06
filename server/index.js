@@ -45,6 +45,8 @@ import {
   generateThumbnail,
   generateSampleVideo,
   analyzeVideoForClips,
+  detectActiveSpeakerKeyframes,
+  detectYoutubeSpeakerKeyframesWithGemini,
   renderClipVideo,
   compileClipsVideo,
 } from './media.js';
@@ -245,6 +247,8 @@ function parseClipRow(row) {
       titlePosition: editConfig.titlePosition || 'auto',
       titleTiming: editConfig.titleTiming || (editConfig.titlePosition === 'hidden' ? 'hidden' : 'full'),
       cameraStyle: editConfig.cameraStyle || (row.enable_zoom ? 'punch_zoom' : 'static'),
+      ...(Number.isFinite(Number(editConfig.focalX)) ? { focalX: Math.max(0, Math.min(100, Number(editConfig.focalX))) } : {}),
+      cameraKeyframes: Array.isArray(editConfig.cameraKeyframes) ? editConfig.cameraKeyframes : [],
       facecamBox: editConfig.facecamBox || { x: 0.72, y: 0.66, w: 0.26, h: 0.30, camRatio: 0.38 },
       hookTeaser: editConfig.hookTeaser || { enabled: false, startSec: 12, durationSec: 3.5, label: 'CUPLIKAN' },
       removeSilence: Boolean(editConfig.removeSilence),
@@ -1917,6 +1921,134 @@ app.post('/api/clips/:clipId/polish-subtitles', requireAuth, async (req, res) =>
   res.json({ clip: parseClipRow(updated) });
 });
 
+app.post('/api/clips/:clipId/auto-track', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
+
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+
+  const geminiKey =
+    (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+      ? req.user.ai_api_key
+      : '') ||
+    process.env.GEMINI_API_KEY ||
+    '';
+
+  if (!geminiKey) {
+    return res.status(400).json({
+      error: 'Auto-Track Wajah Pembicara AI membutuhkan API Key Google Gemini di menu Pengaturan.',
+    });
+  }
+
+  let subtitles = [];
+  try {
+    subtitles = JSON.parse(clip.subtitles_json || '[]');
+  } catch {
+    subtitles = [];
+  }
+
+  let currentEditCfg = {};
+  try {
+    currentEditCfg = JSON.parse(clip.edit_config_json || '{}');
+  } catch {
+    currentEditCfg = {};
+  }
+
+  let tempSlicePath = null;
+  try {
+    let trackRes = null;
+
+    if (IS_VERCEL) {
+      if (project.source_type !== 'youtube' || !project.source_url) {
+        return res.status(501).json({
+          error: 'Auto-Track untuk video unggahan lokal butuh FFmpeg (jalankan lokal npm start atau deploy Docker).',
+        });
+      }
+      trackRes = await detectYoutubeSpeakerKeyframesWithGemini({
+        videoUrl: project.source_url,
+        startSec: clip.start_sec,
+        endSec: clip.end_sec,
+        subtitles,
+        apiKey: geminiKey,
+      });
+    } else {
+      let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
+      let alreadySliced = false;
+
+      if (!inputPath && project.source_type === 'youtube' && project.source_url) {
+        try {
+          tempSlicePath = path.join(UPLOADS_DIR, `trk_slice_${clip.id}_${Date.now()}.mp4`);
+          const sliced = await downloadYoutubeSlice(
+            project.source_url,
+            tempSlicePath,
+            clip.start_sec,
+            clip.end_sec,
+            req.user.yt_cookies || ''
+          );
+          inputPath = sliced.outPath;
+          alreadySliced = sliced.alreadySliced;
+        } catch {
+          // Fallback langsung ke Gemini Vision YouTube jika yt-dlp dibatasi
+          trackRes = await detectYoutubeSpeakerKeyframesWithGemini({
+            videoUrl: project.source_url,
+            startSec: clip.start_sec,
+            endSec: clip.end_sec,
+            subtitles,
+            apiKey: geminiKey,
+          });
+        }
+      }
+
+      if (!trackRes) {
+        if (!inputPath || !fs.existsSync(inputPath)) {
+          throw new Error('Berkas video sumber tidak tersedia untuk pelacakan wajah.');
+        }
+        trackRes = await detectActiveSpeakerKeyframes({
+          inputPath,
+          startSec: alreadySliced ? 0 : clip.start_sec,
+          durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+          alreadySliced,
+          subtitles,
+          apiKey: geminiKey,
+        });
+      }
+    }
+
+    const nextEditCfg = {
+      ...currentEditCfg,
+      cameraStyle: 'auto_track',
+      cameraKeyframes: trackRes.keyframes,
+    };
+    const nextCropMode =
+      clip.crop_mode === 'fit' || clip.crop_mode === 'split' || clip.crop_mode === 'gaming_split'
+        ? 'center'
+        : clip.crop_mode;
+
+    await dbRun('UPDATE clips SET crop_mode = ?, enable_zoom = 0, edit_config_json = ? WHERE id = ?', [
+      nextCropMode,
+      JSON.stringify(nextEditCfg),
+      clip.id,
+    ]);
+    const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+    res.json({
+      clip: parseClipRow(updated),
+      shotCount: trackRes.shotCount,
+      modelUsed: trackRes.modelUsed,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Gagal melacak wajah pembicara.' });
+  } finally {
+    if (tempSlicePath && fs.existsSync(tempSlicePath)) {
+      try {
+        fs.unlinkSync(tempSlicePath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+});
+
 app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
   if (IS_VERCEL) {
     return res.status(501).json({
@@ -2026,6 +2158,41 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
           }
         } catch (autoErr) {
           console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
+        }
+      }
+    }
+
+    // AUTO-TRACK WAJAH PEMBICARA SEBELUM RENDER:
+    // Jika kamera disetel ke `auto_track` pada crop vertikal namun keyframe belum ada,
+    // langsung lacak posisi wajah pembicara di setiap shot dari MP4 yang sudah diunduh (tanpa unduh ulang!).
+    const isSingleCrop = clip.crop_mode === 'center' || clip.crop_mode === 'left' || clip.crop_mode === 'right';
+    if (
+      editConfig.cameraStyle === 'auto_track' &&
+      isSingleCrop &&
+      (!Array.isArray(editConfig.cameraKeyframes) || editConfig.cameraKeyframes.length === 0)
+    ) {
+      const geminiKey =
+        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+          ? req.user.ai_api_key
+          : '') ||
+        process.env.GEMINI_API_KEY ||
+        '';
+      if (geminiKey) {
+        try {
+          const trackRes = await detectActiveSpeakerKeyframes({
+            inputPath,
+            startSec: alreadySliced ? 0 : clip.start_sec,
+            durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+            alreadySliced,
+            subtitles,
+            apiKey: geminiKey,
+          });
+          if (trackRes.keyframes?.length > 0) {
+            editConfig = { ...editConfig, cameraKeyframes: trackRes.keyframes };
+            await dbRun('UPDATE clips SET edit_config_json = ? WHERE id = ?', [JSON.stringify(editConfig), clip.id]);
+          }
+        } catch (trkErr) {
+          console.warn('[CobaKlip Auto-Track on Render skipped]:', trkErr.message);
         }
       }
     }
