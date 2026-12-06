@@ -950,6 +950,14 @@ export function StudioPage() {
                 Analisa
               </button>
             </div>
+            {!user?.has_ai_key && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] text-amber-200">
+                <span>AI Director belum aktif (masih Mode Lokal).</span>
+                <Link to="/pengaturan" className="shrink-0 font-medium underline hover:text-white">
+                  Aktifkan
+                </Link>
+              </div>
+            )}
           </div>
 
           <div className="max-h-[260px] divide-y divide-zinc-800/60 overflow-y-auto lg:max-h-[calc(100vh-195px)]">

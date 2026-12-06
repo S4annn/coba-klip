@@ -915,6 +915,7 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
     const title = customTitle || info.title || 'Import YouTube';
 
     const planResult = await buildYoutubeClipsPlan({
+      videoUrl: info.canonicalUrl,
       videoTitle: title,
       channelName: info.channelName || '',
       description: info.description || '',
@@ -931,6 +932,8 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       aiProvider: req.user.ai_provider || 'gemini',
     });
 
+    const finalDuration = Math.max(info.durationSec, planResult.detectedDurationSec || 0);
+
     await dbRun(
       `INSERT INTO projects (
         id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
@@ -942,7 +945,7 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
         title,
         info.canonicalUrl,
         info.thumbnailUrl,
-        info.durationSec,
+        finalDuration,
         info.width,
         info.height,
         info.channelName || planResult.analysis?.creator_name || '',
@@ -1183,6 +1186,7 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   } else if (project.source_type === 'youtube' && project.source_url) {
     const info = await inspectYoutubeInstant(project.source_url);
     const planResult = await buildYoutubeClipsPlan({
+      videoUrl: project.source_url,
       videoTitle: project.title,
       channelName: info.channelName || project.channel_name || '',
       description: info.description || '',
@@ -1203,10 +1207,12 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
     aiError = planResult.aiError || null;
     analysis = planResult.analysis || null;
 
+    const finalDuration = Math.max(info.durationSec || 0, planResult.detectedDurationSec || 0, project.duration_sec || 60);
+
     await dbRun(
       'UPDATE projects SET duration_sec = ?, channel_name = ?, analysis_json = ?, transcript_json = ? WHERE id = ?',
       [
-        info.durationSec || project.duration_sec,
+        finalDuration,
         info.channelName || analysis?.creator_name || project.channel_name || '',
         JSON.stringify(analysis || {}),
         info.transcript?.length ? JSON.stringify(info.transcript.slice(0, 4000)) : project.transcript_json || '[]',

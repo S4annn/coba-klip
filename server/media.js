@@ -784,6 +784,59 @@ export async function callLLMJson({ apiKey, provider = 'gemini', prompt, timeout
   throw lastErr || new Error('Gagal menghubungi API AI.');
 }
 
+export async function callGeminiYoutubeVideoJson({ apiKey, videoUrl, prompt, timeoutMs = 55000 }) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('API Key Gemini belum diatur.');
+  if (key.startsWith('gsk_') || key.startsWith('sk-')) {
+    throw new Error('Analisa video YouTube langsung hanya didukung oleh API Key Google Gemini.');
+  }
+
+  const studioBase = 'https://generativelanguage.googleapis.com/v1beta/models';
+  const vertexBase = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
+  const models = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+  const endpoints = [
+    ...models.map((m) => ({ url: `${studioBase}/${m}:generateContent?key=${encodeURIComponent(key)}`, label: `Gemini Video ${m}` })),
+    ...models.map((m) => ({ url: `${vertexBase}/${m}:generateContent?key=${encodeURIComponent(key)}`, label: `Vertex Video ${m}` })),
+  ];
+
+  let lastErr = null;
+  for (const ep of endpoints) {
+    try {
+      const resp = await fetch(ep.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { fileData: { fileUri: videoUrl, mimeType: 'video/mp4' } },
+                { text: prompt },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.35,
+          },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (text) return { text, modelUsed: ep.label };
+      } else {
+        const errBody = await resp.text();
+        lastErr = new Error(`${ep.label} (${resp.status}): ${errBody.slice(0, 180)}`);
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Gagal menganalisa video YouTube via Gemini.');
+}
+
 // ======================= SMART HIGHLIGHT ENGINE (FULL-VIDEO SAMPLING + AI DIRECTOR) =======================
 
 const FUNNY_KEYWORDS = [
@@ -1308,7 +1361,150 @@ ${transcriptDigest}`;
   return { clips, analysis, modelUsed };
 }
 
+async function analyzeYoutubeDirectWithGemini({
+  videoUrl,
+  videoTitle,
+  channelName = '',
+  durationSec = 0,
+  clipFocus = 'auto',
+  clipLength = 'auto',
+  customPrompt = '',
+  apiKey,
+}) {
+  if (!apiKey || !videoUrl || apiKey.startsWith('gsk_') || apiKey.startsWith('sk-')) return null;
+
+  const lenRange = resolveLengthRange(clipLength, Math.max(durationSec || 600, 60));
+  const focusNote =
+    clipFocus === 'funny'
+      ? 'PRIORITAS UTAMA: Cari momen paling LUCU, absurd, kaget, salah paham, roasting, atau blunder kocak!'
+      : clipFocus === 'informative'
+        ? 'PRIORITAS UTAMA: Cari momen paling INFORMATIF, edukatif, tips konkret, fakta mengejutkan, atau penjelasan daging.'
+        : clipFocus === 'debate'
+          ? 'PRIORITAS UTAMA: Cari opini paling BERANI, fakta pahit, atau argumen tajam yang memancing komentar.'
+          : 'OTOMATIS SESUAI KREATOR: Kenali siapa kreator/YouTuber-nya dan ambil momen yang paling dicari audiens mereka (misal Windah = momen lucu/kaget/absurd; Podcast = argumen tajam/cerita kocak; Review = plot twist/fakta unik).';
+
+  const prompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia.
+TONTON & DENGARKAN video YouTube yang dilampirkan ini secara langsung!
+
+Metadata awal:
+- Channel / YouTuber: "${channelName || 'Kenali dari video'}"
+- Judul Video: "${videoTitle}"
+- Target durasi tiap klip: sekitar ${lenRange.minSec}–${lenRange.maxSec} detik
+- Fokus user: ${focusNote}
+${customPrompt ? `- Permintaan khusus user: "${customPrompt}"` : ''}
+
+TUGAS WAJIB:
+1. Tentukan durasi asli video ini dalam detik ("video_duration_sec").
+2. Buat "content_profile" berisi: siapa YouTuber/kreator-nya, gaya khas kontennya, kategori konten, ringkasan isi video ini, dan strategi klip terbaik.
+3. Pilih 4–5 momen TERBAIK yang benar-benar terjadi di video ini (BUKAN random dan DILARANG memberi judul generik seperti "Sorotan #1"!).
+4. Untuk SETIAP klip:
+   - Tulis "title" & "top_title" spesifik (4–8 kata natural TANPA emoji) sesuai kejadian nyata di menit tersebut.
+   - Pilih "edit_preset": "podcast_pro" (podcast/wawancara 2+ orang), "gaming_pov" (gaming/livestream), "story_edukasi" (review/edukasi/cerita), atau "debat_opini" (opini/bisnis).
+   - Sertakan "subtitles" hasil transkripsi akurat ucapan di dalam klip tersebut (timestamp start & end relatif mulai dari 0.0 detik, 2–5 kata per baris, tidak tumpang tindih!).
+
+Balas HANYA JSON valid:
+{
+  "video_duration_sec": 1200,
+  "content_profile": {
+    "creator_name": "Nama YouTuber",
+    "creator_style": "1 kalimat ciri khas kreator ini",
+    "content_type": "Kategori spesifik",
+    "video_summary": "1-2 kalimat isi video ini",
+    "clip_strategy": "1-2 kalimat strategi klip terbaik"
+  },
+  "clips": [
+    {
+      "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
+      "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
+      "category": "Lucu | Informatif | Opini & Debat | Jumpscare | Plot Twist | Cerita",
+      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
+      "start_sec": 120,
+      "end_sec": 158,
+      "viral_score": 95,
+      "hook_score": 96,
+      "retention_score": 93,
+      "share_score": 94,
+      "social_caption": "Caption siap posting + 4 hashtag relevan",
+      "viral_reason": "Penjelasan spesifik kejadian di momen ini & kenapa layak FYP",
+      "subtitles": [
+        { "start": 0.2, "end": 2.4, "text": "Teks ucapan pertama di klip" }
+      ]
+    }
+  ]
+}`;
+
+  const { text: rawJsonText, modelUsed } = await callGeminiYoutubeVideoJson({
+    apiKey,
+    videoUrl,
+    prompt,
+    timeoutMs: 52000,
+  });
+
+  const parsed = JSON.parse(rawJsonText);
+  const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
+  if (items.length === 0) return null;
+
+  const detectedDuration = Math.max(durationSec || 0, Number(parsed?.video_duration_sec) || 0, 60);
+  const rawProfile = parsed?.content_profile || {};
+  const analysis = {
+    creator_name: stripEmoji(String(rawProfile.creator_name || channelName || 'Kreator YouTube')).slice(0, 80),
+    creator_style: stripEmoji(String(rawProfile.creator_style || '')).slice(0, 220),
+    content_type: stripEmoji(String(rawProfile.content_type || 'Konten YouTube')).slice(0, 60),
+    video_summary: stripEmoji(String(rawProfile.video_summary || '')).slice(0, 320),
+    clip_strategy: stripEmoji(String(rawProfile.clip_strategy || '')).slice(0, 320),
+    engine: modelUsed,
+  };
+
+  const clips = items
+    .map((item) => {
+      const s = Math.max(0, Math.min(detectedDuration - 8, Number(item.start_sec) || 0));
+      const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
+      const e = Math.min(detectedDuration, Math.max(s + 8, Math.min(s + lenRange.maxSec + 10, rawEnd)));
+      const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+        ? item.edit_preset
+        : 'gaming_pov';
+      const preset = getPresetEditConfig(presetKey);
+      const topTitle = stripEmoji(String(item.top_title || item.title || '').trim()).slice(0, 62);
+      const vScore = Math.max(76, Math.min(99, Math.round(Number(item.viral_score) || 91)));
+      const rawSubs = Array.isArray(item.subtitles)
+        ? item.subtitles.map((sub, idx) => ({
+            id: `gem_sub_${idx + 1}`,
+            start: Math.max(0, Number(sub.start) || 0),
+            end: Math.min(e - s, Math.max((Number(sub.start) || 0) + 0.5, Number(sub.end) || (Number(sub.start) || 0) + 2)),
+            text: cleanSubtitleDisplayText(sub.text),
+          }))
+        : [];
+      const cleanSubs = normalizeTimelineCues(rawSubs).map((sub, idx) => ({ ...sub, id: `gem_sub_${idx + 1}` }));
+
+      return {
+        title: stripEmoji(String(item.title || 'Momen Pilihan AI')).slice(0, 72),
+        hook_text: topTitle,
+        category: String(item.category || 'Sorotan'),
+        start_sec: Math.round(s * 10) / 10,
+        end_sec: Math.round(e * 10) / 10,
+        aspect_ratio: '9:16',
+        crop_mode: preset.cropMode,
+        subtitle_style: preset.subtitleStyle,
+        enable_zoom: preset.edit_config.cameraStyle === 'punch_zoom' ? 1 : 0,
+        edit_config: preset.edit_config,
+        subtitles: cleanSubs,
+        viral_score: vScore,
+        score_breakdown: {
+          hook: Math.max(70, Math.min(99, Math.round(Number(item.hook_score) || vScore))),
+          retention: Math.max(70, Math.min(99, Math.round(Number(item.retention_score) || vScore - 2))),
+          shareability: Math.max(70, Math.min(99, Math.round(Number(item.share_score) || vScore - 1))),
+        },
+        social_caption: String(item.social_caption || `${topTitle} #cobaklip #fyp #shorts`).slice(0, 260),
+        viral_reason: `${modelUsed} • ${String(item.viral_reason || 'Momen pilihan AI multimodal.')}`,
+      };
+    })
+    .slice(0, 6);
+
+  return { clips, analysis, detectedDurationSec: detectedDuration, modelUsed };
+}
+
 export async function buildYoutubeClipsPlan({
+  videoUrl = '',
   videoTitle = '',
   channelName = '',
   description = '',
@@ -1328,7 +1524,8 @@ export async function buildYoutubeClipsPlan({
   const lenRange = resolveLengthRange(clipLength, durationSec);
   let aiError = null;
 
-  if (effectiveKey) {
+  // Jalur 1: Jika transkrip ada -> analisa teks transkrip penuh + heatmap (super cepat, tahan video 4-5 jam!)
+  if (effectiveKey && transcript.length >= 3) {
     try {
       const aiRes = await analyzeClipsWithLLM({
         videoTitle,
@@ -1352,6 +1549,35 @@ export async function buildYoutubeClipsPlan({
     } catch (err) {
       aiError = err.message;
       console.warn('[CobaKlip AI Director error]:', err.message);
+    }
+  }
+
+  // Jalur 2 (ANTI-BLOKIR VERCEL!): Jika transkrip kosong (YouTube blokir IP cloud / tanpa CC) ->
+  // Gemini langsung MENONTON & MENDENGARKAN URL YouTube di server Google!
+  if (effectiveKey && videoUrl && transcript.length < 3) {
+    try {
+      const directRes = await analyzeYoutubeDirectWithGemini({
+        videoUrl,
+        videoTitle,
+        channelName,
+        durationSec,
+        clipFocus,
+        clipLength,
+        customPrompt,
+        apiKey: effectiveKey,
+      });
+      if (directRes && directRes.clips.length > 0) {
+        return {
+          clips: directRes.clips,
+          analysis: directRes.analysis,
+          detectedDurationSec: directRes.detectedDurationSec,
+          engine: directRes.modelUsed,
+          aiError: null,
+        };
+      }
+    } catch (err) {
+      aiError = err.message;
+      console.warn('[CobaKlip Gemini Direct Video error]:', err.message);
     }
   }
 
@@ -1506,20 +1732,24 @@ export async function buildYoutubeClipsPlan({
   }
 
   if (picked.length === 0) {
+    const cleanTitle = stripEmoji(videoTitle).replace(/\.{2,}/g, '').trim().slice(0, 34);
+    const segLabels = ['Momen Pembuka', 'Bagian Seru Tengah', 'Momen Klimaks', 'Penutup Menarik'];
     const fallbackCount = total >= 180 ? 4 : total >= 70 ? 3 : 2;
     const step = total / (fallbackCount + 1);
     for (let i = 1; i <= fallbackCount; i++) {
       const s = Math.max(0, Math.round((step * i - lenRange.targetSec * 0.3) * 10) / 10);
       const e = Math.min(total, Math.round((s + lenRange.targetSec) * 10) / 10);
       if (e - s >= 8) {
+        const label = segLabels[i - 1] || `Bagian #${i}`;
         picked.push({
           start: s,
           end: e,
           subs: sliceTranscriptForClip(transcript, s, e),
-          category: 'Sorotan',
+          category: 'Draft Lokal',
           score: Math.max(74, 84 - i * 2),
-          reason: 'Segmen awal otomatis — tambahkan API Key AI di Pengaturan atau geser titik potong di timeline.',
-          title: `Sorotan #${i} (${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')})`,
+          reason:
+            'Mode Lokal (AI Director belum aktif atau transkrip dibatasi YouTube). Aktifkan API Key Gemini di Pengaturan agar AI menonton video langsung dan memilih momen terbaik.',
+          title: cleanTitle ? `${label} — ${cleanTitle}` : `${label} (${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')})`,
         });
       }
     }
