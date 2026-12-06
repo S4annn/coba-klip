@@ -2273,185 +2273,210 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
   rendersInFlight.add(clip.id);
   await dbRun("UPDATE clips SET status = 'rendering', error_message = NULL WHERE id = ?", [clip.id]);
 
-  let tempSlicePath = null;
-  try {
-    await renderQueue.run(async () => {
-    let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
-    let alreadySliced = false;
+  // Render berjalan di latar belakang (default) agar tidak terpotong batas waktu proxy Vercel (~55 dtk).
+  // Klien memantau status lewat GET /api/clips/:clipId. Pakai ?wait=1 untuk menunggu sampai selesai.
+  const waitMode = req.query?.wait === '1';
+  const reply = (code, body) => {
+    if (waitMode && !res.headersSent) res.status(code).json(body);
+  };
 
-    if (!inputPath && project.source_type === 'youtube' && project.source_url) {
-      tempSlicePath = path.join(UPLOADS_DIR, `slice_${clip.id}_${Date.now()}.mp4`);
-      const sliced = await downloadYoutubeSlice(
-        project.source_url,
-        tempSlicePath,
-        clip.start_sec,
-        clip.end_sec,
-        req.user.yt_cookies || ''
-      );
-      inputPath = sliced.outPath;
-      alreadySliced = sliced.alreadySliced;
-    }
-
-    if (!inputPath || !fs.existsSync(inputPath)) {
-      throw new Error('Berkas video sumber tidak tersedia untuk dirender.');
-    }
-
-    let subtitles = [];
+  const runJob = async () => {
+    let tempSlicePath = null;
     try {
-      subtitles = JSON.parse(clip.subtitles_json || '[]');
-    } catch {
-      subtitles = [];
-    }
+      await renderQueue.run(async () => {
+      let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
+      let alreadySliced = false;
 
-    let editConfig = {};
-    try {
-      editConfig = JSON.parse(clip.edit_config_json || '{}');
-    } catch {
-      editConfig = {};
-    }
+      if (!inputPath && project.source_type === 'youtube' && project.source_url) {
+        tempSlicePath = path.join(UPLOADS_DIR, `slice_${clip.id}_${Date.now()}.mp4`);
+        const sliced = await downloadYoutubeSlice(
+          project.source_url,
+          tempSlicePath,
+          clip.start_sec,
+          clip.end_sec,
+          req.user.yt_cookies || ''
+        );
+        inputPath = sliced.outPath;
+        alreadySliced = sliced.alreadySliced;
+      }
 
-    // AUTO-TRANSKRIP & AUTO-SINKRON SEBELUM RENDER:
-    // Jika subtitle masih kosong ATAU masih hasil analisa kasar (gem_sub_*), otomatis jalankan
-    // Groq Whisper / Acoustic VAD Sync pada audio MP4 potongan sebelum dibakar ke video agar 100% sinkron!
-    const hasOnlyCoarseSubs =
-      subtitles.length > 0 && subtitles.every((s) => String(s?.id || '').startsWith('gem_sub_'));
-    if (clip.subtitle_style !== 'none' && (subtitles.length === 0 || hasOnlyCoarseSubs)) {
-      const groqKey =
-        req.user.groq_api_key ||
-        (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
-        process.env.GROQ_API_KEY ||
-        '';
-      const geminiKey =
-        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
-          ? req.user.ai_api_key
-          : '') ||
-        process.env.GEMINI_API_KEY ||
-        '';
-      if (groqKey || geminiKey) {
-        try {
-          const autoStt = groqKey
-            ? await transcribeWithGroqWhisper({
-                inputPath,
-                groqApiKey: groqKey,
-                startSec: alreadySliced ? 0 : clip.start_sec,
-                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-                language: 'id',
-              })
-            : await transcribeWithGeminiAudio({
-                inputPath,
-                apiKey: geminiKey,
-                startSec: alreadySliced ? 0 : clip.start_sec,
-                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-              });
-          if (autoStt.lines.length > 0) {
-            subtitles = autoStt.lines;
-            await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(subtitles), clip.id]);
+      if (!inputPath || !fs.existsSync(inputPath)) {
+        throw new Error('Berkas video sumber tidak tersedia untuk dirender.');
+      }
+
+      let subtitles = [];
+      try {
+        subtitles = JSON.parse(clip.subtitles_json || '[]');
+      } catch {
+        subtitles = [];
+      }
+
+      let editConfig = {};
+      try {
+        editConfig = JSON.parse(clip.edit_config_json || '{}');
+      } catch {
+        editConfig = {};
+      }
+
+      // AUTO-TRANSKRIP & AUTO-SINKRON SEBELUM RENDER:
+      // Jika subtitle masih kosong ATAU masih hasil analisa kasar (gem_sub_*), otomatis jalankan
+      // Groq Whisper / Acoustic VAD Sync pada audio MP4 potongan sebelum dibakar ke video agar 100% sinkron!
+      const hasOnlyCoarseSubs =
+        subtitles.length > 0 && subtitles.every((s) => String(s?.id || '').startsWith('gem_sub_'));
+      if (clip.subtitle_style !== 'none' && (subtitles.length === 0 || hasOnlyCoarseSubs)) {
+        const groqKey =
+          req.user.groq_api_key ||
+          (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
+          process.env.GROQ_API_KEY ||
+          '';
+        const geminiKey =
+          (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+            ? req.user.ai_api_key
+            : '') ||
+          process.env.GEMINI_API_KEY ||
+          '';
+        if (groqKey || geminiKey) {
+          try {
+            const autoStt = groqKey
+              ? await transcribeWithGroqWhisper({
+                  inputPath,
+                  groqApiKey: groqKey,
+                  startSec: alreadySliced ? 0 : clip.start_sec,
+                  durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+                  language: 'id',
+                })
+              : await transcribeWithGeminiAudio({
+                  inputPath,
+                  apiKey: geminiKey,
+                  startSec: alreadySliced ? 0 : clip.start_sec,
+                  durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+                });
+            if (autoStt.lines.length > 0) {
+              subtitles = autoStt.lines;
+              await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(subtitles), clip.id]);
+            }
+          } catch (autoErr) {
+            console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
           }
-        } catch (autoErr) {
-          console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
         }
       }
-    }
 
-    // AUTO-TRACK WAJAH PEMBICARA SEBELUM RENDER:
-    // Jika kamera disetel ke `auto_track` pada crop vertikal namun keyframe belum ada,
-    // langsung lacak posisi wajah pembicara di setiap shot dari MP4 yang sudah diunduh (tanpa unduh ulang!).
-    const isSingleCrop = clip.crop_mode === 'center' || clip.crop_mode === 'left' || clip.crop_mode === 'right';
-    if (
-      editConfig.cameraStyle === 'auto_track' &&
-      isSingleCrop &&
-      (!Array.isArray(editConfig.cameraKeyframes) || editConfig.cameraKeyframes.length === 0)
-    ) {
-      const geminiKey =
-        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
-          ? req.user.ai_api_key
-          : '') ||
-        process.env.GEMINI_API_KEY ||
-        '';
-      if (geminiKey) {
-        try {
-          const trackRes = await detectActiveSpeakerKeyframes({
-            inputPath,
-            startSec: alreadySliced ? 0 : clip.start_sec,
-            durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-            alreadySliced,
-            subtitles,
-            apiKey: geminiKey,
-          });
-          if (trackRes.keyframes?.length > 0) {
-            editConfig = { ...editConfig, cameraKeyframes: trackRes.keyframes };
-            await dbRun('UPDATE clips SET edit_config_json = ? WHERE id = ?', [JSON.stringify(editConfig), clip.id]);
+      // AUTO-TRACK WAJAH PEMBICARA SEBELUM RENDER:
+      // Jika kamera disetel ke `auto_track` pada crop vertikal namun keyframe belum ada,
+      // langsung lacak posisi wajah pembicara di setiap shot dari MP4 yang sudah diunduh (tanpa unduh ulang!).
+      const isSingleCrop = clip.crop_mode === 'center' || clip.crop_mode === 'left' || clip.crop_mode === 'right';
+      if (
+        editConfig.cameraStyle === 'auto_track' &&
+        isSingleCrop &&
+        (!Array.isArray(editConfig.cameraKeyframes) || editConfig.cameraKeyframes.length === 0)
+      ) {
+        const geminiKey =
+          (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+            ? req.user.ai_api_key
+            : '') ||
+          process.env.GEMINI_API_KEY ||
+          '';
+        if (geminiKey) {
+          try {
+            const trackRes = await detectActiveSpeakerKeyframes({
+              inputPath,
+              startSec: alreadySliced ? 0 : clip.start_sec,
+              durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+              alreadySliced,
+              subtitles,
+              apiKey: geminiKey,
+            });
+            if (trackRes.keyframes?.length > 0) {
+              editConfig = { ...editConfig, cameraKeyframes: trackRes.keyframes };
+              await dbRun('UPDATE clips SET edit_config_json = ? WHERE id = ?', [JSON.stringify(editConfig), clip.id]);
+            }
+          } catch (trkErr) {
+            console.warn('[CobaKlip Auto-Track on Render skipped]:', trkErr.message);
           }
-        } catch (trkErr) {
-          console.warn('[CobaKlip Auto-Track on Render skipped]:', trkErr.message);
         }
       }
-    }
 
-    await renderClipVideo({
-      clipId: clip.id,
-      inputPath,
-      outputPath,
-      startSec: clip.start_sec,
-      endSec: clip.end_sec,
-      aspectRatio: clip.aspect_ratio,
-      cropMode: clip.crop_mode,
-      subtitleStyle: clip.subtitle_style,
-      subtitles,
-      hookText: clip.hook_text,
-      enableZoom: Boolean(clip.enable_zoom),
-      editConfig,
-      watermark: plan.watermark,
-      alreadySliced,
-    });
-    }); // akhir antrean render
+      await renderClipVideo({
+        clipId: clip.id,
+        inputPath,
+        outputPath,
+        startSec: clip.start_sec,
+        endSec: clip.end_sec,
+        aspectRatio: clip.aspect_ratio,
+        cropMode: clip.crop_mode,
+        subtitleStyle: clip.subtitle_style,
+        subtitles,
+        hookText: clip.hook_text,
+        enableZoom: Boolean(clip.enable_zoom),
+        editConfig,
+        watermark: plan.watermark,
+        alreadySliced,
+      });
+      }); // akhir antrean render
 
-    if (tempSlicePath && fs.existsSync(tempSlicePath)) {
-      try {
-        fs.unlinkSync(tempSlicePath);
-      } catch {
-        // ignore cleanup error
+      if (tempSlicePath && fs.existsSync(tempSlicePath)) {
+        try {
+          fs.unlinkSync(tempSlicePath);
+        } catch {
+          // ignore cleanup error
+        }
       }
-    }
 
-    if (clip.output_filename && clip.output_filename !== outputFilename) {
-      const oldPath = path.join(RENDERS_DIR, clip.output_filename);
-      if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-    }
-
-    await dbRun("UPDATE clips SET status = 'rendered', output_filename = ?, error_message = NULL WHERE id = ?", [
-      outputFilename,
-      clip.id,
-    ]);
-    const updatedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
-    const updatedUser = await getUserBySessionToken(req.sessionToken);
-
-    res.json({
-      clip: parseClipRow(updatedClip),
-      user: await formatUserResponse(updatedUser),
-      creditCostMinutes,
-    });
-  } catch (err) {
-    if (tempSlicePath && fs.existsSync(tempSlicePath)) {
-      try {
-        fs.unlinkSync(tempSlicePath);
-      } catch {
-        // ignore
+      if (clip.output_filename && clip.output_filename !== outputFilename) {
+        const oldPath = path.join(RENDERS_DIR, clip.output_filename);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
       }
+
+      await dbRun("UPDATE clips SET status = 'rendered', output_filename = ?, error_message = NULL WHERE id = ?", [
+        outputFilename,
+        clip.id,
+      ]);
+      const updatedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+      const updatedUser = await getUserBySessionToken(req.sessionToken);
+
+      reply(200, {
+        clip: parseClipRow(updatedClip),
+        user: await formatUserResponse(updatedUser),
+        creditCostMinutes,
+      });
+    } catch (err) {
+      if (tempSlicePath && fs.existsSync(tempSlicePath)) {
+        try {
+          fs.unlinkSync(tempSlicePath);
+        } catch {
+          // ignore
+        }
+      }
+      // Kembalikan kredit jika render gagal
+      await dbRun('UPDATE users SET credits_used = MAX(0, ROUND(credits_used - ?, 2)) WHERE id = ?', [
+        creditCostMinutes,
+        req.user.id,
+      ]);
+      await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
+        String(err.message || 'Render gagal').slice(0, 300),
+        clip.id,
+      ]);
+      console.error('[CobaKlip Render] gagal', clip.id, err.message);
+      reply(500, { error: `Gagal merender klip: ${err.message}` });
+    } finally {
+      rendersInFlight.delete(clip.id);
     }
-    // Kembalikan kredit jika render gagal
-    await dbRun('UPDATE users SET credits_used = MAX(0, ROUND(credits_used - ?, 2)) WHERE id = ?', [
-      creditCostMinutes,
-      req.user.id,
-    ]);
-    await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
-      String(err.message || 'Render gagal').slice(0, 300),
-      clip.id,
-    ]);
-    res.status(500).json({ error: `Gagal merender klip: ${err.message}` });
-  } finally {
-    rendersInFlight.delete(clip.id);
+  };
+
+  if (waitMode) {
+    await runJob();
+    return;
   }
+  runJob().catch((e) => console.error('[CobaKlip Render] job error', e));
+  const queuedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
+  res.status(202).json({ queued: true, clip: parseClipRow(queuedClip), creditCostMinutes, queueAhead: renderQueue.pending });
+});
+
+app.get('/api/clips/:clipId', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
+  const fresh = await getUserBySessionToken(req.sessionToken);
+  res.json({ clip: parseClipRow(clip), user: await formatUserResponse(fresh) });
 });
 
 app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
@@ -2513,7 +2538,11 @@ if (DB_MODE === 'tmp-sqlite') {
 
 if (!IS_VERCEL) {
   ensureDbReady()
-    .then(() => {
+    .then(async () => {
+      // Render yang terputus karena server restart ditandai gagal agar tidak "berputar" selamanya
+      await dbRun(
+        "UPDATE clips SET status = 'failed', error_message = 'Server dimulai ulang saat render. Klik Ekspor MP4 lagi.' WHERE status = 'rendering'"
+      );
       app.listen(PORT, '0.0.0.0', () => {
         console.log(`[CobaKlip] Server berjalan di http://localhost:${PORT} (DB: ${DB_MODE})`);
       });

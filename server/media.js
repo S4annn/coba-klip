@@ -2637,7 +2637,7 @@ Balas HANYA JSON valid:
   return { clips, analysis, detectedDurationSec: detectedDuration, modelUsed: analysis.engine };
 }
 
-export async function buildYoutubeClipsPlan({
+async function buildYoutubeClipsPlanRaw({
   videoUrl = '',
   videoTitle = '',
   channelName = '',
@@ -3089,6 +3089,56 @@ Balas HANYA JSON valid:
   };
 }
 
+/**
+ * Lapisan pengaman untuk SEMUA mesin analisa (Gemini, LLM, heatmap, lokal):
+ * - durasi klip minimal sesuai target (klip 8 detik di mode Auto diperpanjang)
+ * - klip yang tumpang-tindih > 40% dibuang (simpan yang skornya lebih tinggi)
+ * - batas akhir tidak melewati durasi video
+ */
+export function normalizeClipDrafts(clips, { durationSec = 0, clipLength = 'auto' } = {}) {
+  const total = Number(durationSec) > 0 ? Number(durationSec) : 0;
+  const range = resolveLengthRange(clipLength, Math.max(total || 600, 30));
+  const minLen = Math.min(range.minSec, total > 0 ? Math.max(5, total - 1) : range.minSec);
+  const cleaned = (Array.isArray(clips) ? clips : [])
+    .map((c) => {
+      let start = Math.max(0, Number(c.start_sec) || 0);
+      let end = Math.max(start + 1, Number(c.end_sec) || start + range.targetSec);
+      if (end - start < minLen) {
+        end = start + minLen;
+        if (total > 0 && end > total) {
+          end = total;
+          start = Math.max(0, end - minLen);
+        }
+      }
+      if (total > 0) end = Math.min(end, total);
+      return { ...c, start_sec: Math.round(start * 10) / 10, end_sec: Math.round(end * 10) / 10 };
+    })
+    .filter((c) => c.end_sec - c.start_sec >= 2)
+    .sort((a, b) => (Number(b.viral_score) || 0) - (Number(a.viral_score) || 0));
+
+  const kept = [];
+  for (const c of cleaned) {
+    const dup = kept.some((k) => {
+      const inter = Math.max(0, Math.min(k.end_sec, c.end_sec) - Math.max(k.start_sec, c.start_sec));
+      const shorter = Math.min(k.end_sec - k.start_sec, c.end_sec - c.start_sec);
+      return shorter > 0 && inter / shorter > 0.4;
+    });
+    if (!dup) kept.push(c);
+  }
+  return kept;
+}
+
+export async function buildYoutubeClipsPlan(opts = {}) {
+  const result = await buildYoutubeClipsPlanRaw(opts);
+  if (result && Array.isArray(result.clips)) {
+    const dur = Math.max(Number(opts.durationSec) || 0, Number(result.detectedDurationSec) || 0);
+    const normalized = normalizeClipDrafts(result.clips, { durationSec: dur, clipLength: opts.clipLength || 'auto' });
+    if (normalized.length > 0) result.clips = normalized;
+  }
+  return result;
+}
+
+
 export async function analyzeVideoForClips(videoPath, durationSec, clipLength = 'auto') {
   const activeSegments = [];
   try {
@@ -3360,6 +3410,16 @@ export function buildSrtContent(subtitles = [], speed = 1, offsetSec = 0) {
       return `${idx + 1}\n${st} --> ${en}\n${cleanSubtitleDisplayText(cue.text)}\n`;
     })
     .join('\n');
+}
+
+function watermarkLabel() {
+  const custom = String(process.env.WATERMARK_TEXT || '').trim();
+  if (custom) return custom.slice(0, 40);
+  try {
+    return new URL(String(process.env.APP_URL || '')).host || 'cobaklip';
+  } catch {
+    return 'cobaklip';
+  }
 }
 
 function escapeAssText(text) {
@@ -3639,7 +3699,7 @@ function buildProClipperAssFile({
 
   if (watermark) {
     events.push(
-      `Dialogue: 3,${formatAssTime(0)},${formatAssTime(Math.max(1, clipDuration))},Watermark,,0,0,0,,CobaKlip.id`
+      `Dialogue: 3,${formatAssTime(0)},${formatAssTime(Math.max(1, clipDuration))},Watermark,,0,0,0,,${escapeAssText(watermarkLabel())}`
     );
   }
 
