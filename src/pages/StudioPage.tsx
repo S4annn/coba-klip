@@ -215,6 +215,7 @@ export function StudioPage() {
       .get<{ project: Project; clips: Clip[] }>(`/api/projects/${projectId}`)
       .then((res) => {
         setProject(res.project);
+        document.title = `${res.project.title.slice(0, 42)} · CobaKlip`;
         setClips(res.clips);
         if (res.clips.length > 0) {
           setSelectedClipId(res.clips[0].id);

@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LandingPage } from './pages/LandingPage';
@@ -37,10 +37,35 @@ function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function RouteTitleSync() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const titles: Record<string, string> = {
+      '/': 'CobaKlip',
+      '/harga': 'Harga · CobaKlip',
+      '/masuk': 'Masuk · CobaKlip',
+      '/daftar': 'Daftar · CobaKlip',
+      '/lupa-sandi': 'Reset Sandi · CobaKlip',
+      '/dashboard': 'Proyek · CobaKlip',
+      '/billing': 'Tagihan · CobaKlip',
+      '/pengaturan': 'Pengaturan · CobaKlip',
+    };
+    if (pathname.startsWith('/studio/')) {
+      document.title = 'Studio · CobaKlip';
+    } else if (pathname.startsWith('/checkout/')) {
+      document.title = 'Checkout · CobaKlip';
+    } else {
+      document.title = titles[pathname] || 'CobaKlip';
+    }
+  }, [pathname]);
+  return null;
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <RouteTitleSync />
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/harga" element={<PricingPage />} />
