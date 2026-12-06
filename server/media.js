@@ -3403,25 +3403,28 @@ function buildProClipperAssFile({
     highlightHexMap[editConfig.highlightColor] ||
     (subtitleStyle === 'neon' ? '&H0026FF26&' : '&H0000E6FF&');
 
+  const boldFont = process.platform === 'win32' ? 'Swis721 Blk BT' : 'DejaVu Sans';
+  const cleanFont = process.platform === 'win32' ? 'Futura Md BT' : 'Liberation Sans';
+
   let mainStyleLine = '';
   if (subtitleStyle === 'podcast_clean') {
     const cleanPodSize = Math.round(width * (isVertical ? 0.058 : 0.044) * subScale);
     const podCleanPrimary = highlightHexMap[editConfig.highlightColor]
       ? highlightHexMap[editConfig.highlightColor].replace(/&$/, '')
       : '&H00FFFFFF';
-    mainStyleLine = `Style: Main,Swis721 Blk BT,${cleanPodSize},${podCleanPrimary},${podCleanPrimary},&H00000000,&HAA000000,-1,0,0,0,94,104,0.4,0,1,4.4,2.8,5,64,64,0,1`;
+    mainStyleLine = `Style: Main,${boldFont},${cleanPodSize},${podCleanPrimary},${podCleanPrimary},&H00000000,&HAA000000,-1,0,0,0,94,104,0.4,0,1,4.4,2.8,5,64,64,0,1`;
   } else if (subtitleStyle === 'podcast') {
-    mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
+    mainStyleLine = `Style: Main,${boldFont},${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
   } else if (subtitleStyle === 'pov' || subtitleStyle === 'minimal') {
-    mainStyleLine = `Style: Main,Futura Md BT,${subFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.4,0,1,2.6,3,5,76,76,0,1`;
+    mainStyleLine = `Style: Main,${cleanFont},${subFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.4,0,1,2.6,3,5,76,76,0,1`;
   } else {
-    mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,5.5,3.5,5,70,70,0,1`;
+    mainStyleLine = `Style: Main,${boldFont},${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,5.5,3.5,5,70,70,0,1`;
   }
 
-  const povStyleLine = `Style: TopTitle,Futura Md BT,${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
-  const handleStyleLine = `Style: Handle,Swis721 Blk BT,${Math.round(wmFontSize * 1.32)},&H22FFFFFF,&H22FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.8,0,1,2.4,1.8,5,32,32,0,1`;
-  const wmStyleLine = `Style: Watermark,Futura Md BT,${wmFontSize},&H77FFFFFF,&H77FFFFFF,&H44000000,&H66000000,0,0,0,0,100,100,0,0,1,1.5,1,9,32,32,32,1`;
-  const teaserStyleLine = `Style: TeaserTag,Swis721 Blk BT,${Math.round(wmFontSize * 1.25)},&H00FFFFFF,&H00FFFFFF,&H000C58EA,&HAA000000,-1,0,0,0,100,100,1.5,0,3,6,0,5,32,32,0,1`;
+  const povStyleLine = `Style: TopTitle,${cleanFont},${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
+  const handleStyleLine = `Style: Handle,${boldFont},${Math.round(wmFontSize * 1.32)},&H22FFFFFF,&H22FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.8,0,1,2.4,1.8,5,32,32,0,1`;
+  const wmStyleLine = `Style: Watermark,${cleanFont},${wmFontSize},&H77FFFFFF,&H77FFFFFF,&H44000000,&H66000000,0,0,0,0,100,100,0,0,1,1.5,1,9,32,32,32,1`;
+  const teaserStyleLine = `Style: TeaserTag,${boldFont},${Math.round(wmFontSize * 1.25)},&H00FFFFFF,&H00FFFFFF,&H000C58EA,&HAA000000,-1,0,0,0,100,100,1.5,0,3,6,0,5,32,32,0,1`;
 
   const events = [];
   const centerX = Math.round(width / 2);

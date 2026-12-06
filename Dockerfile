@@ -1,15 +1,17 @@
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
-# Install FFmpeg, Python3, yt-dlp, dan font bersih untuk subtitle .ASS
+# Install FFmpeg, Python3, yt-dlp, dan font bold untuk burn-in subtitle .ASS di Linux
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
     python3-pip \
     curl \
     ca-certificates \
+    fontconfig \
     fonts-dejavu-core \
     fonts-liberation \
     && pip3 install --no-cache-dir --break-system-packages yt-dlp \
+    && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -18,7 +20,7 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+RUN npm run build && mkdir -p /app/data /app/storage/uploads /app/storage/thumbnails /app/storage/renders /app/storage/subtitles
 
 ENV NODE_ENV=production
 ENV PORT=3000
