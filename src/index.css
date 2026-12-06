@@ -1,49 +1,114 @@
 @import "tailwindcss";
 
+/*
+  CobaKlip design tokens
+  - kertas dingin, tinta biru-gelap, kobalt sebagai warna "penanda potong",
+    magenta hanya untuk titik in/out di timeline.
+  - Skala orange & zinc bawaan Tailwind dipetakan ulang supaya seluruh aplikasi
+    (Studio, Dashboard, dll) ikut memakai palet yang sama.
+*/
+@theme {
+  --font-sans: 'Figtree', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Bricolage Grotesque', 'Figtree', ui-sans-serif, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --color-paper: #EEF0F4;
+  --color-ink: #14161C;
+  --color-cut: #2E3BFF;
+  --color-mark: #FF2E7E;
+  --color-pink: #FF4F9A;
+  --color-sun: #FFD23F;
+  --color-mint: #2BD9A0;
+  --color-tomato: #FF6A3D;
+  --color-lilac: #B9A7FF;
+
+  --color-orange-50: #EEF0FF;
+  --color-orange-100: #DFE2FF;
+  --color-orange-200: #C2C7FF;
+  --color-orange-300: #9BA3FF;
+  --color-orange-400: #7A84FF;
+  --color-orange-500: #4552FF;
+  --color-orange-600: #2E3BFF;
+  --color-orange-700: #2129D6;
+  --color-orange-800: #1D24A8;
+  --color-orange-900: #1C2283;
+  --color-orange-950: #11144D;
+
+  --color-zinc-50: #F6F7F9;
+  --color-zinc-100: #ECEEF2;
+  --color-zinc-200: #DCDFE6;
+  --color-zinc-300: #C3C8D2;
+  --color-zinc-400: #9298A6;
+  --color-zinc-500: #646A7A;
+  --color-zinc-600: #4E5462;
+  --color-zinc-700: #3A3F4B;
+  --color-zinc-800: #262A33;
+  --color-zinc-900: #1A1D24;
+  --color-zinc-950: #121419;
+}
+
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background-color: #FAFAF9;
-    color: #09090B;
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'ss01';
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+    font-optical-sizing: auto;
+  }
+
+  /* Dulu serif editorial; kini memakai display yang sama agar tidak ada aksen satu kata */
+  .font-serif-editorial {
+    font-family: var(--font-display);
+    font-style: normal;
     letter-spacing: -0.03em;
   }
 
-  .font-serif-editorial {
-    font-family: 'Instrument Serif', Georgia, serif;
-    letter-spacing: -0.015em;
-  }
-
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-cut);
+    outline-offset: 2px;
   }
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #D4D4D8;
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #A1A1AA;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
-.studio-dark ::-webkit-scrollbar-track {
-  background: #09090B;
+/* Momen animasi tunggal di hero: bingkai potong meluncur ke posisinya */
+@keyframes cut-in {
+  from { transform: translateX(var(--from, -120%)); opacity: 0; }
+  60% { opacity: 1; }
+  to { transform: translateX(0); opacity: 1; }
 }
-.studio-dark ::-webkit-scrollbar-thumb {
-  background: #27272A;
+@keyframes clip-rise {
+  from { transform: translateY(14px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
 }
-.studio-dark ::-webkit-scrollbar-thumb:hover {
-  background: #3F3F46;
+@keyframes playhead {
+  from { left: 0%; }
+  to { left: 100%; }
 }
+.anim-cut { animation: cut-in 900ms cubic-bezier(.2,.8,.2,1) both; }
+.anim-rise { animation: clip-rise 600ms cubic-bezier(.2,.8,.2,1) both; }
+.anim-playhead { animation: playhead 14s linear infinite; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #C3C8D2; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #9298A6; }
+.studio-dark ::-webkit-scrollbar-track { background: #121419; }
+.studio-dark ::-webkit-scrollbar-thumb { background: #262A33; }
+.studio-dark ::-webkit-scrollbar-thumb:hover { background: #3A3F4B; }

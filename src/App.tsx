@@ -15,7 +15,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+      <div className="flex min-h-screen items-center justify-center bg-[#14161C]">
         <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
       </div>
     );
@@ -28,7 +28,7 @@ function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+      <div className="flex min-h-screen items-center justify-center bg-[#14161C]">
         <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
       </div>
     );

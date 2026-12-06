@@ -210,7 +210,7 @@ export function SettingsPage() {
                 className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
                   aiProvider === p.id
                     ? 'border-zinc-950 bg-zinc-950 text-white'
-                    : 'border-zinc-200 bg-[#FAFAF9] text-zinc-600 hover:border-zinc-300 hover:text-zinc-950'
+                    : 'border-zinc-200 bg-[#EEF0F4] text-zinc-600 hover:border-zinc-300 hover:text-zinc-950'
                 }`}
               >
                 {p.label}
@@ -238,12 +238,12 @@ export function SettingsPage() {
               value={aiKey}
               onChange={(e) => setAiKey(e.target.value)}
               placeholder="Tempel API key baru (kosongkan jika tidak mengubah)..."
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 font-mono text-xs text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
+              className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 font-mono text-xs text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
             />
           </div>
 
           {/* Groq Whisper Dedicated Key */}
-          <div className="rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3.5">
+          <div className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
                 <Mic className="h-3.5 w-3.5 text-orange-600" />
@@ -281,7 +281,7 @@ export function SettingsPage() {
           </div>
 
           {/* YouTube cookies.txt */}
-          <div className="rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3.5">
+          <div className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
                 <Cookie className="h-3.5 w-3.5 text-orange-600" />
@@ -367,7 +367,7 @@ export function SettingsPage() {
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
+              className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
             />
           </div>
           <div>
@@ -408,7 +408,7 @@ export function SettingsPage() {
               required
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
+              className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
             />
           </div>
           <div>
@@ -416,11 +416,11 @@ export function SettingsPage() {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Minimal 6 karakter"
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
+              placeholder="Minimal 8 karakter"
+              className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 text-sm text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
             />
           </div>
 

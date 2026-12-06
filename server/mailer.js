@@ -167,7 +167,12 @@ export async function sendOtpEmail({ to, code, purpose = 'register', name = '', 
     return { deliveryMode: 'smtp', previewUrl: null };
   }
 
-  // Mode 3: Ethereal Real SMTP Test Inbox (otomatis jika SMTP .env belum diisi)
+  // Mode 3: Ethereal test inbox — HANYA untuk development.
+  // Di production link preview akan membocorkan kode OTP ke siapa pun yang meminta,
+  // sehingga orang bisa masuk ke akun milik email lain. Wajib pakai Resend / SMTP.
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_ETHEREAL_OTP !== '1') {
+    throw new Error('Pengiriman email belum dikonfigurasi di server (isi RESEND_API_KEY atau SMTP_USER/SMTP_PASS)');
+  }
   const ethereal = await getEtherealTransport();
   const info = await ethereal.sendMail({
     from: 'CobaKlip <no-reply@cobaklip.id>',

@@ -52,3 +52,20 @@ npm run build
 npm start
 # Buka http://localhost:3000
 ```
+
+## Konfigurasi produksi (wajib agar benar-benar siap dipakai orang lain)
+
+| Variabel | Fungsi |
+|---|---|
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | **Wajib di Vercel.** Tanpa ini database ada di `/tmp` dan akun pengguna hilang setiap cold start. Turso gratis. |
+| `RESEND_API_KEY` + `RESEND_FROM` (atau `SMTP_*`) | Wajib. Tanpa email nyata, server production menolak kirim OTP. |
+| `APP_URL` | URL publik, contoh `https://coba-klip.vercel.app` (untuk redirect pembayaran). |
+| `CORS_ORIGINS` | Daftar origin lain yang boleh memanggil API (dipisah koma). Kosongkan jika frontend & API satu domain. |
+| `MIDTRANS_SERVER_KEY` | Mengaktifkan pembayaran (QRIS, VA, kartu). Tanpa ini checkout berbayar dimatikan. |
+| `MIDTRANS_IS_PRODUCTION=1` | Pakai transaksi asli (default: sandbox). |
+| `PROMO_CODES` | Kode promo rahasia, contoh `LAUNCH50:50,TEMAN10:10`. Jangan tulis kode rahasia di repo publik. |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` | Key AI default server (opsional, user bisa isi sendiri). |
+| `RENDER_CONCURRENCY` | Jumlah render FFmpeg paralel (default 1). |
+| `GEMINI_RELAY_SECRET` | Opsional, isi sama di Vercel & VPS agar relay Gemini tidak bisa dipakai orang lain. |
+
+Webhook Midtrans: Dashboard Midtrans → Settings → Payment → Notification URL = `https://DOMAIN/api/billing/midtrans/notify`.

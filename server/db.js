@@ -199,6 +199,12 @@ export function ensureDbReady() {
       "ALTER TABLE clips ADD COLUMN edit_config_json TEXT NOT NULL DEFAULT '{}'",
       "ALTER TABLE clips ADD COLUMN social_caption TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE clips ADD COLUMN score_breakdown_json TEXT NOT NULL DEFAULT '{}'",
+      'ALTER TABLE users ADD COLUMN plan_expires_at TEXT',
+      'ALTER TABLE users ADD COLUMN credits_reset_at TEXT',
+      'CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)',
+      'CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id)',
+      'CREATE INDEX IF NOT EXISTS idx_clips_project ON clips(project_id)',
+      'CREATE INDEX IF NOT EXISTS idx_pending_email ON pending_verifications(email, purpose)',
     ];
 
     for (const sql of safeMigrations) {
@@ -258,7 +264,7 @@ export async function createSession(userId) {
 export async function getUserBySessionToken(token) {
   if (!token) return null;
   const row = await dbGet(
-    `SELECT u.id, u.name, u.email, u.email_verified, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.groq_api_key, u.yt_cookies, u.brand_kits_json, u.created_at, s.expires_at
+    `SELECT u.id, u.name, u.email, u.email_verified, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.groq_api_key, u.yt_cookies, u.brand_kits_json, u.plan_expires_at, u.credits_reset_at, u.created_at, s.expires_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token = ?`,
@@ -271,5 +277,44 @@ export async function getUserBySessionToken(token) {
     return null;
   }
   const { expires_at, ...user } = row;
+  await applyPlanLifecycle(user);
   return user;
+}
+
+function addMonth(iso) {
+  const d = new Date(iso);
+  d.setMonth(d.getMonth() + 1);
+  return d.toISOString();
+}
+
+/**
+ * - Paket berbayar yang masa aktifnya habis (atau tidak punya masa aktif, sisa checkout lama tanpa
+ *   pembayaran nyata) kembali ke Gratis.
+ * - Kredit menit di-reset setiap bulan.
+ */
+async function applyPlanLifecycle(user) {
+  const now = Date.now();
+  if (user.plan !== 'gratis') {
+    const exp = user.plan_expires_at ? new Date(user.plan_expires_at).getTime() : 0;
+    if (!exp || exp < now) {
+      user.plan = 'gratis';
+      user.billing_cycle = 'monthly';
+      user.credits_minutes = 30;
+      user.plan_expires_at = null;
+      await dbRun(
+        "UPDATE users SET plan = 'gratis', billing_cycle = 'monthly', credits_minutes = 30, plan_expires_at = NULL WHERE id = ?",
+        [user.id]
+      );
+    }
+  }
+  if (!user.credits_reset_at) {
+    user.credits_reset_at = addMonth(new Date().toISOString());
+    await dbRun('UPDATE users SET credits_reset_at = ? WHERE id = ?', [user.credits_reset_at, user.id]);
+  } else if (new Date(user.credits_reset_at).getTime() < now) {
+    let next = user.credits_reset_at;
+    while (new Date(next).getTime() < now) next = addMonth(next);
+    user.credits_used = 0;
+    user.credits_reset_at = next;
+    await dbRun('UPDATE users SET credits_used = 0, credits_reset_at = ? WHERE id = ?', [next, user.id]);
+  }
 }

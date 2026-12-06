@@ -73,7 +73,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <div className="space-y-3">
-        <div className="rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3">
+        <div className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3">
           <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
             <span>Kredit</span>
             <span className="font-semibold text-zinc-900">
@@ -93,7 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        <div className="space-y-1.5 rounded-xl border border-zinc-200 bg-[#FAFAF9] p-2.5">
+        <div className="space-y-1.5 rounded-xl border border-zinc-200 bg-[#EEF0F4] p-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 font-mono text-[11px] font-semibold text-white">
               {initials}
@@ -117,7 +117,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#FAFAF9] text-zinc-950">
+    <div className="flex min-h-screen bg-[#EEF0F4] text-zinc-950">
       <aside className="hidden w-56 shrink-0 border-r border-zinc-200 lg:block">
         <div className="sticky top-0 h-screen">{SidebarContent}</div>
       </aside>

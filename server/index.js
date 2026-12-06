@@ -50,13 +50,36 @@ import {
   compileClipsVideo,
 } from './media.js';
 
+import crypto from 'node:crypto';
+import { rateLimit, securityHeaders, corsOptions, num, createJobQueue } from './security.js';
+import { midtransEnabled, createSnapTransaction, verifyMidtransSignature, mapMidtransStatus } from './payments.js';
+
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+const renderQueue = createJobQueue(Math.max(1, Number(process.env.RENDER_CONCURRENCY) || 1));
+const rendersInFlight = new Set();
 
 app.set('trust proxy', 1);
-app.use(cors({ origin: true, credentials: true }));
+app.disable('x-powered-by');
+app.use(securityHeaders);
+app.use(cors(corsOptions()));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
+
+// Batasi percobaan login / OTP per IP (mencegah brute force & spam email)
+const authLimiter = rateLimit({ key: 'auth', windowMs: 15 * 60 * 1000, max: 40 });
+const otpSendLimiter = rateLimit({ key: 'otp-send', windowMs: 60 * 60 * 1000, max: 12 });
+app.use('/api/auth', (req, res, next) => (req.method === 'POST' ? authLimiter(req, res, next) : next()));
+app.use(
+  ['/api/auth/register/request-otp', '/api/auth/register/resend-otp', '/api/auth/login/request-otp', '/api/auth/forgot-password/request-otp'],
+  otpSendLimiter
+);
+// Batasi pekerjaan berat (AI / unduh YouTube) per IP
+app.use(
+  ['/api/projects/youtube', '/api/projects/upload'],
+  rateLimit({ key: 'import', windowMs: 60 * 60 * 1000, max: 30 })
+);
 
 // Pastikan schema DB siap sebelum route API dijalankan (termasuk cold start serverless)
 app.use('/api', async (_req, _res, next) => {
@@ -65,10 +88,18 @@ app.use('/api', async (_req, _res, next) => {
 });
 
 // Media static serving dengan dukungan Range Request (HTTP 206) untuk scrubbing video
-app.use('/media/uploads', express.static(UPLOADS_DIR, { dotfiles: 'allow' }));
-app.use('/media/thumbnails', express.static(THUMBS_DIR, { dotfiles: 'allow' }));
+// Hanya file media yang boleh disajikan dari folder storage (cegah HTML/JS ter-upload dieksekusi browser)
+const MEDIA_EXT_RE = /\.(mp4|mov|webm|mkv|m4v|avi|jpg|jpeg|png|webp)$/i;
+function mediaOnly(req, res, next) {
+  if (!MEDIA_EXT_RE.test(req.path)) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  next();
+}
+app.use('/media/uploads', mediaOnly, express.static(UPLOADS_DIR, { dotfiles: 'ignore', index: false }));
+app.use('/media/thumbnails', mediaOnly, express.static(THUMBS_DIR, { dotfiles: 'ignore', index: false }));
 app.use(
   '/media/renders',
+  mediaOnly,
   (req, res, next) => {
     if (req.query?.download) {
       const fn = String(req.query.download).replace(/[^a-zA-Z0-9._-]/g, '') || 'cobaklip.mp4';
@@ -76,25 +107,27 @@ app.use(
     }
     next();
   },
-  express.static(RENDERS_DIR, { dotfiles: 'allow' })
+  express.static(RENDERS_DIR, { dotfiles: 'ignore', index: false })
 );
 
 // Multer storage untuk upload video lokal (hingga 500MB di lokal)
+const ALLOWED_VIDEO_EXT = ['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi'];
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '.mp4').toLowerCase() || '.mp4';
+    // Ekstensi dipaksa dari allowlist — jangan pernah percaya nama file dari user
+    const rawExt = path.extname(file.originalname || '').toLowerCase();
+    const ext = ALLOWED_VIDEO_EXT.includes(rawExt) ? rawExt : '.mp4';
     cb(null, `${generateId('vid_')}${ext}`);
   },
 });
 
 const upload = multer({
   storage,
-  limits: { fileSize: 500 * 1024 * 1024 },
+  limits: { fileSize: 500 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
-    const allowed = ['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi'];
     const ext = path.extname(file.originalname || '').toLowerCase();
-    if (allowed.includes(ext) || file.mimetype.startsWith('video/')) {
+    if (ALLOWED_VIDEO_EXT.includes(ext) && (file.mimetype.startsWith('video/') || file.mimetype === 'application/octet-stream')) {
       cb(null, true);
     } else {
       cb(new Error('Format file harus berupa video (MP4, MOV, WebM, atau MKV).'));
@@ -352,6 +385,8 @@ app.get('/api/health', (_req, res) => {
     service: 'CobaKlip API',
     runtime: IS_VERCEL ? 'vercel-serverless' : 'node-server',
     dbMode: DB_MODE,
+    persistentDb: DB_MODE !== 'tmp-sqlite',
+    payments: midtransEnabled() ? 'midtrans' : 'disabled',
     email: getEmailConfigStatus(),
     nativeRender: !IS_VERCEL,
     time: new Date().toISOString(),
@@ -373,14 +408,14 @@ app.post('/api/auth/register/request-otp', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
 
-  if (name.length < 2) {
-    return res.status(400).json({ error: 'Nama lengkap minimal 2 karakter.' });
+  if (name.length < 2 || name.length > 80) {
+    return res.status(400).json({ error: 'Nama lengkap 2–80 karakter.' });
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Format alamat email tidak valid.' });
   }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
+  if (password.length < 8 || password.length > 200) {
+    return res.status(400).json({ error: 'Kata sandi minimal 8 karakter.' });
   }
 
   const existing = await dbGet('SELECT id FROM users WHERE email = ?', [email]);
@@ -636,8 +671,8 @@ app.post('/api/auth/forgot-password/reset', async (req, res) => {
   if (!/^\d{6}$/.test(code)) {
     return res.status(400).json({ error: 'Masukkan 6 digit kode verifikasi.' });
   }
-  if (newPassword.length < 6) {
-    return res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+  if (newPassword.length < 8 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
   }
 
   const pending = await dbGet(
@@ -825,10 +860,11 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
 
 app.patch('/api/account/profile', requireAuth, async (req, res) => {
   const name = String(req.body?.name || '').trim();
-  const avatarColor = String(req.body?.avatar_color || req.user.avatar_color).trim();
+  const rawColor = String(req.body?.avatar_color || req.user.avatar_color).trim();
+  const avatarColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : req.user.avatar_color;
 
-  if (name.length < 2) {
-    return res.status(400).json({ error: 'Nama minimal 2 karakter.' });
+  if (name.length < 2 || name.length > 80) {
+    return res.status(400).json({ error: 'Nama 2–80 karakter.' });
   }
 
   await dbRun('UPDATE users SET name = ?, avatar_color = ? WHERE id = ?', [name, avatarColor, req.user.id]);
@@ -840,8 +876,8 @@ app.patch('/api/account/password', requireAuth, async (req, res) => {
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
 
-  if (newPassword.length < 6) {
-    return res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+  if (newPassword.length < 8 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
   }
 
   const row = await dbGet('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
@@ -850,7 +886,9 @@ app.patch('/api/account/password', requireAuth, async (req, res) => {
   }
 
   await dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), req.user.id]);
-  res.json({ ok: true, message: 'Kata sandi berhasil diperbarui.' });
+  // Keluarkan sesi lain (perangkat lain) setelah ganti sandi
+  await dbRun('DELETE FROM sessions WHERE user_id = ? AND token != ?', [req.user.id, req.sessionToken]);
+  res.json({ ok: true, message: 'Kata sandi berhasil diperbarui. Sesi di perangkat lain telah dikeluarkan.' });
 });
 
 app.patch('/api/account/ai', requireAuth, async (req, res) => {
@@ -860,7 +898,7 @@ app.patch('/api/account/ai', requireAuth, async (req, res) => {
   const groqKey =
     req.body?.groq_api_key !== undefined ? String(req.body.groq_api_key || '').trim() : req.user.groq_api_key || '';
   const ytCookies =
-    req.body?.yt_cookies !== undefined ? String(req.body.yt_cookies || '').trim() : req.user.yt_cookies || '';
+    req.body?.yt_cookies !== undefined ? String(req.body.yt_cookies || '').trim().slice(0, 200000) : req.user.yt_cookies || '';
 
   await dbRun(
     'UPDATE users SET ai_provider = ?, ai_api_key = ?, groq_api_key = ?, yt_cookies = ? WHERE id = ?',
@@ -918,15 +956,64 @@ app.post('/api/billing/validate-promo', requireAuth, (req, res) => {
   res.json({ promo });
 });
 
+function planPeriodEnd(cycle, from = new Date()) {
+  const d = new Date(from);
+  if (cycle === 'yearly') d.setFullYear(d.getFullYear() + 1);
+  else d.setMonth(d.getMonth() + 1);
+  return d.toISOString();
+}
+
+async function activatePaidInvoice(invoice) {
+  const plan = PLANS[invoice.plan_id];
+  if (!plan) return;
+  await dbRun(
+    `UPDATE users
+     SET plan = ?, billing_cycle = ?, credits_minutes = ?, credits_used = 0,
+         plan_expires_at = ?, credits_reset_at = ?
+     WHERE id = ?`,
+    [
+      plan.id,
+      invoice.billing_cycle,
+      plan.creditsMinutes,
+      planPeriodEnd(invoice.billing_cycle),
+      planPeriodEnd('monthly'),
+      invoice.user_id,
+    ]
+  );
+}
+
+app.get('/api/billing/config', (_req, res) => {
+  res.json({
+    paymentsEnabled: midtransEnabled(),
+    provider: midtransEnabled() ? 'midtrans' : null,
+    sandbox: process.env.MIDTRANS_IS_PRODUCTION !== '1',
+  });
+});
+
 app.post('/api/billing/checkout', requireAuth, async (req, res) => {
   const planId = String(req.body?.planId || '');
   const billingCycle = req.body?.billingCycle === 'yearly' ? 'yearly' : 'monthly';
-  const paymentMethod = String(req.body?.paymentMethod || 'QRIS').trim();
   const promoCodeInput = String(req.body?.promoCode || '').trim().toUpperCase();
 
   const plan = PLANS[planId];
   if (!plan) {
     return res.status(400).json({ error: 'Paket langganan tidak ditemukan.' });
+  }
+
+  // Turun ke paket gratis tidak butuh pembayaran
+  if (plan.monthlyPrice === 0) {
+    await dbRun(
+      `UPDATE users SET plan = 'gratis', billing_cycle = 'monthly', credits_minutes = ?, plan_expires_at = NULL WHERE id = ?`,
+      [plan.creditsMinutes, req.user.id]
+    );
+    const updatedUser = await getUserBySessionToken(req.sessionToken);
+    return res.json({ invoice: null, user: await formatUserResponse(updatedUser) });
+  }
+
+  if (!midtransEnabled()) {
+    return res.status(503).json({
+      error: 'Pembayaran online belum dibuka. Paket berbayar akan tersedia segera — sementara gunakan paket Gratis.',
+    });
   }
 
   const baseMonthly = billingCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice;
@@ -938,46 +1025,70 @@ app.post('/api/billing/checkout', requireAuth, async (req, res) => {
     appliedPromo = PROMO_CODES[promoCodeInput].code;
     discount = Math.round((subtotal * PROMO_CODES[promoCodeInput].discountPercent) / 100);
   }
-  const total = Math.max(0, subtotal - discount);
+  const total = Math.max(1000, subtotal - discount);
 
-  const invCount = Number((await dbGet('SELECT COUNT(*) AS cnt FROM invoices'))?.cnt || 0);
-  const invoiceNumber = `INV-CK-${new Date().getFullYear()}-${String(invCount + 1).padStart(4, '0')}`;
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const invoiceNumber = `CK-${stamp}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const invoiceId = generateId('inv_');
+
+  const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  let snap;
+  try {
+    snap = await createSnapTransaction({
+      orderId: invoiceNumber,
+      grossAmount: total,
+      itemName: `CobaKlip ${plan.name} (${billingCycle === 'yearly' ? '12 bulan' : '1 bulan'})`,
+      customer: { name: req.user.name, email: req.user.email },
+      finishUrl: `${appUrl}/billing?order=${invoiceNumber}`,
+    });
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  }
 
   await dbRun(
     `INSERT INTO invoices (
       id, invoice_number, user_id, plan_id, plan_name, billing_cycle,
       subtotal_idr, discount_idr, promo_code, total_idr, payment_method, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')`,
-    [
-      invoiceId,
-      invoiceNumber,
-      req.user.id,
-      plan.id,
-      plan.name,
-      billingCycle,
-      subtotal,
-      discount,
-      appliedPromo,
-      total,
-      paymentMethod,
-    ]
-  );
-
-  await dbRun(
-    `UPDATE users
-     SET plan = ?, billing_cycle = ?, credits_minutes = ?, credits_used = 0
-     WHERE id = ?`,
-    [plan.id, billingCycle, plan.creditsMinutes, req.user.id]
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Midtrans', 'pending')`,
+    [invoiceId, invoiceNumber, req.user.id, plan.id, plan.name, billingCycle, subtotal, discount, appliedPromo, total]
   );
 
   const invoice = await dbGet('SELECT * FROM invoices WHERE id = ?', [invoiceId]);
-  const updatedUser = await getUserBySessionToken(req.sessionToken);
+  res.status(201).json({ invoice, redirect_url: snap.redirect_url, snap_token: snap.token });
+});
 
-  res.status(201).json({
-    invoice,
-    user: await formatUserResponse(updatedUser),
-  });
+// Webhook notifikasi Midtrans (set di Dashboard Midtrans → Settings → Payment → Notification URL)
+app.post('/api/billing/midtrans/notify', async (req, res) => {
+  const n = req.body || {};
+  if (!verifyMidtransSignature(n)) {
+    return res.status(403).json({ error: 'Signature tidak valid.' });
+  }
+  const invoice = await dbGet('SELECT * FROM invoices WHERE invoice_number = ?', [String(n.order_id)]);
+  if (!invoice) return res.status(404).json({ error: 'Invoice tidak ditemukan.' });
+
+  if (Math.round(Number(n.gross_amount)) !== Number(invoice.total_idr)) {
+    console.error('[CobaKlip Billing] Nominal tidak cocok', n.order_id, n.gross_amount, invoice.total_idr);
+    return res.status(400).json({ error: 'Nominal tidak cocok.' });
+  }
+
+  const nextStatus = mapMidtransStatus(n);
+  const method = n.payment_type ? `Midtrans · ${String(n.payment_type).replace(/_/g, ' ')}` : invoice.payment_method;
+  if (invoice.status !== 'paid') {
+    await dbRun('UPDATE invoices SET status = ?, payment_method = ? WHERE id = ?', [nextStatus, method, invoice.id]);
+    if (nextStatus === 'paid') await activatePaidInvoice(invoice);
+  } else if (nextStatus === 'refunded') {
+    await dbRun('UPDATE invoices SET status = ? WHERE id = ?', ['refunded', invoice.id]);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/billing/invoices/:number', requireAuth, async (req, res) => {
+  const invoice = await dbGet('SELECT * FROM invoices WHERE invoice_number = ? AND user_id = ?', [
+    req.params.number,
+    req.user.id,
+  ]);
+  if (!invoice) return res.status(404).json({ error: 'Invoice tidak ditemukan.' });
+  res.json({ invoice, user: await formatUserResponse(req.user) });
 });
 
 app.get('/api/billing/invoices', requireAuth, async (req, res) => {
@@ -1390,6 +1501,12 @@ app.delete('/api/projects/:id', requireAuth, async (req, res) => {
     if (fs.existsSync(sp)) fs.unlinkSync(sp);
   }
 
+  const compiled = await dbAll('SELECT filename FROM compiled_videos WHERE project_id = ?', [project.id]);
+  for (const cv of compiled) {
+    const cp = path.join(RENDERS_DIR, cv.filename);
+    if (fs.existsSync(cp)) fs.unlinkSync(cp);
+  }
+
   if (project.video_filename) {
     const vp = path.join(UPLOADS_DIR, project.video_filename);
     if (fs.existsSync(vp)) fs.unlinkSync(vp);
@@ -1411,9 +1528,9 @@ app.post('/api/projects/:id/clips', requireAuth, async (req, res) => {
     return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
   }
 
-  const startSec = Math.max(0, Number(req.body?.start_sec ?? 0));
+  const startSec = Math.max(0, Math.min(Math.max(0, project.duration_sec - 2), num(req.body?.start_sec, 0)));
   const defaultEnd = Math.min(project.duration_sec, startSec + 30);
-  const endSec = Math.min(project.duration_sec, Math.max(startSec + 2, Number(req.body?.end_sec ?? defaultEnd)));
+  const endSec = Math.min(project.duration_sec, Math.max(startSec + 2, num(req.body?.end_sec, defaultEnd)));
 
   let autoSubs = [];
   try {
@@ -1567,7 +1684,7 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
   const project = await dbGet('SELECT duration_sec FROM projects WHERE id = ?', [clip.project_id]);
   const maxDur = project?.duration_sec || 3600;
 
-  const title = req.body?.title !== undefined ? String(req.body.title).trim() : clip.title;
+  const title = req.body?.title !== undefined ? String(req.body.title).trim().slice(0, 200) : clip.title;
   const hookText = req.body?.hook_text !== undefined ? String(req.body.hook_text) : clip.hook_text;
   const category = req.body?.category !== undefined ? String(req.body.category).trim() : clip.category || 'Sorotan';
   const enableZoom = req.body?.enable_zoom !== undefined ? (req.body.enable_zoom ? 1 : 0) : clip.enable_zoom ?? 0;
@@ -1579,11 +1696,11 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
       : clip.edit_config_json || '{}';
   const startSec =
     req.body?.start_sec !== undefined
-      ? Math.max(0, Math.min(maxDur - 1, Number(req.body.start_sec)))
+      ? Math.max(0, Math.min(maxDur - 1, num(req.body.start_sec, clip.start_sec)))
       : clip.start_sec;
   const endSec =
     req.body?.end_sec !== undefined
-      ? Math.max(startSec + 1, Math.min(maxDur, Number(req.body.end_sec)))
+      ? Math.max(startSec + 1, Math.min(maxDur, num(req.body.end_sec, clip.end_sec)))
       : Math.max(startSec + 1, clip.end_sec);
   const aspectRatio = ['9:16', '1:1', '4:5', '4:3', '16:9'].includes(req.body?.aspect_ratio)
     ? req.body.aspect_ratio
@@ -1737,15 +1854,15 @@ app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Pastikan minimal 2 klip terpilih sudah dirender menjadi MP4 terlebih dahulu.' });
   }
 
-  const outFile = `compile_${project.id}_${Date.now()}.mp4`;
+  const outFile = `compile_${project.id}_${crypto.randomBytes(6).toString('hex')}.mp4`;
   const outPath = path.join(RENDERS_DIR, outFile);
   try {
-    await compileClipsVideo({
+    await renderQueue.run(() => compileClipsVideo({
       inputPaths: orderedFiles,
       outputPath: outPath,
       metaAuthor: String(req.body?.metaAuthor || req.user.name || 'CobaKlip').trim(),
       metaCopyright: String(req.body?.metaCopyright || '').trim(),
-    });
+    }));
     const compId = generateId('cmp_');
     await dbRun(
       `INSERT INTO compiled_videos (id, project_id, user_id, title, filename, clip_count)
@@ -2130,24 +2247,35 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
     return res.status(404).json({ error: 'Video sumber proyek tidak ditemukan.' });
   }
 
+  if (rendersInFlight.has(clip.id)) {
+    return res.status(409).json({ error: 'Klip ini sedang dirender. Tunggu sampai selesai.' });
+  }
+
   const clipDurationSec = Math.max(1, clip.end_sec - clip.start_sec);
   const creditCostMinutes = Math.max(0.2, Math.round((clipDurationSec / 60) * 10) / 10);
-  const remaining = req.user.credits_minutes - req.user.credits_used;
 
-  if (remaining < creditCostMinutes) {
+  // Reservasi kredit secara atomik (mencegah dua render paralel melewati batas kredit)
+  const reserve = await dbRun(
+    'UPDATE users SET credits_used = ROUND(credits_used + ?, 2) WHERE id = ? AND credits_minutes - credits_used >= ?',
+    [creditCostMinutes, req.user.id, creditCostMinutes]
+  );
+  if (!Number(reserve.rowsAffected)) {
+    const remaining = req.user.credits_minutes - req.user.credits_used;
     return res.status(402).json({
       error: `Kredit menit tidak mencukupi (butuh ${creditCostMinutes} menit, sisa ${Math.max(0, remaining).toFixed(1)} menit). Silakan upgrade paket.`,
     });
   }
 
   const plan = getPlan(req.user.plan);
-  const outputFilename = `${clip.id}_${Date.now()}.mp4`;
+  const outputFilename = `${clip.id}_${crypto.randomBytes(6).toString('hex')}.mp4`;
   const outputPath = path.join(RENDERS_DIR, outputFilename);
 
+  rendersInFlight.add(clip.id);
   await dbRun("UPDATE clips SET status = 'rendering', error_message = NULL WHERE id = ?", [clip.id]);
 
   let tempSlicePath = null;
   try {
+    await renderQueue.run(async () => {
     let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
     let alreadySliced = false;
 
@@ -2276,6 +2404,7 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       watermark: plan.watermark,
       alreadySliced,
     });
+    }); // akhir antrean render
 
     if (tempSlicePath && fs.existsSync(tempSlicePath)) {
       try {
@@ -2294,11 +2423,6 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       outputFilename,
       clip.id,
     ]);
-    await dbRun('UPDATE users SET credits_used = ROUND(credits_used + ?, 2) WHERE id = ?', [
-      creditCostMinutes,
-      req.user.id,
-    ]);
-
     const updatedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
     const updatedUser = await getUserBySessionToken(req.sessionToken);
 
@@ -2315,11 +2439,18 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         // ignore
       }
     }
+    // Kembalikan kredit jika render gagal
+    await dbRun('UPDATE users SET credits_used = MAX(0, ROUND(credits_used - ?, 2)) WHERE id = ?', [
+      creditCostMinutes,
+      req.user.id,
+    ]);
     await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
       String(err.message || 'Render gagal').slice(0, 300),
       clip.id,
     ]);
     res.status(500).json({ error: `Gagal merender klip: ${err.message}` });
+  } finally {
+    rendersInFlight.delete(clip.id);
   }
 });
 
@@ -2343,12 +2474,16 @@ app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
   res.sendFile(clip.output_filename, { root: RENDERS_DIR, dotfiles: 'allow' });
 });
 
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+});
+
 // ======================= SPA STATIC SERVING (Lokal / Docker) =======================
 
 if (!IS_VERCEL) {
   const DIST_DIR = path.join(ROOT_DIR, 'dist');
   if (fs.existsSync(DIST_DIR)) {
-    app.use(express.static(DIST_DIR, { dotfiles: 'allow' }));
+    app.use(express.static(DIST_DIR, { dotfiles: 'ignore', maxAge: '1h', setHeaders: (res, fp) => { if (fp.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
     app.use((req, res, next) => {
       if (req.method === 'GET' && !req.path.startsWith('/api/') && !req.path.startsWith('/media/')) {
         return res.sendFile('index.html', { root: DIST_DIR, dotfiles: 'allow' });
@@ -2360,10 +2495,21 @@ if (!IS_VERCEL) {
 
 app.use((err, _req, res, _next) => {
   console.error('[CobaKlip Error]', err);
-  res.status(500).json({ error: err.message || 'Terjadi kesalahan internal server.' });
+  if (res.headersSent) return;
+  const status = Number(err.status || err.statusCode) || 500;
+  if (status === 400 && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Format data permintaan tidak valid.' });
+  }
+  res.status(status).json({
+    error: status >= 500 && IS_PROD ? 'Terjadi kesalahan internal server. Coba lagi sebentar.' : err.message || 'Terjadi kesalahan.',
+  });
 });
 
 export default app;
+
+if (DB_MODE === 'tmp-sqlite') {
+  console.warn('[CobaKlip] PERINGATAN: database di /tmp (Vercel) akan HILANG saat cold start. Isi TURSO_DATABASE_URL + TURSO_AUTH_TOKEN.');
+}
 
 if (!IS_VERCEL) {
   ensureDbReady()

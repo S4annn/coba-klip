@@ -1304,7 +1304,7 @@ export function StudioPage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+      <div className="flex min-h-screen items-center justify-center bg-[#14161C]">
         <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
       </div>
     );
@@ -1312,7 +1312,7 @@ export function StudioPage() {
 
   if (!project) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090B] p-6 text-center text-zinc-100">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#14161C] p-6 text-center text-zinc-100">
         <p className="text-sm text-rose-400">{error || 'Proyek tidak ditemukan.'}</p>
         <Link to="/dashboard" className="mt-4 rounded-lg border border-zinc-800 px-4 py-2 text-xs">
           Kembali ke Dashboard
@@ -1329,9 +1329,9 @@ export function StudioPage() {
   };
 
   return (
-    <div className="studio-dark flex min-h-screen flex-col bg-[#09090B] text-zinc-100">
+    <div className="studio-dark flex min-h-screen flex-col bg-[#14161C] text-zinc-100">
       {/* Studio Top Bar */}
-      <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#0B0B0D]/95 px-4 py-2.5 backdrop-blur">
+      <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#121419]/95 px-4 py-2.5 backdrop-blur">
         <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/dashboard"
@@ -1443,9 +1443,9 @@ export function StudioPage() {
       )}
 
       {/* 3-Pane Studio (desktop independent scroll agar top bar & viewport tidak tertutup saat scroll) */}
-      <div className="grid flex-1 lg:h-[calc(100vh-53px)] lg:grid-cols-12 lg:overflow-hidden">
+      <div className="grid flex-1 lg:h-[calc(100vh-53px)] lg:min-h-0 lg:flex-none lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
         {/* LEFT: Clip Bin */}
-        <aside className="flex flex-col border-b border-zinc-800/80 bg-[#0B0B0D] lg:col-span-3 lg:h-full lg:overflow-hidden lg:border-b-0 lg:border-r">
+        <aside className="flex flex-col border-b border-zinc-800/80 bg-[#121419] lg:col-span-3 lg:h-full lg:overflow-hidden lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-2.5">
             <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[10px]">
               <button
@@ -1727,7 +1727,7 @@ export function StudioPage() {
               </div>
 
               {/* Viewport */}
-              <div className="flex flex-1 items-center justify-center py-2">
+              <div className="flex min-h-0 flex-1 items-center justify-center py-2">
                 {viewMode === 'rendered' && draft.output_url ? (
                   <div className={`relative isolate w-full overflow-hidden rounded-xl border border-zinc-800 bg-black [contain:layout_paint] ${aspectClass}`}>
                     <video
@@ -2190,7 +2190,7 @@ export function StudioPage() {
         </section>
 
         {/* RIGHT: Pro Inspector (4 Tabs) */}
-        <aside className="flex flex-col border-t border-zinc-800/80 bg-[#0B0B0D] lg:col-span-4 lg:h-full lg:overflow-hidden lg:border-l lg:border-t-0">
+        <aside className="flex flex-col border-t border-zinc-800/80 bg-[#121419] lg:col-span-4 lg:h-full lg:overflow-hidden lg:border-l lg:border-t-0">
           <div className="grid grid-cols-4 border-b border-zinc-800/80 text-[11px]">
             {[
               { id: 'edit', label: 'Edit' },
@@ -2570,7 +2570,7 @@ export function StudioPage() {
                             key={p.label}
                             type="button"
                             onClick={() => updateEditConfig({ facecamBox: { ...facecamBox, ...p.box } })}
-                            className="rounded border border-zinc-800 bg-[#09090B] py-1 text-zinc-300 hover:border-orange-500/60 hover:text-white"
+                            className="rounded border border-zinc-800 bg-[#14161C] py-1 text-zinc-300 hover:border-orange-500/60 hover:text-white"
                           >
                             {p.label}
                           </button>
@@ -2913,7 +2913,7 @@ export function StudioPage() {
                             onChange={(e) =>
                               updateEditConfig({ hookTeaser: { ...hookTeaser, startSec: Number(e.target.value) || 0 } })
                             }
-                            className="w-full rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                            className="w-full rounded border border-zinc-800 bg-[#14161C] px-2 py-1 text-white"
                           />
                         </div>
                         <div>
@@ -2923,7 +2923,7 @@ export function StudioPage() {
                             onChange={(e) =>
                               updateEditConfig({ hookTeaser: { ...hookTeaser, durationSec: Number(e.target.value) || 3.5 } })
                             }
-                            className="w-full rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                            className="w-full rounded border border-zinc-800 bg-[#14161C] px-2 py-1 text-white"
                           >
                             <option value={3}>3.0 dtk</option>
                             <option value={3.5}>3.5 dtk</option>
@@ -2959,7 +2959,7 @@ export function StudioPage() {
                         value={brandKitName}
                         onChange={(e) => setBrandKitName(e.target.value)}
                         placeholder="Nama template channel..."
-                        className="flex-1 rounded border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                        className="flex-1 rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                       />
                       <button
                         type="button"
@@ -2975,7 +2975,7 @@ export function StudioPage() {
                         {(user?.brand_kits || []).map((kit) => (
                           <div
                             key={kit.id}
-                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1 text-[10.5px] text-zinc-300"
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1 text-[10.5px] text-zinc-300"
                           >
                             <button
                               type="button"
@@ -3052,7 +3052,7 @@ export function StudioPage() {
                       onClick={() => handleTranslateSubtitles('en')}
                       disabled={translating || draft.subtitles.length === 0}
                       title="Terjemahkan subtitle ke Bahasa Inggris"
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                     >
                       <Globe className="h-3 w-3" />
                       → EN
@@ -3062,7 +3062,7 @@ export function StudioPage() {
                       onClick={() => handleTranslateSubtitles('id')}
                       disabled={translating || draft.subtitles.length === 0}
                       title="Terjemahkan subtitle ke Bahasa Indonesia"
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#09090B] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#14161C] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                     >
                       → ID
                     </button>
@@ -3119,7 +3119,7 @@ export function StudioPage() {
                             updateEditConfig({ subOffsetSec: next });
                           }
                         }}
-                        className="rounded border border-zinc-800 bg-[#09090B] py-1 text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                        className="rounded border border-zinc-800 bg-[#14161C] py-1 text-zinc-300 transition hover:border-zinc-600 hover:text-white"
                       >
                         {btn.label}
                       </button>
@@ -3151,7 +3151,7 @@ export function StudioPage() {
                             min={0}
                             value={line.start}
                             onChange={(e) => updateSubtitleLine(idx, { start: Number(e.target.value) || 0 })}
-                            className="w-16 rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                            className="w-16 rounded border border-zinc-800 bg-[#14161C] px-2 py-1 text-white"
                           />
                           <span className="text-zinc-600">→</span>
                           <input
@@ -3160,7 +3160,7 @@ export function StudioPage() {
                             min={0}
                             value={line.end}
                             onChange={(e) => updateSubtitleLine(idx, { end: Number(e.target.value) || 0 })}
-                            className="w-16 rounded border border-zinc-800 bg-[#09090B] px-2 py-1 text-white"
+                            className="w-16 rounded border border-zinc-800 bg-[#14161C] px-2 py-1 text-white"
                           />
                         </div>
                         <div className="flex items-center gap-1">
@@ -3184,7 +3184,7 @@ export function StudioPage() {
                         rows={2}
                         value={line.text}
                         onChange={(e) => updateSubtitleLine(idx, { text: e.target.value })}
-                        className="w-full rounded border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                        className="w-full rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
                       />
                     </div>
                   ))
@@ -3299,7 +3299,7 @@ export function StudioPage() {
                     value={draft.social_caption || ''}
                     onChange={(e) => updateDraft({ social_caption: e.target.value })}
                     placeholder="Klik Generate AI untuk membuat caption & hashtag otomatis dari isi klip..."
-                    className="mt-2.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] p-2.5 text-xs leading-relaxed text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-500"
+                    className="mt-2.5 w-full rounded-lg border border-zinc-800 bg-[#14161C] p-2.5 text-xs leading-relaxed text-zinc-200 placeholder-zinc-600 outline-none focus:border-zinc-500"
                   />
                   <div className="mt-2.5 flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] text-zinc-500">
@@ -3326,14 +3326,14 @@ export function StudioPage() {
                       value={editCfg.metaAuthor || ''}
                       onChange={(e) => updateEditConfig({ metaAuthor: e.target.value })}
                       placeholder="Author (mis. @namamu)"
-                      className="rounded-md border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                     />
                     <input
                       type="text"
                       value={editCfg.metaCopyright || ''}
                       onChange={(e) => updateEditConfig({ metaCopyright: e.target.value })}
                       placeholder="Copyright (opsional)"
-                      className="rounded-md border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      className="rounded-md border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
                     />
                   </div>
                 </div>

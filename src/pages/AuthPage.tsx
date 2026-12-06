@@ -72,7 +72,7 @@ function OtpInputs({
               refs.current[Math.min(5, pasted.length)]?.focus();
             }
           }}
-          className="h-12 w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] text-center font-mono text-lg font-semibold text-zinc-950 outline-none transition focus:border-zinc-950 focus:bg-white"
+          className="h-12 w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] text-center font-mono text-lg font-semibold text-zinc-950 outline-none transition focus:border-zinc-950 focus:bg-white"
         />
       ))}
     </div>
@@ -135,7 +135,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
   };
 
   const passwordStrength =
-    password.length === 0 ? 0 : password.length < 6 ? 1 : password.length >= 10 && /[0-9]/.test(password) ? 3 : 2;
+    password.length === 0 ? 0 : password.length < 8 ? 1 : password.length >= 10 && /[0-9]/.test(password) ? 3 : 2;
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,7 +249,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAFAF9] px-4 py-12 text-zinc-950">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#EEF0F4] px-4 py-12 text-zinc-950">
       <div className="w-full max-w-sm">
         <Link to="/" className="mb-8 inline-block">
           <BrandMark tone="light" />
@@ -287,7 +287,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               </p>
 
               {deliveryMode === 'ethereal' && previewUrl && (
-                <div className="mt-4 rounded-xl border border-zinc-200 bg-[#FAFAF9] p-3 text-xs">
+                <div className="mt-4 rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3 text-xs">
                   <div className="font-semibold text-zinc-900">Inbox Email Tes Aktif</div>
                   <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
                     SMTP Gmail/Resend belum diisi di <code className="text-zinc-800">.env</code>, jadi email dikirim ke inbox tes Ethereal nyata:
@@ -335,11 +335,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                       <input
                         type={showPass ? 'text' : 'password'}
                         required
-                        minLength={6}
+                        minLength={8}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Minimal 6 karakter"
-                        className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
+                        placeholder="Minimal 8 karakter"
+                        className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                       />
                       <button
                         type="button"
@@ -404,7 +404,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               )}
 
               {mode === 'login' && (
-                <div className="mt-4 grid grid-cols-2 rounded-lg border border-zinc-200 bg-[#FAFAF9] p-0.5 text-xs">
+                <div className="mt-4 grid grid-cols-2 rounded-lg border border-zinc-200 bg-[#EEF0F4] p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -443,7 +443,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Budi Santoso"
-                      className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
+                      className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                     />
                   </div>
                 )}
@@ -456,7 +456,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="nama@email.com"
-                    className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
+                    className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                   />
                 </div>
 
@@ -474,11 +474,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
                       <input
                         type={showPass ? 'text' : 'password'}
                         required
-                        minLength={6}
+                        minLength={8}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Minimal 6 karakter"
-                        className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
+                        placeholder="Minimal 8 karakter"
+                        className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-2 pr-9 text-sm text-zinc-950 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white"
                       />
                       <button
                         type="button"

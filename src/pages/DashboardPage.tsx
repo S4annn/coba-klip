@@ -189,7 +189,7 @@ export function DashboardPage() {
           ) : (
             <form onSubmit={handleYoutubeSubmit} className="space-y-3.5">
               <div className="flex flex-col gap-2.5 sm:flex-row">
-                <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-[#FAFAF9] px-3 py-1 transition focus-within:border-zinc-900 focus-within:bg-white">
+                <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-[#EEF0F4] px-3 py-1 transition focus-within:border-zinc-900 focus-within:bg-white">
                   <input
                     type="url"
                     value={ytUrl}
@@ -275,7 +275,7 @@ export function DashboardPage() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Rentang Scan Livestream (Menit Mulai - Selesai) */}
-                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#FAFAF9] px-2.5 py-1 text-[11px] text-zinc-500">
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#EEF0F4] px-2.5 py-1 text-[11px] text-zinc-500">
                     <Clock className="h-3 w-3 text-zinc-400" />
                     <span>Scan menit:</span>
                     <input
@@ -302,7 +302,7 @@ export function DashboardPage() {
                     value={customPrompt}
                     onChange={(e) => setCustomPrompt(e.target.value)}
                     placeholder="Topik khusus (opsional)..."
-                    className="w-full rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white sm:w-48"
+                    className="w-full rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 outline-none focus:border-zinc-900 focus:bg-white sm:w-48"
                   />
                 </div>
               </div>

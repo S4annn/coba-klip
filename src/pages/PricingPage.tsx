@@ -26,7 +26,7 @@ function CellVal({ val }: { val: string | boolean }) {
 
 export function PricingPage() {
   return (
-    <div className="min-h-screen bg-[#FAFAF9] text-zinc-950">
+    <div className="min-h-screen bg-[#EEF0F4] text-zinc-950">
       <Navbar />
       <main className="mx-auto max-w-5xl px-4 py-16 sm:px-6">
         <div className="mb-10 max-w-xl">
@@ -44,7 +44,7 @@ export function PricingPage() {
           <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-2xs">
             <table className="w-full min-w-[600px] text-left text-xs">
               <thead>
-                <tr className="border-b border-zinc-200 bg-[#FAFAF9] text-zinc-500">
+                <tr className="border-b border-zinc-200 bg-[#EEF0F4] text-zinc-500">
                   <th className="px-5 py-3.5 font-medium">Fitur</th>
                   <th className="px-4 py-3.5 text-center font-medium">Gratis</th>
                   <th className="px-4 py-3.5 text-center font-medium">Kreator</th>

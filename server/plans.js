@@ -82,12 +82,26 @@ export const PLANS = {
   },
 };
 
-export const PROMO_CODES = {
+// Kode promo publik. Repo ini publik, jadi kode rahasia JANGAN ditulis di sini —
+// tambahkan lewat env PROMO_CODES, contoh: PROMO_CODES="LAUNCH50:50,TEMAN10:10"
+const DEFAULT_PROMOS = {
   COBA20: { code: 'COBA20', discountPercent: 20, label: 'Diskon 20% Pengguna Baru CobaKlip' },
-  KLIP20: { code: 'KLIP20', discountPercent: 20, label: 'Diskon 20% Pengguna Baru' },
-  LAUNCH50: { code: 'LAUNCH50', discountPercent: 50, label: 'Promo Spesial Launch 50%' },
-  KREATOR15: { code: 'KREATOR15', discountPercent: 15, label: 'Diskon 15% Komunitas Clipper' },
 };
+
+function loadEnvPromos() {
+  const out = {};
+  for (const part of String(process.env.PROMO_CODES || '').split(',')) {
+    const [rawCode, rawPct] = part.split(':').map((x) => String(x || '').trim());
+    const code = rawCode.toUpperCase();
+    const pct = Number(rawPct);
+    if (/^[A-Z0-9]{3,20}$/.test(code) && pct > 0 && pct <= 90) {
+      out[code] = { code, discountPercent: pct, label: `Diskon ${pct}%` };
+    }
+  }
+  return out;
+}
+
+export const PROMO_CODES = { ...DEFAULT_PROMOS, ...loadEnvPromos() };
 
 export function getPlan(planId) {
   return PLANS[planId] || PLANS.gratis;

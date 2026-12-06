@@ -7,10 +7,9 @@ import { BrandMark } from '../components/BrandMark';
 import type { Invoice, Plan, User } from '../types';
 
 const PAYMENT_METHODS = [
-  { id: 'QRIS (GoPay / OVO / Dana / ShopeePay)', label: 'QRIS', sub: 'GoPay, OVO, Dana, ShopeePay, Mobile Banking', icon: QrCode },
-  { id: 'Virtual Account BCA', label: 'BCA Virtual Account', sub: 'Verifikasi otomatis', icon: Building2 },
-  { id: 'Virtual Account Mandiri', label: 'Mandiri Virtual Account', sub: 'Livin’ by Mandiri & ATM', icon: Building2 },
-  { id: 'Kartu Kredit / Debit (Visa / Mastercard)', label: 'Kartu Kredit / Debit', sub: 'Visa, Mastercard', icon: CreditCard },
+  { id: 'qris', label: 'QRIS', sub: 'GoPay, OVO, Dana, ShopeePay, m-banking', icon: QrCode },
+  { id: 'va', label: 'Virtual Account', sub: 'BCA, Mandiri, BNI, BRI, Permata', icon: Building2 },
+  { id: 'card', label: 'Kartu Kredit / Debit', sub: 'Visa, Mastercard, JCB', icon: CreditCard },
 ];
 
 export function CheckoutPage() {
@@ -24,6 +23,7 @@ export function CheckoutPage() {
     searchParams.get('cycle') === 'yearly' ? 'yearly' : 'monthly'
   );
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_METHODS[0].id);
+  const [payConfig, setPayConfig] = useState<{ paymentsEnabled: boolean; sandbox: boolean } | null>(null);
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountPercent: number; label: string } | null>(
     null
@@ -38,13 +38,17 @@ export function CheckoutPage() {
       .get<{ plans: Plan[] }>('/api/plans')
       .then((res) => setPlans(res.plans))
       .catch(() => {});
+    api
+      .get<{ paymentsEnabled: boolean; sandbox: boolean }>('/api/billing/config')
+      .then(setPayConfig)
+      .catch(() => setPayConfig({ paymentsEnabled: false, sandbox: true }));
   }, []);
 
   const plan = plans.find((p) => p.id === planId) || plans[2];
 
   if (!plan) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9]">
+      <div className="flex min-h-screen items-center justify-center bg-[#EEF0F4]">
         <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
       </div>
     );
@@ -75,14 +79,20 @@ export function CheckoutPage() {
     setError('');
     setSubmitting(true);
     try {
-      const res = await api.post<{ invoice: Invoice; user: User }>('/api/billing/checkout', {
+      const res = await api.post<{ invoice: Invoice | null; user?: User; redirect_url?: string }>('/api/billing/checkout', {
         planId: plan.id,
         billingCycle: cycle,
         paymentMethod,
         promoCode: appliedPromo?.code || '',
       });
-      setUser(res.user);
-      setCompletedInvoice(res.invoice);
+      if (res.redirect_url) {
+        // Lanjut ke halaman pembayaran aman Midtrans (QRIS / VA / kartu)
+        window.location.href = res.redirect_url;
+        return;
+      }
+      if (res.user) setUser(res.user);
+      if (res.invoice) setCompletedInvoice(res.invoice);
+      else navigate('/dashboard');
     } catch (err: any) {
       setError(err.message || 'Gagal memproses pembayaran.');
     } finally {
@@ -92,11 +102,11 @@ export function CheckoutPage() {
 
   if (completedInvoice) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] px-4 py-12 text-zinc-950">
+      <div className="flex min-h-screen items-center justify-center bg-[#EEF0F4] px-4 py-12 text-zinc-950">
         <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-7 shadow-lg">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
             <Check className="h-4 w-4" />
-            Pembayaran terkonfirmasi
+            Paket diperbarui
           </div>
           <h1 className="mt-2 text-xl font-semibold text-zinc-950">Paket {completedInvoice.plan_name} aktif</h1>
           <p className="mt-1 text-xs text-zinc-500">{user?.email}</p>
@@ -138,7 +148,7 @@ export function CheckoutPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#FAFAF9] px-4 py-10 text-zinc-950 sm:px-6">
+    <div className="min-h-screen bg-[#EEF0F4] px-4 py-10 text-zinc-950 sm:px-6">
       <div className="mx-auto max-w-4xl">
         <div className="mb-8 flex items-center justify-between">
           <Link to="/">
@@ -163,7 +173,7 @@ export function CheckoutPage() {
                   className={`rounded-xl border p-3 text-left text-xs transition ${
                     cycle === 'monthly'
                       ? 'border-zinc-950 bg-zinc-950 text-white'
-                      : 'border-zinc-200 bg-[#FAFAF9] text-zinc-700 hover:border-zinc-300'
+                      : 'border-zinc-200 bg-[#EEF0F4] text-zinc-700 hover:border-zinc-300'
                   }`}
                 >
                   <div className="font-medium">Bulanan</div>
@@ -177,7 +187,7 @@ export function CheckoutPage() {
                   className={`rounded-xl border p-3 text-left text-xs transition ${
                     cycle === 'yearly'
                       ? 'border-zinc-950 bg-zinc-950 text-white'
-                      : 'border-zinc-200 bg-[#FAFAF9] text-zinc-700 hover:border-zinc-300'
+                      : 'border-zinc-200 bg-[#EEF0F4] text-zinc-700 hover:border-zinc-300'
                   }`}
                 >
                   <div className="flex items-center justify-between font-medium">
@@ -193,6 +203,7 @@ export function CheckoutPage() {
 
             <div className="mt-5">
               <label className="mb-2 block text-xs font-medium text-zinc-600">Metode pembayaran</label>
+              <p className="mb-2 text-[11px] text-zinc-500">Pilihan akhir dilakukan di halaman pembayaran aman Midtrans.</p>
               <div className="space-y-2">
                 {PAYMENT_METHODS.map((pm) => {
                   const Icon = pm.icon;
@@ -205,7 +216,7 @@ export function CheckoutPage() {
                       className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left text-xs transition ${
                         active
                           ? 'border-zinc-950 bg-zinc-950 text-white'
-                          : 'border-zinc-200 bg-[#FAFAF9] text-zinc-800 hover:border-zinc-300'
+                          : 'border-zinc-200 bg-[#EEF0F4] text-zinc-800 hover:border-zinc-300'
                       }`}
                     >
                       <Icon className={`h-4 w-4 ${active ? 'text-orange-400' : 'text-zinc-500'}`} />
@@ -234,7 +245,7 @@ export function CheckoutPage() {
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
                     placeholder="KODE"
-                    className="flex-1 rounded-lg border border-zinc-200 bg-[#FAFAF9] px-3 py-1.5 font-mono text-xs uppercase text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
+                    className="flex-1 rounded-lg border border-zinc-200 bg-[#EEF0F4] px-3 py-1.5 font-mono text-xs uppercase text-zinc-950 outline-none focus:border-zinc-900 focus:bg-white"
                   />
                   <button
                     type="button"
@@ -268,6 +279,16 @@ export function CheckoutPage() {
                 </div>
               </div>
 
+              {payConfig && !payConfig.paymentsEnabled && total > 0 && (
+                <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                  Pembayaran online belum dibuka. Paket berbayar segera tersedia — sementara kamu tetap bisa memakai paket Gratis.
+                </div>
+              )}
+              {payConfig?.paymentsEnabled && payConfig.sandbox && total > 0 && (
+                <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 text-[11px] text-zinc-600">
+                  Mode uji (sandbox) — tidak ada uang sungguhan yang ditarik.
+                </div>
+              )}
               {error && (
                 <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
                   {error}
@@ -277,7 +298,7 @@ export function CheckoutPage() {
               <button
                 type="button"
                 onClick={handlePay}
-                disabled={submitting}
+                disabled={submitting || (total > 0 && payConfig !== null && !payConfig.paymentsEnabled)}
                 className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 py-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-orange-700 disabled:opacity-60"
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
