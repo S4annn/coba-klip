@@ -54,7 +54,12 @@ function runProcess(bin, args, { timeoutMs = 300000 } = {}) {
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {
-        reject(new Error(stderr.slice(-700) || `Proses gagal dengan kode ${code}`));
+        const errLines = stderr
+          .split(/\r?\n/)
+          .filter((ln) => /error|invalid|no space|denied|failed|unable|cannot|moov/i.test(ln))
+          .slice(-6)
+          .join(' | ');
+        reject(new Error(errLines || stderr.slice(-700) || `Proses gagal dengan kode ${code}`));
       }
     });
   });
@@ -926,7 +931,7 @@ export async function transcribeYoutubeClipWithGemini({
 ATURAN KETAT ANTI-DELAY:
 1. "start" & "end" HARUS angka detik relatif dari 0.0 sampai ${win.dur}.0 (0.0 = awal potongan ini).
 2. Mulai "start" TEPAT saat kata pertama mulai diucapkan (jangan ada delay!).
-3. Pecah menjadi baris pendek 2–4 kata. Ejaan natural tanpa emoji.
+3. Pecah menjadi baris pendek 2–4 kata. Ejaan natural tanpa emoji; tulis akurat istilah Inggris/pop-culture yang sering muncul di podcast Indonesia (mis. found footage, marketing activation, plot twist, CCTV, box office).
 Balas HANYA JSON valid: {"lines":[{"start":0.2,"end":1.8,"text":"2-4 kata"}]}`;
 
     for (const model of models) {
@@ -1076,7 +1081,7 @@ export async function transcribeWithGeminiAudio({
       throw new Error('Gagal mengekstrak trek audio dari video.');
     }
 
-    const candidates = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.1-flash-lite'];
+    const candidates = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
     let usedModel = candidates[0];
     let lastErr = null;
 
@@ -1085,7 +1090,7 @@ export async function transcribeWithGeminiAudio({
       const prompt = `Transkrip SELURUH ucapan audio TEPAT ${Math.round(win.dur)} detik ini (0.0 s/d ${win.dur.toFixed(1)} detik) ke Bahasa Indonesia / bahasa asli pembicara.
 ATURAN WAJIB ANTI-DELAY:
 1. "start" & "end" angka detik relatif 0.0 s/d ${win.dur.toFixed(1)}, mulai TEPAT saat kata pertama keluar.
-2. Pecah 2–4 kata per baris. Ejaan natural tanpa emoji.
+2. Pecah 2–4 kata per baris. Ejaan natural tanpa emoji; tulis akurat istilah Inggris/pop-culture (mis. found footage, marketing activation, CCTV, plot twist).
 Balas HANYA JSON valid: {"lines":[{"start":0.2,"end":1.8,"text":"2-4 kata"}]}`;
 
       for (const model of candidates) {
@@ -3767,7 +3772,14 @@ export async function renderClipVideo({
 
     args.push('-movflags', '+faststart', outputPath);
 
-    await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+    try {
+      await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+    } catch (ffErr) {
+      if (outputPath && fs.existsSync(outputPath)) {
+        try { fs.unlinkSync(outputPath); } catch { /* ignore */ }
+      }
+      throw ffErr;
+    }
     return outputPath;
   } finally {
     for (const tf of tempFiles) {
