@@ -118,12 +118,22 @@ export function normalizeTimelineCues(rawCues) {
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
   // Gabungkan cue dengan waktu mulai identik (selisih < 0.15s) agar tidak pernah bertumpuk!
+  // PENTING: words[] ikut digabung agar teks yang tampil = kata yang disorot karaoke.
   const deduped = [];
   for (const cue of sorted) {
     const prev = deduped[deduped.length - 1];
     if (prev && Math.abs(cue.start - prev.start) < 0.15) {
       if (cue.text && !prev.text.toLowerCase().includes(cue.text.toLowerCase())) {
         prev.text = `${prev.text} ${cue.text}`.trim();
+        if (Array.isArray(prev.words) && Array.isArray(cue.words)) {
+          // Urutkan kata menurut waktu ucapan lalu susun ulang teks dari urutan itu (teks = sorotan karaoke)
+          const merged = [...prev.words, ...cue.words].sort((a, b) => a.start - b.start);
+          prev.words = merged;
+          prev.text = merged.map((w) => w.word).join(' ');
+        } else if (Array.isArray(prev.words) || Array.isArray(cue.words)) {
+          // Hanya satu sisi punya timing per kata -> buang, biar dibagi rata dari teks gabungan
+          prev.words = undefined;
+        }
       }
       prev.end = Math.max(prev.end, cue.end);
       prev.hasReaction = Boolean(prev.hasReaction || cue.hasReaction);
@@ -145,9 +155,12 @@ export function normalizeTimelineCues(rawCues) {
         cur.end = Math.max(cur.start + 0.2, maxEnd);
       }
     }
-    // Pastikan durasi tiap baris wajar (maks 4.5 detik)
+    // Pastikan durasi tiap baris wajar (maks 4.5 detik), tapi jangan memotong kata terakhir yang masih diucapkan
     if (cur.end - cur.start > 4.5) {
-      cur.end = Math.round((cur.start + 4.5) * 100) / 100;
+      const lastWordStart = Array.isArray(cur.words) && cur.words.length > 0 ? Number(cur.words[cur.words.length - 1].start) || 0 : 0;
+      const capEnd = Math.max(cur.start + 4.5, lastWordStart + 0.25);
+      const nextLimit = next ? next.start - 0.04 : Infinity;
+      cur.end = Math.round(Math.min(cur.end, capEnd, Math.max(cur.start + 0.2, nextLimit)) * 100) / 100;
     }
     if (cur.end > cur.start + 0.08) {
       clean.push({
@@ -164,7 +177,34 @@ export function normalizeTimelineCues(rawCues) {
       clean[i - 1].end = Math.max(clean[i - 1].start + 0.1, clean[i].start);
     }
   }
-  return clean;
+  return clean.map(clampCueWords);
+}
+
+/**
+ * Jepit timestamp words[] agar selalu berada di dalam [cue.start..cue.end] dan monotonik,
+ * sehingga karaoke tidak pernah menyorot kata di luar baris yang sedang tampil.
+ */
+export function clampCueWords(cue) {
+  if (!Array.isArray(cue?.words) || cue.words.length === 0) return cue;
+  const start = Number(cue.start) || 0;
+  const end = Math.max(start + 0.1, Number(cue.end) || start + 0.1);
+  const n = cue.words.length;
+  const minStep = Math.min(0.05, (end - start) / (n + 1));
+  const words = [];
+  for (let i = 0; i < n; i++) {
+    const w = cue.words[i];
+    const prevStart = i > 0 ? words[i - 1].start : -Infinity;
+    // Sisakan ruang bagi kata-kata setelahnya agar tidak menumpuk di ujung baris
+    const latest = end - (n - i) * minStep;
+    let ws = Math.min(latest, Math.max(start, Number(w.start) || start));
+    if (ws <= prevStart) ws = Math.min(latest, prevStart + minStep);
+    let we = Math.min(end, Math.max(ws + minStep, Number(w.end) || ws + minStep));
+    words.push({ ...w, start: Math.round(ws * 1000) / 1000, end: Math.round(we * 1000) / 1000 });
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (words[i].end > words[i + 1].start) words[i].end = words[i + 1].start;
+  }
+  return { ...cue, words };
 }
 
 function parseJson3Captions(json3Data) {
@@ -1087,16 +1127,27 @@ export async function transcribeYoutubeClipWithGemini({
 
   // Jendela mikro 6 detik (atau 8 detik untuk klip >90s agar tetap cepat di Vercel)
   const chunkSec = clipDur <= 10 ? Math.ceil(clipDur) : clipDur > 90 ? 8 : 6;
+  // Jendela dikunci ke detik bulat TANPA tumpang tindih kepemilikan.
+  // Tiap jendela diberi margin 1 detik ke kanan supaya kata di sambungan tidak terpotong,
+  // tetapi hanya baris yang titik tengahnya jatuh di wilayah "milik" jendela itu yang dipakai,
+  // sehingga kata di sambungan tidak pernah dobel (penyebab subtitle bergeser sebelumnya).
+  const SEAM_MARGIN = 1;
+  const baseAbs = Math.floor(safeStart);
+  const endAbs = Math.ceil(safeEnd);
   const windows = [];
-  for (let offset = 0; offset < clipDur - 0.35; offset += chunkSec) {
-    const absS = Math.floor(safeStart + offset);
-    const absE = Math.min(Math.ceil(safeEnd), Math.ceil(safeStart + offset + chunkSec));
+  for (let ownS = baseAbs; ownS < safeEnd - 0.35; ownS += chunkSec) {
+    const ownE = Math.min(endAbs, ownS + chunkSec);
+    const absS = ownS;
+    const absE = Math.min(endAbs, ownE + SEAM_MARGIN);
     if (absE - absS >= 1) {
       windows.push({
         relBase: absS - safeStart,
         absS,
         absE,
         dur: absE - absS,
+        // Wilayah kepemilikan relatif terhadap awal klip
+        ownRelS: ownS === baseAbs ? -Infinity : ownS - safeStart,
+        ownRelE: ownE >= endAbs ? Infinity : ownE - safeStart,
       });
     }
     if (windows.length >= 24) break;
@@ -1175,7 +1226,11 @@ Balas HANYA JSON valid: {"lines":[{"start":0.2,"end":1.6,"text":"2-4 kata"}]}`;
                 }))
               : undefined,
           }))
-          .filter((l) => l.end > l.start + 0.08 && l.text);
+          .filter((l) => {
+            if (!(l.end > l.start + 0.08 && l.text)) return false;
+            const mid = (l.start + l.end) / 2;
+            return mid >= win.ownRelS && mid < win.ownRelE && l.end > 0;
+          });
       } catch (err) {
         lastErr = err;
       }
@@ -3175,57 +3230,76 @@ function balanceWrapLines(text, maxCharsPerLine = 22) {
 export async function polishSubtitlesWithAI({ subtitles, videoTitle = '', clipTitle = '', apiKey, provider = 'gemini' }) {
   const safeSubs = normalizeTimelineCues(subtitles || []);
   if (!apiKey || safeSubs.length === 0) {
-    return safeSubs.map((s, idx) => ({
-      id: s.id || `sub_${idx + 1}`,
-      start: s.start,
-      end: s.end,
-      text: cleanSubtitleDisplayText(s.text),
-    }));
+    return safeSubs.map((s, idx) => retextCue({ ...s, id: s.id || `sub_${idx + 1}` }, cleanSubtitleDisplayText(s.text)));
   }
 
-  const linesText = safeSubs.map((s, i) => `${i}|${s.start}|${s.end}|${s.text}`).join('\n');
+  // Timestamp & words[] TIDAK diserahkan ke AI (LLM sering menggeser/menggabung baris -> subtitle delay).
+  // AI hanya memperbaiki teks per baris (index sama persis), waktu tetap dari transkrip asli.
+  const linesText = safeSubs.map((s, i) => `${i}|${s.text}`).join('\n');
   const prompt = `Kamu adalah editor subtitle CapCut profesional Indonesia.
-Rapikan daftar subtitle hasil auto-caption YouTube berikut untuk klip "${clipTitle}" (dari video "${videoTitle}").
+Rapikan daftar subtitle hasil auto-caption berikut untuk klip "${clipTitle}" (dari video "${videoTitle}").
 
 ATURAN WAJIB:
-1. Perbaiki typo speech-to-text YouTube menjadi bahasa Indonesia/slang gamer/podcast yang benar dan alami sesuai konteks (misal "grinch grua" -> "cringe gua", "loros" -> "boros", "n scop" -> "no scope").
+1. Perbaiki typo speech-to-text menjadi bahasa Indonesia/slang gamer/podcast yang benar dan alami sesuai konteks (misal "grinch grua" -> "cringe gua", "loros" -> "boros", "n scop" -> "no scope").
 2. Rapikan kapitalisasi dan buang tanda baca acak yang mengganggu di tengah kalimat. JANGAN pakai emoji!
-3. Buat setiap baris pendek, padat, dan enak dibaca (maksimal 4–5 kata per baris).
-4. PERTAHANKAN timestamp start dan end yang ketat (tidak boleh tumpang tindih: baris i end <= baris i+1 start).
+3. Pertahankan jumlah baris dan index SAMA PERSIS (0 sampai ${safeSubs.length - 1}). Jangan gabung, pecah, atau pindahkan kata antar baris.
+4. Usahakan jumlah kata tiap baris tetap sama dengan aslinya.
 
 Balas HANYA JSON valid:
-{
-  "subtitles": [
-    { "start": 0.0, "end": 1.8, "text": "Teks rapi di sini" }
-  ]
-}
+{ "lines": ["teks rapi baris 0", "teks rapi baris 1"] }
 
-INPUT SUBTITLE (index|start|end|teks):
+INPUT SUBTITLE (index|teks):
 ${linesText}`;
+
+  const fallback = () =>
+    safeSubs.map((s, idx) => retextCue({ ...s, id: s.id || `sub_${idx + 1}` }, cleanSubtitleDisplayText(s.text)));
 
   try {
     const { text } = await callLLMJson({ apiKey, provider, prompt, timeoutMs: 30000 });
     const parsed = safeParseJsonObject(text);
-    const items = Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
+    const items = Array.isArray(parsed?.lines) ? parsed.lines : Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
     if (items.length === 0) throw new Error('Empty AI subtitle response');
-    const cleaned = normalizeTimelineCues(
-      items.map((item, idx) => ({
-        id: `ai_sub_${idx + 1}`,
-        start: Number(item.start) || 0,
-        end: Number(item.end) || (Number(item.start) || 0) + 1.5,
-        text: cleanSubtitleDisplayText(item.text),
-      }))
-    );
-    return cleaned.length > 0 ? cleaned : safeSubs;
+    return safeSubs.map((s, idx) => {
+      const raw = items[idx];
+      const newText = cleanSubtitleDisplayText(typeof raw === 'string' ? raw : raw?.text || '') || cleanSubtitleDisplayText(s.text);
+      return retextCue({ ...s, id: s.id || `ai_sub_${idx + 1}` }, newText);
+    });
   } catch (err) {
     console.warn('[KlipKilat Subtitle Polish fallback]:', err.message);
-    return safeSubs.map((s, idx) => ({
-      id: s.id || `sub_${idx + 1}`,
-      start: s.start,
-      end: s.end,
-      text: cleanSubtitleDisplayText(s.text),
-    }));
+    return fallback();
   }
+}
+
+/**
+ * Ganti teks satu baris subtitle sambil menjaga sinkron karaoke:
+ * - jumlah kata sama  -> timing per kata lama dipakai ulang
+ * - jumlah kata beda  -> kata baru dibagi berbobot panjang huruf di rentang ucapan lama
+ */
+export function retextCue(cue, newText) {
+  const text = String(newText || '').replace(/\s+/g, ' ').trim();
+  const out = { ...cue, text };
+  const newWords = text.split(/\s+/).filter(Boolean);
+  const old = Array.isArray(cue.words) ? cue.words : [];
+  if (old.length === 0 || newWords.length === 0) {
+    delete out.words;
+    return out;
+  }
+  if (old.length === newWords.length) {
+    out.words = old.map((w, i) => ({ ...w, word: newWords[i] }));
+    return out;
+  }
+  const spanS = Math.max(Number(cue.start) || 0, Number(old[0].start) || 0);
+  const spanE = Math.min(Number(cue.end) || spanS + 0.5, Math.max(spanS + 0.1, Number(old[old.length - 1].end) || spanS + 0.5));
+  const weights = newWords.map((w) => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length + 1));
+  const total = weights.reduce((a, b) => a + b, 0);
+  let cursor = spanS;
+  out.words = newWords.map((w, i) => {
+    const d = ((spanE - spanS) * weights[i]) / total;
+    const ws = Math.round(cursor * 1000) / 1000;
+    cursor += d;
+    return { word: w, start: ws, end: i === newWords.length - 1 ? Math.round(spanE * 1000) / 1000 : Math.round(cursor * 1000) / 1000 };
+  });
+  return out;
 }
 
 export async function translateSubtitlesWithAI({
@@ -3259,12 +3333,9 @@ ${linesText}`;
   const translated = Array.isArray(parsed?.lines) ? parsed.lines : [];
   if (translated.length === 0) throw new Error('Respon terjemahan kosong dari AI.');
 
-  return safeSubs.map((s, idx) => ({
-    id: s.id || `tr_${idx + 1}`,
-    start: s.start,
-    end: s.end,
-    text: cleanSubtitleDisplayText(translated[idx] || s.text),
-  }));
+  return safeSubs.map((s, idx) =>
+    retextCue({ ...s, id: s.id || `tr_${idx + 1}` }, cleanSubtitleDisplayText(translated[idx] || s.text))
+  );
 }
 
 export async function generateSocialCaptionWithAI({
