@@ -65,7 +65,17 @@ app.use('/api', async (_req, _res, next) => {
 // Media static serving dengan dukungan Range Request (HTTP 206) untuk scrubbing video
 app.use('/media/uploads', express.static(UPLOADS_DIR, { dotfiles: 'allow' }));
 app.use('/media/thumbnails', express.static(THUMBS_DIR, { dotfiles: 'allow' }));
-app.use('/media/renders', express.static(RENDERS_DIR, { dotfiles: 'allow' }));
+app.use(
+  '/media/renders',
+  (req, res, next) => {
+    if (req.query?.download) {
+      const fn = String(req.query.download).replace(/[^a-zA-Z0-9._-]/g, '') || 'cobaklip.mp4';
+      res.setHeader('Content-Disposition', `attachment; filename="${fn}"`);
+    }
+    next();
+  },
+  express.static(RENDERS_DIR, { dotfiles: 'allow' })
+);
 
 // Multer storage untuk upload video lokal (hingga 500MB di lokal)
 const storage = multer.diskStorage({
@@ -2077,6 +2087,11 @@ app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
     return res.status(404).json({ error: 'File render tidak ditemukan di server.' });
   }
   const safeName = clip.title.replace(/[^a-zA-Z0-9-_ ]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'klip';
+  if (req.query?.redirect === '1') {
+    return res.json({
+      url: `/media/renders/${clip.output_filename}?download=${encodeURIComponent(`cobaklip-${safeName}.mp4`)}`,
+    });
+  }
   res.setHeader('Content-Disposition', `attachment; filename="cobaklip-${safeName}.mp4"`);
   res.setHeader('Content-Type', 'video/mp4');
   res.sendFile(clip.output_filename, { root: RENDERS_DIR, dotfiles: 'allow' });
