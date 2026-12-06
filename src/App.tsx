@@ -61,6 +61,14 @@ export default function App() {
             }
           />
           <Route
+            path="/lupa-sandi"
+            element={
+              <GuestOnlyRoute>
+                <AuthPage mode="forgot" />
+              </GuestOnlyRoute>
+            }
+          />
+          <Route
             path="/dashboard"
             element={
               <ProtectedRoute>

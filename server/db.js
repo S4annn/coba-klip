@@ -100,12 +100,26 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS pending_verifications (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'register',
+    name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '',
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    resend_available_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
-// Migrasi aman untuk kolom tambahan AI Director, transkrip penuh, konfigurasi edit pro, & social copy
+// Migrasi aman untuk kolom tambahan AI Director, transkrip penuh, konfigurasi edit pro, & verifikasi email
 const safeMigrations = [
   "ALTER TABLE users ADD COLUMN ai_api_key TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE users ADD COLUMN ai_provider TEXT NOT NULL DEFAULT 'gemini'",
+  'ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1',
   "ALTER TABLE projects ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]'",
   "ALTER TABLE clips ADD COLUMN category TEXT NOT NULL DEFAULT 'Sorotan'",
   'ALTER TABLE clips ADD COLUMN enable_zoom INTEGER NOT NULL DEFAULT 0',
@@ -140,6 +154,10 @@ export function generateId(prefix = '') {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
 }
 
+export function generateOtpCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
 export function createSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 1000 * 60 * 60 * 24 * 14).toISOString();
@@ -155,7 +173,7 @@ export function getUserBySessionToken(token) {
   if (!token) return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.created_at, s.expires_at
+      `SELECT u.id, u.name, u.email, u.email_verified, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`

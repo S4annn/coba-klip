@@ -14,9 +14,11 @@
     "@distube/ytdl-core": "^4.16.12",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
     "express": "^5.1.0",
     "lucide-react": "^0.511.0",
     "multer": "^2.0.1",
+    "nodemailer": "^10.6.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.6.1"

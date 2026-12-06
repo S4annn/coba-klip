@@ -2,13 +2,24 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { api } from '../lib/api';
 import type { User } from '../types';
 
+interface OtpResponse {
+  ok: boolean;
+  email: string;
+  expiresInSec: number;
+  cooldownSec: number;
+  deliveryMode: 'smtp' | 'resend' | 'ethereal';
+  previewUrl?: string | null;
+}
+
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
   refreshUser: () => Promise<void>;
   login: (email: string, password: string) => Promise<User>;
-  register: (name: string, email: string, password: string) => Promise<User>;
+  requestRegisterOtp: (name: string, email: string, password: string) => Promise<OtpResponse>;
+  resendRegisterOtp: (email: string) => Promise<OtpResponse>;
+  verifyRegisterOtp: (email: string, code: string) => Promise<User>;
   loginDemo: () => Promise<User>;
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
@@ -41,8 +52,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
-  const register = async (name: string, email: string, password: string) => {
-    const res = await api.post<{ user: User }>('/api/auth/register', { name, email, password });
+  const requestRegisterOtp = async (name: string, email: string, password: string) => {
+    return api.post<OtpResponse>('/api/auth/register/request-otp', { name, email, password });
+  };
+
+  const resendRegisterOtp = async (email: string) => {
+    return api.post<OtpResponse>('/api/auth/register/resend-otp', { email });
+  };
+
+  const verifyRegisterOtp = async (email: string, code: string) => {
+    const res = await api.post<{ user: User }>('/api/auth/register/verify-otp', { email, code });
     setUser(res.user);
     return res.user;
   };
@@ -70,7 +89,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, setUser, refreshUser, login, register, loginDemo, logout, logoutAll }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        setUser,
+        refreshUser,
+        login,
+        requestRegisterOtp,
+        resendRegisterOtp,
+        verifyRegisterOtp,
+        loginDemo,
+        logout,
+        logoutAll,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

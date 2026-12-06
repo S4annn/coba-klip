@@ -1,11 +1,86 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import { ArrowLeft, Check, ExternalLink, Eye, EyeOff, Loader2, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BrandMark } from '../components/BrandMark';
+import { api } from '../lib/api';
 
-export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
-  const { login, register, loginDemo } = useAuth();
+function OtpInputs({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  disabled?: boolean;
+}) {
+  const refs = useRef<Array<HTMLInputElement | null>>([]);
+  const digits = Array.from({ length: 6 }, (_, i) => value[i] || '');
+
+  const setDigitAt = (idx: number, char: string) => {
+    const clean = char.replace(/\D/g, '');
+    if (!clean) {
+      const next = digits.map((d, i) => (i === idx ? '' : d)).join('');
+      onChange(next);
+      return;
+    }
+    if (clean.length > 1) {
+      const pasted = clean.slice(0, 6);
+      onChange(pasted);
+      const focusIdx = Math.min(5, pasted.length);
+      refs.current[focusIdx]?.focus();
+      return;
+    }
+    const nextArr = [...digits];
+    nextArr[idx] = clean;
+    onChange(nextArr.join(''));
+    if (idx < 5) {
+      refs.current[idx + 1]?.focus();
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-6 gap-2">
+      {digits.map((digit, idx) => (
+        <input
+          key={idx}
+          ref={(el) => {
+            refs.current[idx] = el;
+          }}
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          disabled={disabled}
+          autoFocus={idx === 0}
+          value={digit}
+          onChange={(e) => setDigitAt(idx, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Backspace' && !digit && idx > 0) {
+              refs.current[idx - 1]?.focus();
+            } else if (e.key === 'ArrowLeft' && idx > 0) {
+              refs.current[idx - 1]?.focus();
+            } else if (e.key === 'ArrowRight' && idx < 5) {
+              refs.current[idx + 1]?.focus();
+            }
+          }}
+          onPaste={(e) => {
+            const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+            if (pasted) {
+              e.preventDefault();
+              onChange(pasted);
+              refs.current[Math.min(5, pasted.length)]?.focus();
+            }
+          }}
+          className="h-12 w-full rounded-lg border border-zinc-800 bg-zinc-950 text-center font-mono text-lg font-semibold text-white outline-none transition focus:border-white"
+        />
+      ))}
+    </div>
+  );
+}
+
+export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
+  const { login, requestRegisterOtp, resendRegisterOtp, verifyRegisterOtp, loginDemo } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -13,11 +88,39 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+
+  const [step, setStep] = useState<'form' | 'otp'>('form');
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'resend' | 'ethereal' | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState(
+    searchParams.get('reset') === '1' ? 'Kata sandi berhasil diperbarui. Silakan masuk.' : ''
+  );
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
 
   const selectedPlan = searchParams.get('plan');
   const selectedCycle = searchParams.get('cycle') || 'monthly';
+
+  // Reset step when switching between /masuk, /daftar, /lupa-sandi
+  useEffect(() => {
+    setStep('form');
+    setOtpCode('');
+    setError('');
+    setPreviewUrl(null);
+    setDeliveryMode(null);
+  }, [mode]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
 
   const getNextRoute = () => {
     if (selectedPlan && selectedPlan !== 'gratis') {
@@ -26,21 +129,99 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     return '/dashboard';
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const passwordStrength =
+    password.length === 0 ? 0 : password.length < 6 ? 1 : password.length >= 10 && /[0-9]/.test(password) ? 3 : 2;
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     setSubmitting(true);
     try {
-      if (mode === 'register') {
-        await register(name, email, password);
-      } else {
+      if (mode === 'login') {
         await login(email, password);
+        navigate(getNextRoute());
+      } else if (mode === 'register') {
+        const res = await requestRegisterOtp(name, email, password);
+        setDeliveryMode(res.deliveryMode);
+        setPreviewUrl(res.previewUrl || null);
+        setCooldown(res.cooldownSec || 60);
+        setOtpCode('');
+        setStep('otp');
+      } else {
+        const res = await api.post<{
+          ok: boolean;
+          cooldownSec: number;
+          deliveryMode: 'smtp' | 'resend' | 'ethereal';
+          previewUrl?: string | null;
+        }>('/api/auth/forgot-password/request-otp', { email });
+        setDeliveryMode(res.deliveryMode);
+        setPreviewUrl(res.previewUrl || null);
+        setCooldown(res.cooldownSec || 60);
+        setOtpCode('');
+        setPassword('');
+        setStep('otp');
       }
-      navigate(getNextRoute());
     } catch (err: any) {
       setError(err.message || 'Terjadi kesalahan. Silakan coba lagi.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleOtpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (otpCode.length < 6) {
+      setError('Masukkan 6 digit kode verifikasi terlebih dahulu.');
+      return;
+    }
+    setError('');
+    setSubmitting(true);
+    try {
+      if (mode === 'register') {
+        await verifyRegisterOtp(email, otpCode);
+        navigate(getNextRoute());
+      } else {
+        await api.post('/api/auth/forgot-password/reset', {
+          email,
+          code: otpCode,
+          newPassword: password,
+        });
+        navigate('/masuk?reset=1');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Kode verifikasi tidak valid.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (cooldown > 0 || resending) return;
+    setError('');
+    setResending(true);
+    try {
+      if (mode === 'register') {
+        const res = await resendRegisterOtp(email);
+        setDeliveryMode(res.deliveryMode);
+        setPreviewUrl(res.previewUrl || null);
+        setCooldown(res.cooldownSec || 60);
+        setNotice('Kode verifikasi baru telah dikirim.');
+      } else {
+        const res = await api.post<{
+          cooldownSec: number;
+          deliveryMode: 'smtp' | 'resend' | 'ethereal';
+          previewUrl?: string | null;
+        }>('/api/auth/forgot-password/request-otp', { email });
+        setDeliveryMode(res.deliveryMode);
+        setPreviewUrl(res.previewUrl || null);
+        setCooldown(res.cooldownSec || 60);
+        setNotice('Kode reset baru telah dikirim.');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Gagal mengirim ulang kode.');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -65,94 +246,256 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         </Link>
 
         <div className="rounded-xl border border-zinc-800 bg-[#0D0D10] p-6 sm:p-7">
-          <h1 className="text-xl font-semibold tracking-tight text-white">
-            {mode === 'login' ? 'Masuk' : 'Buat akun'}
-          </h1>
-          <p className="mt-1 text-xs text-zinc-500">
-            {mode === 'login'
-              ? 'Masuk ke studio untuk melanjutkan proyekmu.'
-              : 'Gratis 30 menit kredit pemrosesan video.'}
-          </p>
+          {step === 'otp' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('form');
+                  setError('');
+                  setNotice('');
+                }}
+                className="mb-4 inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Ubah email
+              </button>
 
-          {error && (
-            <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
-            {mode === 'register' && (
-              <div>
-                <label className="mb-1 block text-xs text-zinc-400">Nama lengkap</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Budi Santoso"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
-                />
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-200">
+                <Mail className="h-4 w-4" />
               </div>
-            )}
 
-            <div>
-              <label className="mb-1 block text-xs text-zinc-400">Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="nama@email.com"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
-              />
-            </div>
+              <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-white">
+                {mode === 'register' ? 'Verifikasi email kamu' : 'Masukkan kode reset'}
+              </h1>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                Kami telah mengirim 6 digit kode verifikasi ke <span className="font-medium text-zinc-200">{email}</span>.
+              </p>
 
-            <div>
-              <label className="mb-1 block text-xs text-zinc-400">Kata sandi</label>
-              <div className="relative">
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimal 6 karakter"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
-                />
+              {deliveryMode === 'ethereal' && previewUrl && (
+                <div className="mt-4 rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-xs">
+                  <div className="font-medium text-zinc-200">Inbox Email Tes Aktif</div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                    SMTP Gmail/Resend belum diisi di <code className="text-zinc-300">.env</code>, jadi email dikirim ke inbox tes Ethereal nyata:
+                  </p>
+                  <a
+                    href={previewUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-950 hover:bg-zinc-200"
+                  >
+                    Buka Email Verifikasi
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              )}
+
+              {deliveryMode && deliveryMode !== 'ethereal' && (
+                <p className="mt-3 text-[11px] text-zinc-500">
+                  Cek kotak masuk atau folder Spam / Promosi di email kamu.
+                </p>
+              )}
+
+              {error && (
+                <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
+              {notice && (
+                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  {notice}
+                </div>
+              )}
+
+              <form onSubmit={handleOtpSubmit} className="mt-5 space-y-4">
+                <div>
+                  <label className="mb-2 block text-xs text-zinc-400">Kode verifikasi (6 digit)</label>
+                  <OtpInputs value={otpCode} onChange={setOtpCode} disabled={submitting} />
+                </div>
+
+                {mode === 'forgot' && (
+                  <div>
+                    <label className="mb-1 block text-xs text-zinc-400">Kata sandi baru</label>
+                    <div className="relative">
+                      <input
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimal 6 karakter"
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass(!showPass)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                      >
+                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || otpCode.length < 6}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {mode === 'register' ? 'Verifikasi & Aktifkan Akun' : 'Simpan Kata Sandi Baru'}
+                </button>
+              </form>
+
+              <div className="mt-4 flex items-center justify-between border-t border-zinc-800/80 pt-4 text-xs">
+                <span className="text-zinc-500">Tidak menerima kode?</span>
                 <button
                   type="button"
-                  onClick={() => setShowPass(!showPass)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                  disabled={cooldown > 0 || resending}
+                  onClick={handleResend}
+                  className="font-medium text-zinc-200 hover:text-white disabled:cursor-not-allowed disabled:text-zinc-600"
                 >
-                  {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {resending ? 'Mengirim...' : cooldown > 0 ? `Kirim ulang (${cooldown}d)` : 'Kirim ulang kode'}
                 </button>
               </div>
-            </div>
+            </>
+          ) : (
+            <>
+              <h1 className="text-xl font-semibold tracking-tight text-white">
+                {mode === 'login' ? 'Masuk' : mode === 'register' ? 'Buat akun' : 'Reset kata sandi'}
+              </h1>
+              <p className="mt-1 text-xs text-zinc-500">
+                {mode === 'login'
+                  ? 'Masuk ke studio CobaKlip untuk melanjutkan proyekmu.'
+                  : mode === 'register'
+                    ? 'Verifikasi emailmu untuk langsung dapat 30 menit kredit gratis.'
+                    : 'Masukkan email terdaftar untuk menerima kode verifikasi 6 digit.'}
+              </p>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
-            >
-              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {mode === 'login' ? 'Masuk' : 'Daftar'}
-            </button>
-          </form>
+              {error && (
+                <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
+              {notice && (
+                <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  {notice}
+                </div>
+              )}
 
-          <div className="my-5 flex items-center gap-3">
-            <div className="h-px flex-1 bg-zinc-800" />
-            <span className="text-[11px] text-zinc-600">atau</span>
-            <div className="h-px flex-1 bg-zinc-800" />
-          </div>
+              <form onSubmit={handleFormSubmit} className="mt-5 space-y-3.5">
+                {mode === 'register' && (
+                  <div>
+                    <label className="mb-1 block text-xs text-zinc-400">Nama lengkap</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Budi Santoso"
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={handleDemo}
-            disabled={submitting}
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
-          >
-            Masuk dengan Akun Demo
-          </button>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Email</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="nama@email.com"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                {mode !== 'forgot' && (
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-xs text-zinc-400">Kata sandi</label>
+                      {mode === 'login' && (
+                        <Link to="/lupa-sandi" className="text-[11px] text-zinc-400 hover:text-white">
+                          Lupa kata sandi?
+                        </Link>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimal 6 karakter"
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass(!showPass)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                      >
+                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {mode === 'register' && password.length > 0 && (
+                      <div className="mt-2 flex items-center gap-1.5">
+                        {[1, 2, 3].map((lvl) => (
+                          <div
+                            key={lvl}
+                            className={`h-1 flex-1 rounded-full ${
+                              passwordStrength >= lvl
+                                ? lvl === 1
+                                  ? 'bg-rose-400'
+                                  : lvl === 2
+                                    ? 'bg-amber-400'
+                                    : 'bg-emerald-400'
+                                : 'bg-zinc-800'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-white py-2.5 text-xs font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-60"
+                >
+                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {mode === 'login'
+                    ? 'Masuk'
+                    : mode === 'register'
+                      ? 'Kirim Kode Verifikasi'
+                      : 'Kirim Kode Reset'}
+                </button>
+              </form>
+
+              {mode !== 'forgot' && (
+                <>
+                  <div className="my-5 flex items-center gap-3">
+                    <div className="h-px flex-1 bg-zinc-800" />
+                    <span className="text-[11px] text-zinc-600">atau</span>
+                    <div className="h-px flex-1 bg-zinc-800" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDemo}
+                    disabled={submitting}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
+                  >
+                    Masuk dengan Akun Demo
+                  </button>
+                </>
+              )}
+            </>
+          )}
         </div>
 
         <p className="mt-5 text-center text-xs text-zinc-500">

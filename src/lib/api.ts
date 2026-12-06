@@ -1,17 +1,32 @@
+const API_BASE = (import.meta as any).env?.VITE_API_BASE
+  ? String((import.meta as any).env.VITE_API_BASE).replace(/\/+$/, '')
+  : '';
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: {
-      ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+  let res: Response;
+  try {
+    res = await fetch(fullUrl, {
+      credentials: 'include',
+      headers: {
+        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch {
+    throw new Error('Tidak dapat terhubung ke server CobaKlip. Pastikan backend Node.js sedang berjalan.');
+  }
 
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : null;
 
   if (!res.ok) {
+    if (!data && (res.status === 404 || res.status === 405)) {
+      throw new Error(
+        `Server API belum aktif di hosting ini (${res.status}). CobaKlip adalah aplikasi full-stack (Node.js + FFmpeg + SQLite) — jalankan lewat npm start atau deploy via Docker (Railway / Render).`
+      );
+    }
     throw new Error(data?.error || `Permintaan gagal (${res.status})`);
   }
   return data as T;

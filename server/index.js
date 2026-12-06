@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -14,10 +15,12 @@ import {
   hashPassword,
   verifyPassword,
   generateId,
+  generateOtpCode,
   createSession,
   getUserBySessionToken,
 } from './db.js';
 import { PLANS, PROMO_CODES, getPlan } from './plans.js';
+import { sendOtpEmail, getEmailConfigStatus } from './mailer.js';
 import {
   extractYoutubeId,
   inspectYoutubeInstant,
@@ -239,7 +242,11 @@ app.get('/api/plans', (_req, res) => {
 
 // ======================= AUTH ROUTES =======================
 
-app.post('/api/auth/register', (req, res) => {
+app.get('/api/auth/email-status', (_req, res) => {
+  res.json(getEmailConfigStatus());
+});
+
+app.post('/api/auth/register/request-otp', async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
@@ -259,20 +266,290 @@ app.post('/api/auth/register', (req, res) => {
     return res.status(409).json({ error: 'Email tersebut sudah terdaftar. Silakan masuk.' });
   }
 
-  const palette = ['#7C3AED', '#2563EB', '#059669', '#D97706', '#DB2777'];
+  const recent = db
+    .prepare(
+      `SELECT resend_available_at FROM pending_verifications
+       WHERE email = ? AND purpose = 'register'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(email);
+
+  if (recent) {
+    const waitMs = new Date(recent.resend_available_at).getTime() - Date.now();
+    if (waitMs > 0) {
+      const waitSec = Math.ceil(waitMs / 1000);
+      return res.status(429).json({
+        error: `Kode sudah dikirim. Tunggu ${waitSec} detik sebelum meminta kode baru.`,
+        retryAfterSec: waitSec,
+      });
+    }
+  }
+
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const resendAt = new Date(Date.now() + 60 * 1000).toISOString();
+
+  try {
+    const mailResult = await sendOtpEmail({
+      to: email,
+      code,
+      purpose: 'register',
+      name,
+      expiresMinutes: 10,
+    });
+
+    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
+    db.prepare(
+      `INSERT INTO pending_verifications (id, email, purpose, name, password_hash, code_hash, attempts, expires_at, resend_available_at)
+       VALUES (?, ?, 'register', ?, ?, ?, 0, ?, ?)`
+    ).run(generateId('otp_'), email, name, hashPassword(password), hashPassword(code), expiresAt, resendAt);
+
+    res.json({
+      ok: true,
+      email,
+      expiresInSec: 600,
+      cooldownSec: 60,
+      deliveryMode: mailResult.deliveryMode,
+      previewUrl: mailResult.previewUrl,
+    });
+  } catch (err) {
+    console.error('[CobaKlip Mailer Error]', err);
+    res.status(502).json({
+      error: `Gagal mengirim email verifikasi (${err.message}). Periksa koneksi internet atau konfigurasi SMTP di .env.`,
+    });
+  }
+});
+
+app.post('/api/auth/register/resend-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const pending = db
+    .prepare(
+      `SELECT * FROM pending_verifications
+       WHERE email = ? AND purpose = 'register'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(email);
+
+  if (!pending) {
+    return res.status(404).json({ error: 'Sesi pendaftaran tidak ditemukan. Silakan isi formulir kembali.' });
+  }
+
+  const waitMs = new Date(pending.resend_available_at).getTime() - Date.now();
+  if (waitMs > 0) {
+    const waitSec = Math.ceil(waitMs / 1000);
+    return res.status(429).json({
+      error: `Tunggu ${waitSec} detik lagi untuk mengirim ulang kode.`,
+      retryAfterSec: waitSec,
+    });
+  }
+
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const resendAt = new Date(Date.now() + 60 * 1000).toISOString();
+
+  try {
+    const mailResult = await sendOtpEmail({
+      to: email,
+      code,
+      purpose: 'register',
+      name: pending.name,
+      expiresMinutes: 10,
+    });
+
+    db.prepare(
+      `UPDATE pending_verifications
+       SET code_hash = ?, attempts = 0, expires_at = ?, resend_available_at = ?
+       WHERE id = ?`
+    ).run(hashPassword(code), expiresAt, resendAt, pending.id);
+
+    res.json({
+      ok: true,
+      email,
+      expiresInSec: 600,
+      cooldownSec: 60,
+      deliveryMode: mailResult.deliveryMode,
+      previewUrl: mailResult.previewUrl,
+    });
+  } catch (err) {
+    console.error('[CobaKlip Mailer Resend Error]', err);
+    res.status(502).json({ error: `Gagal mengirim ulang email: ${err.message}` });
+  }
+});
+
+app.post('/api/auth/register/verify-otp', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
+
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Masukkan 6 digit kode verifikasi dengan benar.' });
+  }
+
+  const pending = db
+    .prepare(
+      `SELECT * FROM pending_verifications
+       WHERE email = ? AND purpose = 'register'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(email);
+
+  if (!pending) {
+    return res.status(404).json({ error: 'Kode verifikasi tidak ditemukan. Silakan daftar ulang.' });
+  }
+
+  if (new Date(pending.expires_at).getTime() < Date.now()) {
+    return res.status(410).json({ error: 'Kode verifikasi sudah kedaluwarsa. Klik "Kirim ulang kode".' });
+  }
+
+  if (pending.attempts >= 5) {
+    return res.status(429).json({ error: 'Terlalu banyak percobaan salah. Klik "Kirim ulang kode" untuk kode baru.' });
+  }
+
+  if (!verifyPassword(code, pending.code_hash)) {
+    const nextAttempts = pending.attempts + 1;
+    db.prepare('UPDATE pending_verifications SET attempts = ? WHERE id = ?').run(nextAttempts, pending.id);
+    const left = Math.max(0, 5 - nextAttempts);
+    return res.status(400).json({
+      error: left > 0 ? `Kode verifikasi salah. Sisa percobaan: ${left}.` : 'Kode salah 5 kali. Silakan kirim ulang kode baru.',
+    });
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (existing) {
+    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
+    return res.status(409).json({ error: 'Email tersebut sudah terdaftar. Silakan masuk.' });
+  }
+
+  const palette = ['#27272A', '#3F3F46', '#18181B'];
   const avatarColor = palette[Math.floor(Math.random() * palette.length)];
   const userId = generateId('usr_');
 
   db.prepare(
-    `INSERT INTO users (id, name, email, password_hash, plan, billing_cycle, credits_minutes, credits_used, avatar_color)
-     VALUES (?, ?, ?, ?, 'gratis', 'monthly', 30, 0, ?)`
-  ).run(userId, name, email, hashPassword(password), avatarColor);
+    `INSERT INTO users (id, name, email, email_verified, password_hash, plan, billing_cycle, credits_minutes, credits_used, avatar_color)
+     VALUES (?, ?, ?, 1, ?, 'gratis', 'monthly', 30, 0, ?)`
+  ).run(userId, pending.name, email, pending.password_hash, avatarColor);
+
+  db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'register'").run(email);
 
   const { token } = createSession(userId);
   setSessionCookie(res, token);
 
   const user = getUserBySessionToken(token);
   res.status(201).json({ user: formatUserResponse(user) });
+});
+
+app.post('/api/auth/register', (_req, res) => {
+  return res.status(400).json({
+    error: 'Pendaftaran wajib melewati verifikasi kode OTP email terlebih dahulu.',
+  });
+});
+
+app.post('/api/auth/forgot-password/request-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
+  }
+
+  const userRow = db.prepare('SELECT id, name FROM users WHERE email = ?').get(email);
+  if (!userRow) {
+    return res.status(404).json({ error: 'Email tersebut belum terdaftar di CobaKlip.' });
+  }
+
+  const recent = db
+    .prepare(
+      `SELECT resend_available_at FROM pending_verifications
+       WHERE email = ? AND purpose = 'reset_password'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(email);
+
+  if (recent) {
+    const waitMs = new Date(recent.resend_available_at).getTime() - Date.now();
+    if (waitMs > 0) {
+      const waitSec = Math.ceil(waitMs / 1000);
+      return res.status(429).json({
+        error: `Tunggu ${waitSec} detik sebelum meminta kode reset baru.`,
+        retryAfterSec: waitSec,
+      });
+    }
+  }
+
+  const code = generateOtpCode();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const resendAt = new Date(Date.now() + 60 * 1000).toISOString();
+
+  try {
+    const mailResult = await sendOtpEmail({
+      to: email,
+      code,
+      purpose: 'reset_password',
+      name: userRow.name,
+      expiresMinutes: 10,
+    });
+
+    db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'").run(email);
+    db.prepare(
+      `INSERT INTO pending_verifications (id, email, purpose, name, password_hash, code_hash, attempts, expires_at, resend_available_at)
+       VALUES (?, ?, 'reset_password', ?, '', ?, 0, ?, ?)`
+    ).run(generateId('otp_'), email, userRow.name, hashPassword(code), expiresAt, resendAt);
+
+    res.json({
+      ok: true,
+      email,
+      expiresInSec: 600,
+      cooldownSec: 60,
+      deliveryMode: mailResult.deliveryMode,
+      previewUrl: mailResult.previewUrl,
+    });
+  } catch (err) {
+    console.error('[CobaKlip Reset Mail Error]', err);
+    res.status(502).json({ error: `Gagal mengirim kode reset: ${err.message}` });
+  }
+});
+
+app.post('/api/auth/forgot-password/reset', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Masukkan 6 digit kode verifikasi.' });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+  }
+
+  const pending = db
+    .prepare(
+      `SELECT * FROM pending_verifications
+       WHERE email = ? AND purpose = 'reset_password'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(email);
+
+  if (!pending) {
+    return res.status(404).json({ error: 'Permintaan reset tidak ditemukan. Minta kode baru.' });
+  }
+  if (new Date(pending.expires_at).getTime() < Date.now()) {
+    return res.status(410).json({ error: 'Kode reset sudah kedaluwarsa. Minta kode baru.' });
+  }
+  if (pending.attempts >= 5) {
+    return res.status(429).json({ error: 'Terlalu banyak percobaan salah. Minta kode reset baru.' });
+  }
+  if (!verifyPassword(code, pending.code_hash)) {
+    db.prepare('UPDATE pending_verifications SET attempts = attempts + 1 WHERE id = ?').run(pending.id);
+    return res.status(400).json({ error: 'Kode verifikasi salah.' });
+  }
+
+  const userRow = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (!userRow) {
+    return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), userRow.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userRow.id);
+  db.prepare("DELETE FROM pending_verifications WHERE email = ? AND purpose = 'reset_password'").run(email);
+
+  res.json({ ok: true, message: 'Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru.' });
 });
 
 app.post('/api/auth/login', (req, res) => {
