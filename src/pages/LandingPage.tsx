@@ -1071,7 +1071,7 @@ export function LandingPage() {
       {/* USE CASES */}
       <section className="border-b border-zinc-200/80 py-22">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div className="mb-8 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
             <div>
               <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-orange-600">
                 Untuk Setiap Format
@@ -1081,7 +1081,7 @@ export function LandingPage() {
               </h2>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5 lg:shrink-0">
               {USE_CASES.map((u) => (
                 <button
                   key={u.id}

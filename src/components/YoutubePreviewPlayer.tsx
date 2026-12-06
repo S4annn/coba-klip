@@ -181,15 +181,17 @@ export function YoutubePreviewPlayer({
   const scaleFactor =
     !isVerticalCrop
       ? 1
-      : cropMode === 'split'
-        ? 1.9
-        : aspectRatio === '9:16'
-          ? 3.16
-          : aspectRatio === '4:5'
-            ? 2.22
-            : aspectRatio === '4:3'
-              ? 1.34
-              : 1.78;
+      : cropMode === 'gaming_split'
+        ? 1.65
+        : cropMode === 'split'
+          ? 1.9
+          : aspectRatio === '9:16'
+            ? 3.16
+            : aspectRatio === '4:5'
+              ? 2.22
+              : aspectRatio === '4:3'
+                ? 1.34
+                : 1.78;
   const originX = cropMode === 'left' ? '0%' : cropMode === 'right' ? '100%' : '50%';
 
   const flipTransform = mirror ? ' scaleX(-1)' : '';

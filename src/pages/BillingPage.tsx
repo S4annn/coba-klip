@@ -18,6 +18,15 @@ export function BillingPage() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!selectedInvoice) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedInvoice(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedInvoice]);
+
   if (!user) return null;
 
   return (

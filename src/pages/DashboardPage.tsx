@@ -267,7 +267,7 @@ export function DashboardPage() {
                       placeholder="0"
                       value={scanStartMin}
                       onChange={(e) => setScanStartMin(e.target.value)}
-                      className="w-10 rounded bg-white px-1 py-0.5 text-center font-mono text-[11px] text-zinc-900 outline-none ring-1 ring-zinc-200 focus:ring-zinc-900"
+                      className="w-12 rounded bg-white px-1 py-0.5 text-center font-mono text-[11px] text-zinc-900 outline-none ring-1 ring-zinc-200 [appearance:textfield] focus:ring-zinc-900 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     />
                     <span>s/d</span>
                     <input
@@ -276,7 +276,7 @@ export function DashboardPage() {
                       placeholder="Auto"
                       value={scanEndMin}
                       onChange={(e) => setScanEndMin(e.target.value)}
-                      className="w-12 rounded bg-white px-1 py-0.5 text-center font-mono text-[11px] text-zinc-900 outline-none ring-1 ring-zinc-200 focus:ring-zinc-900"
+                      className="w-14 rounded bg-white px-1 py-0.5 text-center font-mono text-[11px] text-zinc-900 outline-none ring-1 ring-zinc-200 [appearance:textfield] focus:ring-zinc-900 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     />
                   </div>
 

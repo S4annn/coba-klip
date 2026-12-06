@@ -53,7 +53,7 @@ export const PLANS = {
     watermark: false,
     features: [
       '600 menit kredit proses video / bulan',
-      'Proyek tak terbatas untuk harian',
+      'Hingga 200 proyek aktif',
       'Export 1080p 60fps tanpa watermark',
       'Prioritas antrean render lebih cepat',
       'Analisis skor viral & rekomendasi hook',

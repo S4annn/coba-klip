@@ -276,7 +276,7 @@ export async function createSession(userId) {
 export async function getUserBySessionToken(token) {
   if (!token) return null;
   const row = await dbGet(
-    `SELECT u.id, u.name, u.email, u.email_verified, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.created_at, s.expires_at
+    `SELECT u.id, u.name, u.email, u.email_verified, u.plan, u.billing_cycle, u.credits_minutes, u.credits_used, u.avatar_color, u.ai_provider, u.ai_api_key, u.groq_api_key, u.yt_cookies, u.brand_kits_json, u.created_at, s.expires_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token = ?`,

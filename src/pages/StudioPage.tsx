@@ -476,6 +476,9 @@ export function StudioPage() {
     if (!draft) return;
     setError('');
     setPlaying(false);
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
     let activeClip = draft;
     if (dirty) {
       const saved = await handleSave();
@@ -585,7 +588,6 @@ export function StudioPage() {
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
       setDraft(res.clip);
       setDirty(false);
-      updateEditConfig({ subOffsetSec: 0, karaokeMode: true });
       showToast(`Transkrip per kata selesai (${res.modelUsed || 'Groq Whisper'}).`);
     } catch (err: any) {
       setError(err.message || 'Gagal menjalankan transkrip Groq Whisper.');
@@ -619,6 +621,13 @@ export function StudioPage() {
     setApplyingAllStyle(true);
     setError('');
     try {
+      if (dirty) {
+        const saved = await handleSave();
+        if (!saved) {
+          setApplyingAllStyle(false);
+          return;
+        }
+      }
       const res = await api.post<{ clips: Clip[] }>(`/api/projects/${project.id}/apply-style`, {
         aspect_ratio: draft.aspect_ratio,
         crop_mode: draft.crop_mode,
@@ -690,6 +699,9 @@ export function StudioPage() {
   };
 
   const handleBatchRender = async () => {
+    if (dirty && draft) {
+      await handleSave();
+    }
     const targets = clips.filter((c) => c.status !== 'rendered');
     if (targets.length === 0) {
       showToast('Semua klip sudah dirender menjadi MP4.');
@@ -821,22 +833,41 @@ export function StudioPage() {
     if (!draft || draft.subtitle_style === 'none') return null;
     const subOffset = Number(editCfg.subOffsetSec) || 0;
     const relTime = currentTime - draft.start_sec - subOffset;
-    const hit = draft.subtitles.find((s) => relTime >= s.start && relTime <= s.end);
+
+    let hit = draft.subtitles.find((s) => relTime >= s.start && relTime <= s.end);
+    let isSamplePreview = false;
+
+    // Saat jeda (tidak sedang diputar), selalu tampilkan baris terdekat atau contoh subtitle
+    // agar perubahan gaya, ukuran, posisi, warna, dan karaoke langsung terlihat nyata di preview!
+    if (!hit && !playing) {
+      if (draft.subtitles.length > 0) {
+        hit = draft.subtitles.find((s) => s.start >= relTime) || draft.subtitles[0];
+      } else {
+        hit = {
+          id: '__preview__',
+          start: 0,
+          end: 3,
+          text: 'Contoh tampilan subtitle kamu',
+        };
+        isSamplePreview = true;
+      }
+    }
     if (!hit) return null;
 
     const useKaraoke = Boolean(editCfg.karaokeMode) || draft.subtitle_style === 'hormozi' || draft.subtitle_style === 'neon';
 
     if (!useKaraoke && (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov')) {
-      return { mode: 'line' as const, lines: [hit.text], activeIndex: 0 };
+      return { mode: 'line' as const, lines: [hit.text], activeIndex: 0, isSamplePreview };
     }
     if (!useKaraoke && draft.subtitle_style === 'podcast_clean') {
-      return { mode: 'podcast_clean' as const, lines: [hit.text.toUpperCase()], activeIndex: 0 };
+      return { mode: 'podcast_clean' as const, lines: [hit.text.toUpperCase()], activeIndex: 0, isSamplePreview };
     }
 
     const allWords = hit.text.trim().split(/\s+/).filter(Boolean);
     if (allWords.length === 0) return null;
     const dur = Math.max(0.2, hit.end - hit.start);
-    const progress = Math.max(0, Math.min(0.999, (relTime - hit.start) / dur));
+    const inHit = relTime >= hit.start && relTime <= hit.end;
+    const progress = inHit ? Math.max(0, Math.min(0.999, (relTime - hit.start) / dur)) : 0.35;
 
     if (draft.subtitle_style === 'podcast') {
       const lines: string[] = [];
@@ -844,11 +875,10 @@ export function StudioPage() {
         lines.push(allWords.slice(i, i + 2).join(' ').toUpperCase());
       }
       const activeIdx = Math.floor(progress * lines.length);
-      return { mode: 'stack' as const, lines, activeIndex: activeIdx };
+      return { mode: 'stack' as const, lines, activeIndex: activeIdx, isSamplePreview };
     }
 
-    // Jika tersedia timestamp per-kata dari Groq Whisper, pakai waktu ucap asli tiap kata!
-    if (Array.isArray(hit.words) && hit.words.length > 0) {
+    if (Array.isArray(hit.words) && hit.words.length > 0 && inHit) {
       const wIdxFound = hit.words.findIndex((w, i) => {
         const nextSt = hit.words?.[i + 1]?.start ?? hit.end;
         return relTime >= w.start && relTime < nextSt;
@@ -857,15 +887,15 @@ export function StudioPage() {
       const groupSize = hit.words.length <= 4 ? hit.words.length : 3;
       const gStart = Math.floor(activeGlobal / groupSize) * groupSize;
       const slice = hit.words.slice(gStart, gStart + groupSize).map((w) => w.word);
-      return { mode: 'karaoke' as const, lines: slice, activeIndex: activeGlobal - gStart };
+      return { mode: 'karaoke' as const, lines: slice, activeIndex: activeGlobal - gStart, isSamplePreview };
     }
 
     const groupSize = allWords.length <= 4 ? allWords.length : 3;
     const globalWordIdx = Math.floor(progress * allWords.length);
     const groupStart = Math.floor(globalWordIdx / groupSize) * groupSize;
     const words = allWords.slice(groupStart, groupStart + groupSize);
-    return { mode: 'karaoke' as const, lines: words, activeIndex: globalWordIdx - groupStart };
-  }, [draft, currentTime, editCfg.subOffsetSec, editCfg.karaokeMode]);
+    return { mode: 'karaoke' as const, lines: words, activeIndex: globalWordIdx - groupStart, isSamplePreview };
+  }, [draft, currentTime, playing, editCfg.subOffsetSec, editCfg.karaokeMode]);
 
   const relClipTime = draft ? Math.max(0, currentTime - draft.start_sec) : 0;
   const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
@@ -1147,7 +1177,7 @@ export function StudioPage() {
         </div>
       )}
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-100 shadow-xl">
+        <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-100 shadow-2xl backdrop-blur">
           <Check className="h-3.5 w-3.5 text-emerald-400" />
           {toast}
         </div>
@@ -1242,7 +1272,7 @@ export function StudioPage() {
                   placeholder="0"
                   value={reanalyzeStartMin}
                   onChange={(e) => setReanalyzeStartMin(e.target.value)}
-                  className="w-11 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none focus:border-zinc-600"
+                  className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
                 <span>s/d</span>
                 <input
@@ -1251,7 +1281,7 @@ export function StudioPage() {
                   placeholder="Auto"
                   value={reanalyzeEndMin}
                   onChange={(e) => setReanalyzeEndMin(e.target.value)}
-                  className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none focus:border-zinc-600"
+                  className="w-14 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center text-zinc-200 outline-none [appearance:textfield] focus:border-zinc-600 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
             </div>
@@ -1525,18 +1555,15 @@ export function StudioPage() {
                             FACECAM {camRatioPct}% • X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
                           </span>
                         </div>
-                        <span
-                          className="absolute left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
-                          style={{ top: `${camRatioPct + 2}%` }}
-                        >
+                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
                           GAMEPLAY {100 - camRatioPct}%
                         </span>
                       </div>
                     )}
 
-                    {/* Teaser Hook Indicator */}
+                    {/* Teaser Hook Indicator (posisi kanan bawah agar tidak menabrak FACECAM maupun Watermark) */}
                     {hookTeaser.enabled && (
-                      <div className="pointer-events-none absolute left-2 top-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white shadow">
+                      <div className="pointer-events-none absolute bottom-2 right-2 z-25 rounded bg-orange-600/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white shadow">
                         + TEASER {hookTeaser.durationSec}d
                       </div>
                     )}
@@ -1572,7 +1599,7 @@ export function StudioPage() {
                           top:
                             draft.aspect_ratio === '9:16' || draft.aspect_ratio === '4:5'
                               ? draft.crop_mode === 'gaming_split'
-                                ? `${camRatioPct + 2.5}%`
+                                ? `${camRatioPct + 4}%`
                                 : draft.crop_mode === 'fit'
                                   ? '68%'
                                   : '6%'
@@ -1601,6 +1628,11 @@ export function StudioPage() {
                           transform: `translateY(-50%) scale(${editCfg.subScale || 1})`,
                         }}
                       >
+                        {karaokeCue.isSamplePreview && (
+                          <div className="mb-1 font-mono text-[8px] uppercase tracking-wider text-orange-300/90">
+                            Preview gaya subtitle (belum ada teks)
+                          </div>
+                        )}
                         {karaokeCue.mode === 'stack' ? (
                           <div className="flex flex-col items-center leading-[1.08]">
                             {karaokeCue.lines.map((ln, lIdx) => (

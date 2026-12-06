@@ -1164,11 +1164,23 @@ app.post('/api/projects/sample', requireAuth, async (req, res) => {
     const meta = await probeVideo(videoPath);
     await generateThumbnail(videoPath, thumbPath, 2);
 
+    const sampleTranscript = [
+      { start: 0.4, end: 3.2, text: 'Banyak kreator gagal bukan karena kontennya jelek' },
+      { start: 3.3, end: 6.4, text: 'tapi karena tiga detik pertamanya membosankan' },
+      { start: 6.6, end: 9.8, text: 'Begitu hook awal kuat penonton langsung berhenti scroll' },
+      { start: 10.0, end: 13.4, text: 'Tambahkan subtitle karaoke supaya gampang dibaca tanpa suara' },
+      { start: 13.6, end: 17.2, text: 'dan buang jeda hening dengan Magic Cut otomatis' },
+      { start: 20.5, end: 23.8, text: 'Rahasia kedua adalah konsistensi format di setiap unggahan' },
+      { start: 24.0, end: 27.6, text: 'Simpan Brand Kit kamu sekali lalu terapkan ke semua klip' },
+      { start: 27.8, end: 31.5, text: 'Dalam lima menit satu video panjang jadi lima konten harian' },
+      { start: 31.8, end: 35.6, text: 'Langsung ekspor MP4 1080p plus file SRT siap posting' },
+    ];
+
     await dbRun(
       `INSERT INTO projects (
         id, user_id, title, source_type, video_filename, thumbnail_filename,
-        duration_sec, width, height, file_size_bytes, status
-      ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`,
+        duration_sec, width, height, file_size_bytes, channel_name, transcript_json, analysis_json, status
+      ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready')`,
       [
         projectId,
         req.user.id,
@@ -1179,10 +1191,51 @@ app.post('/api/projects/sample', requireAuth, async (req, res) => {
         meta.width,
         meta.height,
         meta.fileSizeBytes,
+        'CobaKlip Demo',
+        JSON.stringify(sampleTranscript),
+        JSON.stringify({
+          creator_name: 'CobaKlip Demo',
+          content_type: 'Podcast & Edukasi',
+          creator_style: 'Penjelasan ringkas dan taktis untuk kreator konten pendek Indonesia.',
+          video_summary: 'Demo strategi hook 3 detik pertama, subtitle karaoke, dan produksi klip harian.',
+          clip_strategy: 'Ambil 2 segmen daging berdurasi 16-18 detik dengan subtitle siap edit dan karaoke aktif.',
+          engine: 'Demo Studio',
+        }),
       ]
     );
 
-    const drafts = await analyzeVideoForClips(videoPath, meta.durationSec);
+    const drafts = [
+      {
+        title: 'Kenapa 3 detik pertama menentukan FYP',
+        hook_text: 'Jangan skip 3 detik pertama ini',
+        category: 'Informatif',
+        start_sec: 0,
+        end_sec: Math.min(meta.durationSec, 18),
+        aspect_ratio: '9:16',
+        crop_mode: 'fit',
+        subtitle_style: 'hormozi',
+        enable_zoom: 0,
+        edit_config: { karaokeMode: true, colorPreset: 'crisp', progressBar: true, creatorHandle: '@cobaklip.id' },
+        subtitles: sliceTranscriptForClip(sampleTranscript, 0, 18),
+        viral_score: 94,
+        viral_reason: 'Pembuka kontras yang langsung menyinggung masalah utama kreator.',
+      },
+      {
+        title: 'Ubah 1 video panjang jadi 5 konten harian',
+        hook_text: 'Cara kerja clipper harian',
+        category: 'Tips',
+        start_sec: 20,
+        end_sec: Math.min(meta.durationSec, 37),
+        aspect_ratio: '9:16',
+        crop_mode: 'center',
+        subtitle_style: 'podcast_clean',
+        enable_zoom: 0,
+        edit_config: { karaokeMode: false, colorPreset: 'cinema', vignette: true, titleTiming: 'hidden', titlePosition: 'hidden' },
+        subtitles: sliceTranscriptForClip(sampleTranscript, 20, 37),
+        viral_score: 91,
+        viral_reason: 'Langkah praktis dan konkret yang mudah disimpan penonton.',
+      },
+    ];
     const clips = await insertClipsForProject(projectId, req.user.id, drafts);
     const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
 
@@ -1663,7 +1716,18 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
       throw new Error('Tidak ada ucapan yang terdeteksi pada rentang detik klip ini.');
     }
 
-    await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(wh.lines), clip.id]);
+    let currentEditCfg = {};
+    try {
+      currentEditCfg = JSON.parse(clip.edit_config_json || '{}');
+    } catch {
+      currentEditCfg = {};
+    }
+    const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, karaokeMode: true };
+    await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
+      JSON.stringify(wh.lines),
+      JSON.stringify(nextEditCfg),
+      clip.id,
+    ]);
     const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
     res.json({ clip: parseClipRow(updated), modelUsed: wh.modelUsed, wordCount: wh.lines.length });
   } catch (err) {

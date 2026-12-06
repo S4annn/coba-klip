@@ -88,12 +88,16 @@ export function SettingsPage() {
     }
   };
 
-  const handleClearCookies = async () => {
+  const handleClearKey = async (field: 'ai_api_key' | 'groq_api_key' | 'yt_cookies', label: string) => {
     setSavingAi(true);
+    setAiMsg('');
+    setAiErr('');
     try {
-      const res = await api.patch<{ user: User }>('/api/account/ai', { yt_cookies: '' });
+      const res = await api.patch<{ user: User }>('/api/account/ai', { [field]: '' });
       setUser(res.user);
-      setAiMsg('YouTube cookies dihapus.');
+      setAiMsg(`${label} dihapus.`);
+    } catch (err: any) {
+      setAiErr(err.message || `Gagal menghapus ${label}.`);
     } finally {
       setSavingAi(false);
     }
@@ -215,9 +219,20 @@ export function SettingsPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-700">
-              AI Director API Key {user?.ai_key_masked ? `(tersimpan: ${user.ai_key_masked})` : ''}
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-zinc-700">
+                AI Director API Key {user?.ai_key_masked ? `(tersimpan: ${user.ai_key_masked})` : ''}
+              </label>
+              {user?.ai_key_masked && (
+                <button
+                  type="button"
+                  onClick={() => handleClearKey('ai_api_key', 'AI Director API Key')}
+                  className="text-[10.5px] font-medium text-rose-600 hover:underline"
+                >
+                  Hapus
+                </button>
+              )}
+            </div>
             <input
               type="password"
               value={aiKey}
@@ -234,13 +249,24 @@ export function SettingsPage() {
                 <Mic className="h-3.5 w-3.5 text-orange-600" />
                 Groq Whisper Large V3 (Transkrip Presisi Kata)
               </div>
-              <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                  user?.has_groq_key ? 'bg-emerald-100 text-emerald-700' : 'bg-zinc-200 text-zinc-600'
-                }`}
-              >
-                {user?.has_groq_key ? 'Siap' : 'Opsional'}
-              </span>
+              <div className="flex items-center gap-1.5">
+                {user?.groq_key_masked && (
+                  <button
+                    type="button"
+                    onClick={() => handleClearKey('groq_api_key', 'Groq Whisper Key')}
+                    className="text-[10.5px] font-medium text-rose-600 hover:underline"
+                  >
+                    Hapus
+                  </button>
+                )}
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                    user?.has_groq_key ? 'bg-emerald-100 text-emerald-700' : 'bg-zinc-200 text-zinc-600'
+                  }`}
+                >
+                  {user?.has_groq_key ? 'Siap' : 'Opsional'}
+                </span>
+              </div>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
               Opsional: masukkan Groq API Key gratis (<code className="text-zinc-700">gsk_...</code>) untuk karaoke subtitle akurat hingga milidetik per kata dan transkrip otomatis video MP4 lokal.
@@ -265,7 +291,7 @@ export function SettingsPage() {
                 {user?.has_yt_cookies && (
                   <button
                     type="button"
-                    onClick={handleClearCookies}
+                    onClick={() => handleClearKey('yt_cookies', 'YouTube cookies')}
                     className="text-[10.5px] font-medium text-rose-600 hover:underline"
                   >
                     Hapus
