@@ -1,3 +1,14 @@
+---
+title: CobaKlip
+emoji: 🎬
+colorFrom: gray
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: AI Video Clipper Studio Bahasa Indonesia (YouTube & MP4 + FFmpeg)
+---
+
 # CobaKlip — AI Video Clipper Studio (Bahasa Indonesia)
 
 Platform web **AI Video Clipper** full-stack dengan database SQLite nyata, verifikasi pendaftaran email 6-digit OTP, reset kata sandi via email, Studio Pro Editor + Pencarian Transkrip + Caption AI, rendering MP4 nyata via **FFmpeg**, serta sistem paket harga, kredit menit, checkout (QRIS/VA/Kartu), dan invoice resmi.
@@ -21,26 +32,17 @@ Platform web **AI Video Clipper** full-stack dengan database SQLite nyata, verif
   - **Editor Subtitle** dengan kontrol ukuran, posisi, warna sorotan, **Rapikan AI**, serta **Unduh `.SRT`**.
   - **Tab Transkrip Penuh** (cari kata → potong jadi klip 1 klik) & **Tab Posting** (Caption + Hashtag AI).
 
-## Konfigurasi Email OTP Nyata (`.env`)
+## Deploy Gratis Tanpa Kartu Kredit di Hugging Face Spaces (Docker)
 
-Salin `.env.example` menjadi `.env`, lalu isi salah satu opsi:
-
-### Opsi 1 — Gmail (Paling Mudah)
-1. Aktifkan *2-Step Verification* di akun Google kamu, lalu buat **App Password** di https://myaccount.google.com/apppasswords.
-2. Isi di `.env`:
-```env
-SMTP_USER=emailkamu@gmail.com
-SMTP_PASS=xxxx xxxx xxxx xxxx
-SMTP_FROM="CobaKlip <emailkamu@gmail.com>"
-```
-
-### Opsi 2 — Resend API (Gratis 3.000 email/bulan)
-```env
-RESEND_API_KEY=re_xxxxxxxxx
-SMTP_FROM="CobaKlip <no-reply@domainkamu.com>"
-```
-
-> Jika `.env` belum diisi, CobaKlip otomatis memakai **Ethereal Real SMTP Test Inbox** dan menampilkan tautan *Buka Email Verifikasi* langsung di halaman pendaftaran untuk keperluan pengujian.
+1. Buat akun gratis di [huggingface.co](https://huggingface.co) (tanpa kartu kredit).
+2. Buat Space baru di [huggingface.co/new-space](https://huggingface.co/new-space):
+   - **Space name:** `cobaklip`
+   - **SDK:** `Docker` → pilih template **Blank**
+   - **Hardware:** `CPU basic · 2 vCPU · 16 GB · FREE`
+3. Di tab **Settings → Variables and secrets**, tambahkan **New secret**:
+   - `RESEND_API_KEY` = API key Resend kamu
+   - `RESEND_FROM` = `CobaKlip <no-reply@domainkamu>`
+4. Push repo ini ke Space (atau hubungkan via GitHub Actions).
 
 ## Menjalankan Secara Lokal
 
@@ -50,7 +52,3 @@ npm run build
 npm start
 # Buka http://localhost:3000
 ```
-
-## Deploy Online (Full-Stack)
-
-Karena CobaKlip menjalankan backend **Node.js + SQLite + FFmpeg + yt-dlp**, jangan deploy ke static hosting (seperti GitHub Pages / Vercel static saja). Gunakan platform yang mendukung **`Dockerfile`** seperti **Railway**, **Render**, atau **Fly.io** — cukup hubungkan repo GitHub ini dan atur environment variables (`SMTP_USER`, `SMTP_PASS`, atau `RESEND_API_KEY`).

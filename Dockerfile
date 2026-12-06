@@ -17,11 +17,16 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+RUN npm run build \
+    && mkdir -p /app/data /app/storage/uploads /app/storage/thumbnails /app/storage/renders /app/storage/subtitles \
+    && chown -R node:node /app
+
+# Hugging Face Spaces menjalankan container sebagai non-root (uid 1000 = user 'node') di port 7860
+USER node
 
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=7860
 
-EXPOSE 3000
+EXPOSE 7860
 
 CMD ["node", "server/index.js"]
