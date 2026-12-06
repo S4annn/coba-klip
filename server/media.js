@@ -1321,7 +1321,7 @@ export function sliceTranscriptForClip(transcript, startSec, endSec) {
       }
     }
   }
-  return normalizeTimelineCues(chunked).slice(0, 60);
+  return normalizeTimelineCues(chunked).slice(0, 240);
 }
 
 /**
@@ -1329,12 +1329,15 @@ export function sliceTranscriptForClip(transcript, startSec, endSec) {
  * berdasarkan heatmap + kepadatan tawa/reaksi/kata kunci agar AI Director membaca momen terbaik dari AWAL s.d. AKHIR!
  */
 function resolveLengthRange(clipLength, totalDur) {
+  const isLongForm = totalDur >= 900;
   const ranges = {
     short: { minSec: 12, maxSec: 30, targetSec: 22, label: '12–30 detik (singkat & padat)' },
     medium: { minSec: 30, maxSec: 60, targetSec: 45, label: '30–60 detik (standar TikTok/Reels/Shorts)' },
     long: { minSec: 60, maxSec: 90, targetSec: 75, label: '60–90 detik (1–1,5 menit, cocok monetisasi >1 menit)' },
-    xl: { minSec: 90, maxSec: 180, targetSec: 125, label: '90–180 detik (1,5–3 menit cerita/podcast mendalam)' },
-    auto: { minSec: 20, maxSec: 60, targetSec: 38, label: '20–60 detik (otomatis sesuai alur momen)' },
+    xl: { minSec: 90, maxSec: 180, targetSec: 130, label: '90–180 detik (1,5–3 menit cerita/podcast mendalam)' },
+    auto: isLongForm
+      ? { minSec: 35, maxSec: 165, targetSec: 80, label: '35–165 detik (adaptif: 40–60d untuk punchline cepat, 90–165d untuk cerita/podcast utuh sampai reveal)' }
+      : { minSec: 20, maxSec: 65, targetSec: 40, label: '20–65 detik (otomatis sesuai alur momen)' },
   };
   const chosen = ranges[clipLength] || ranges.auto;
   const maxSafe = Math.max(8, Math.min(chosen.maxSec, totalDur));
@@ -1424,12 +1427,36 @@ function getPresetEditConfig(presetName) {
           subScale: 1,
           subPosition: 'middle',
           subOffsetSec: 0,
-          highlightColor: 'yellow',
+          highlightColor: 'white',
           karaokeMode: false,
           titlePosition: 'hidden',
           titleTiming: 'hidden',
           cameraStyle: 'static',
           vignette: true,
+          progressBar: false,
+          letterbox: false,
+          creatorHandle: '',
+          mirror: false,
+          fadeInOut: true,
+          voiceBoost: true,
+        },
+      };
+    case 'podcast_closeup':
+      return {
+        cropMode: 'center',
+        subtitleStyle: 'podcast_clean',
+        edit_config: {
+          colorPreset: 'crisp',
+          speed: 1,
+          subScale: 1.05,
+          subPosition: 'middle',
+          subOffsetSec: 0,
+          highlightColor: 'green',
+          karaokeMode: false,
+          titlePosition: 'hidden',
+          titleTiming: 'hidden',
+          cameraStyle: 'static',
+          vignette: false,
           progressBar: false,
           letterbox: false,
           creatorHandle: '',
@@ -1652,16 +1679,24 @@ Puncak Most-Replayed YouTube: ${peaksSummary}
 Fokus Pilihan User: ${focusMap[clipFocus] || focusMap.auto}
 ${customPrompt ? `Permintaan Khusus User: "${customPrompt}"` : ''}
 
-ATURAN KETAT CLIPPER PROFESIONAL:
-1. Pilih "edit_preset" yang PALING SESUAI dengan jenis konten video ini (BUKAN selalu satu gaya yang sama!):
-   - "podcast_pro": Untuk podcast / wawancara / talkshow 2+ orang (seperti Podhub, Vindes, PWK, Close The Door, obrolan pasangan). Otomatis mengaktifkan Multi-Cam Cut (Split Atas-Bawah + Close-Up pembicara bergantian), vignette sinematik, TANPA judul atas yang mengganggu, dan subtitle putih tegas "podcast_clean" di tengah!
+ATURAN KETAT CLIPPER PROFESIONAL (STANDAR FYP TIKTOK/REELS INDONESIA):
+1. KRITERIA MOMEN VIRAL WAJIB — Pilih HANYA momen yang punya minimal 2 dari 4 pemicu ini:
+   a) OPEN LOOP / CURIOSITY GAP di 5–10 detik awal (misal: "ini aku sebut judul lah...", "pertama kali seumur hidup aku...", "ada satu hal yang bikin gua kaget...") sehingga penonton wajib nonton sampai reveal di akhir!
+   b) PENGAKUAN BLAK-BLAKAN / NAMEDROP / KONTROVERSI (berani menyebut nama/judul/kasus spesifik, pengakuan jujur ekstrem, cerita pengalaman nyata yang tak terduga).
+   c) TEORI / INSIGHT MIND-BLOWING / OPINI TAJAM (argumen cerdas atau teori segar yang bikin penonton mikir & komen).
+   d) REAKSI SPONTAN / KOMEDI / PLOT TWIST (tawa pecah, tebak-tebakan seru, atau punchline cerdas antar host).
+   DILARANG mengambil intro basa-basi, iklan/sponsor, salam pembuka, atau obrolan datar tanpa konflik/reveal!
+2. ATURAN CERITA UTUH (ANTI-POTONG TENGAH JALAN): Jika sebuah cerita/argumen baru sampai ke reveal atau punchline setelah 90–160 detik (selama masih dalam batas target durasi ${lenRange.minSec}–${lenRange.maxSec} detik), BIARKAN klip berjalan utuh sampai punchline selesai! Jangan potong paksa di 40 detik saat ceritanya belum klimaks.
+3. Pilih "edit_preset" yang PALING SESUAI dengan gaya kamera & konten video ini:
+   - "podcast_pro": Untuk podcast 2-shot lebar (2 orang duduk kiri-kanan bersamaan). Otomatis Split 2 Pembicara + subtitle Podcast Clean putih di tengah.
+   - "podcast_closeup": Untuk podcast multi-cam dengan sudut kamera close-up 1 pembicara bergantian (seperti Close The Door / Deddy Corbuzier). Otomatis 9:16 Penuh (center), tanpa zoom, dan subtitle Neon Hijau tegas di tengah dada!
    - "gaming_pov": Untuk gaming / livestream / komedi reaksi (seperti Windah Basudara, MiawAug). Otomatis pakai 9:16 Blur BG Penuh, warna Vivid, judul atas POV sepanjang klip, dan subtitle rapi di bawah!
-   - "story_edukasi": Untuk review film, teori, tutorial, edukasi, dan storytelling. Otomatis pakai Slow Zoom (Ken Burns), judul Hook 3 detik awal saja, Progress Bar retensi, dan kecepatan 1.08x!
-   - "debat_opini": Untuk opini tajam, bisnis, finansial, atau debat. Otomatis pakai Impact Punch-In Zoom, judul Hook 3 detik awal, Podcast Kinetic, Progress Bar, dan kecepatan 1.08x!
-2. Buatkan "top_title" (4–8 kata menarik TANPA emoji seperti 😭😂🔥). Untuk "podcast_pro" tetap isi "top_title" sebagai opsi cadangan, meski secara default disembunyikan agar frame bersih seperti clipper podcast pro.
-3. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik, dan antar klip TIDAK boleh tumpang tindih.
-4. start_sec HARUS mulai tepat di awal kalimat/setup, dan end_sec HARUS selesai tepat setelah punchline/reaksi/kesimpulan tuntas.
-5. Di "viral_reason", jelaskan SECARA SPESIFIK apa yang terjadi/diucapkan di momen tersebut dan kenapa cocok dengan audiens ${channelName || 'kreator ini'}.
+   - "story_edukasi": Untuk review film, teori, tutorial, edukasi, dan storytelling. Otomatis judul Hook 3 detik awal, Progress Bar retensi, dan subtitle Hormozi!
+   - "debat_opini": Untuk opini tajam, bisnis, finansial, atau debat. Otomatis judul Hook 3 detik awal, Podcast Kinetic, dan Progress Bar!
+4. Buatkan "top_title" (4–8 kata menarik TANPA emoji seperti 😭😂🔥). Untuk "podcast_pro" dan "podcast_closeup" tetap isi "top_title" sebagai opsi cadangan, meski secara default disembunyikan agar frame bersih seperti clipper podcast pro.
+5. Durasi setiap klip HARUS mengikuti target user: ${lenRange.minSec} sampai ${lenRange.maxSec} detik, dan antar klip TIDAK boleh tumpang tindih.
+6. start_sec HARUS mulai tepat di awal kalimat pemicu (hook/setup), dan end_sec HARUS selesai tepat setelah reveal/punchline/reaksi tuntas.
+7. Di "viral_reason", jelaskan SECARA SPESIFIK: (a) Hook pembukanya apa, (b) Reveal/klimaksnya apa, dan (c) Kenapa audiens ${channelName || 'kreator ini'} bakal nonton sampai habis / komen / share.
 
 Balas HANYA JSON valid:
 {
@@ -1677,7 +1712,7 @@ Balas HANYA JSON valid:
       "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
       "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
       "category": "Lucu | Informatif | Opini & Debat | Jumpscare | Plot Twist | Cerita",
-      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
+      "edit_preset": "podcast_pro | podcast_closeup | gaming_pov | story_edukasi | debat_opini",
       "start_sec": 120,
       "end_sec": 155,
       "viral_score": 95,
@@ -1714,7 +1749,7 @@ ${transcriptDigest}`;
       const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
       const e = Math.min(durationSec, Math.max(s + lenRange.minSec, Math.min(s + lenRange.maxSec + 5, rawEnd)));
       const subs = sliceTranscriptForClip(transcript, s, e);
-      const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+      const presetKey = ['podcast_pro', 'podcast_closeup', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
         ? item.edit_preset
         : item.category === 'Lucu' || item.category === 'Jumpscare'
           ? 'gaming_pov'
@@ -1759,6 +1794,7 @@ async function analyzeYoutubeDirectWithGemini({
   videoTitle,
   channelName = '',
   durationSec = 0,
+  heatmap = [],
   clipFocus = 'auto',
   clipLength = 'auto',
   customPrompt = '',
@@ -1776,25 +1812,33 @@ async function analyzeYoutubeDirectWithGemini({
         ? 'PRIORITAS UTAMA: Cari momen paling INFORMATIF, edukatif, tips konkret, fakta mengejutkan, atau penjelasan daging.'
         : clipFocus === 'debate'
           ? 'PRIORITAS UTAMA: Cari opini paling BERANI, fakta pahit, atau argumen tajam yang memancing komentar.'
-          : 'OTOMATIS SESUAI KREATOR: Kenali siapa kreator/YouTuber-nya dan ambil momen yang paling dicari audiens mereka (misal Windah = momen lucu/kaget/absurd; Podcast = argumen tajam/cerita kocak; Review = plot twist/fakta unik).';
+          : 'OTOMATIS SESUAI KREATOR: Kenali siapa kreator/YouTuber-nya dan ambil momen yang paling dicari audiens mereka (misal Windah = momen lucu/kaget/absurd; Podcast = pengakuan blak-blakan/namedrop/open loop penasaran/argumen tajam/cerita kocak; Review = plot twist/fakta unik).';
 
-  const prompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia.
+  const makePrompt = (winNote = '') => `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia.
 TONTON & DENGARKAN video YouTube yang dilampirkan ini secara langsung!
+${winNote}
 
 Metadata awal:
 - Channel / YouTuber: "${channelName || 'Kenali dari video'}"
 - Judul Video: "${videoTitle}"
-- Target durasi tiap klip: sekitar ${lenRange.minSec}–${lenRange.maxSec} detik
+- Target durasi tiap klip: sekitar ${lenRange.minSec}–${lenRange.maxSec} detik (boleh 90–165 detik jika sebuah cerita/pengakuan butuh alur utuh sampai reveal/punchline!)
 - Fokus user: ${focusNote}
 ${customPrompt ? `- Permintaan khusus user: "${customPrompt}"` : ''}
 
-TUGAS WAJIB:
+TUGAS WAJIB (STANDAR VIRAL FYP INDONESIA):
 1. Tentukan durasi asli video ini dalam detik ("video_duration_sec").
 2. Buat "content_profile" berisi: siapa YouTuber/kreator-nya, gaya khas kontennya, kategori konten, ringkasan isi video ini, dan strategi klip terbaik.
-3. Pilih 4–5 momen TERBAIK yang benar-benar terjadi di video ini (BUKAN random dan DILARANG memberi judul generik seperti "Sorotan #1"!).
+3. Pilih 3–5 momen TERBAIK yang benar-benar terjadi di jendela video ini — WAJIB memiliki minimal 2 pemicu viral:
+   - Open Loop / Rasa Penasaran di 5–10 detik awal (contoh: "ini aku sebut judul lah...", "pertama kali seumur hidup...", "ada satu fakta mengejutkan...").
+   - Pengakuan jujur/ekstrem, berani sebut nama/judul/kasus spesifik (namedrop), teori mind-blowing, debat tajam, atau punchline tawa spontan.
+   - CERITA UTUH: Mulai tepat di kalimat pemicu (hook) dan akhiri tepat setelah reveal/punchline tuntas — JANGAN potong di tengah cerita sebelum klimaks!
+   - DILARANG memilih intro basa-basi, iklan/sponsor, atau memberi judul generik seperti "Sorotan #1"!
 4. Untuk SETIAP klip:
    - Tulis "title" & "top_title" spesifik (4–8 kata natural TANPA emoji) sesuai kejadian nyata di menit tersebut.
-   - Pilih "edit_preset": "podcast_pro" (podcast/wawancara 2+ orang), "gaming_pov" (gaming/livestream), "story_edukasi" (review/edukasi/cerita), atau "debat_opini" (opini/bisnis).
+   - Pilih "edit_preset" sesuai sudut kamera yang kamu LIHAT di video:
+     * "podcast_closeup" jika kamera podcast menyorot 1 pembicara close-up bergantian di tengah layar (seperti Close The Door / Deddy Corbuzier) -> otomatis 9:16 Penuh + subtitle Hijau Neon di tengah dada tanpa zoom!
+     * "podcast_pro" jika kamera podcast adalah 2-shot lebar (2 orang duduk kiri & kanan bersamaan) -> otomatis Split 2 Pembicara atas-bawah + subtitle putih bersih di tengah!
+     * "gaming_pov" (gaming/livestream), "story_edukasi" (review/edukasi/cerita), atau "debat_opini" (opini/bisnis).
    - Sertakan "subtitles" hasil transkripsi AKURAT ucapan di dalam klip tersebut yang MENCAKUP SELURUH DURASI KLIP (1 baris setiap 2–3 detik, timestamp start & end relatif mulai dari 0.0 sampai akhir klip, 2–5 kata per baris, sinkron tepat dengan suara, tidak tumpang tindih!).
 
 Balas HANYA JSON valid:
@@ -1812,15 +1856,15 @@ Balas HANYA JSON valid:
       "title": "Judul spesifik dan menarik dalam Bahasa Indonesia",
       "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
       "category": "Lucu | Informatif | Opini & Debat | Jumpscare | Plot Twist | Cerita",
-      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
+      "edit_preset": "podcast_pro | podcast_closeup | gaming_pov | story_edukasi | debat_opini",
       "start_sec": 120,
-      "end_sec": 158,
+      "end_sec": 215,
       "viral_score": 95,
       "hook_score": 96,
       "retention_score": 93,
       "share_score": 94,
       "social_caption": "Caption siap posting + 4 hashtag relevan",
-      "viral_reason": "Penjelasan spesifik kejadian di momen ini & kenapa layak FYP",
+      "viral_reason": "Hook pembuka + reveal/klimaks + alasan spesifik layak FYP",
       "subtitles": [
         { "start": 0.2, "end": 2.4, "text": "Teks ucapan pertama di klip" }
       ]
@@ -1828,37 +1872,116 @@ Balas HANYA JSON valid:
   ]
 }`;
 
-  const { text: rawJsonText, modelUsed } = await callGeminiYoutubeVideoJson({
-    apiKey,
-    videoUrl,
-    prompt,
-    durationSec,
-    scanStartSec,
-    scanEndSec,
-    timeoutMs: 36000,
-  });
+  const hasCustomWindow = Number(scanEndSec) > Number(scanStartSec) + 15;
+  const shouldDualScan = !hasCustomWindow && durationSec >= 1500;
+  const scanJobs = [];
 
-  const parsed = safeParseJsonObject(rawJsonText);
-  const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
-  if (items.length === 0) return null;
+  if (shouldDualScan) {
+    // Jendela 1: 20 menit awal (0..1200s)
+    scanJobs.push({
+      s: 0,
+      e: 1200,
+      note: 'Jendela scan: menit 0:00 sampai 20:00.',
+    });
+    // Jendela 2: Prioritaskan puncak Most-Replayed di atas menit 20, atau 20 menit terakhir video (sering berisi klimaks & penutup cerita!)
+    const latePeaks = findDistinctHeatmapPeaks(
+      (heatmap || []).filter((h) => Number(h.start_time || 0) >= 1200),
+      60
+    );
+    let win2Start = Math.max(1200, Math.floor(durationSec - 1200));
+    let win2End = Math.ceil(durationSec);
+    if (latePeaks.length > 0) {
+      const peakSec = Math.floor(latePeaks[0].start);
+      win2Start = Math.max(1200, peakSec - 540);
+      win2End = Math.min(Math.ceil(durationSec), win2Start + 1200);
+    }
+    scanJobs.push({
+      s: win2Start,
+      e: win2End,
+      note: `Jendela scan: detik ${win2Start}s sampai ${win2End}s (kembalikan start_sec/end_sec dalam detik absolut video asli antara ${win2Start} dan ${win2End}).`,
+    });
+  } else {
+    scanJobs.push({
+      s: Number(scanStartSec) || 0,
+      e: Number(scanEndSec) || 0,
+      note: '',
+    });
+  }
 
-  const detectedDuration = Math.max(durationSec || 0, Number(parsed?.video_duration_sec) || 0, 60);
-  const rawProfile = parsed?.content_profile || {};
+  const settled = await Promise.allSettled(
+    scanJobs.map((job) =>
+      callGeminiYoutubeVideoJson({
+        apiKey,
+        videoUrl,
+        prompt: makePrompt(job.note),
+        durationSec,
+        scanStartSec: job.s,
+        scanEndSec: job.e,
+        timeoutMs: 36000,
+      }).then((res) => ({ ...res, job }))
+    )
+  );
+
+  const succeeded = settled.filter((r) => r.status === 'fulfilled' && r.value?.text).map((r) => r.value);
+  if (succeeded.length === 0) {
+    const firstErr = settled.find((r) => r.status === 'rejected');
+    if (firstErr && firstErr.status === 'rejected') throw firstErr.reason;
+    return null;
+  }
+
+  let detectedDuration = Math.max(durationSec || 0, 60);
+  let primaryProfile = {};
+  let modelUsed = succeeded[0].modelUsed;
+  const mergedItems = [];
+
+  for (const okRes of succeeded) {
+    const parsed = safeParseJsonObject(okRes.text);
+    if (!parsed) continue;
+    detectedDuration = Math.max(detectedDuration, Number(parsed?.video_duration_sec) || 0);
+    if (!primaryProfile.creator_name && parsed?.content_profile) {
+      primaryProfile = parsed.content_profile;
+    }
+    const items = Array.isArray(parsed?.clips) ? parsed.clips : [];
+    for (const item of items) {
+      let s = Number(item.start_sec) || 0;
+      let e = Number(item.end_sec) || s + lenRange.targetSec;
+      // Jika Gemini mengembalikan timestamp relatif untuk jendela ke-2, konversi otomatis ke absolut
+      if (okRes.job.s >= 1200 && s < okRes.job.s - 60 && e <= 1260) {
+        s += okRes.job.s;
+        e += okRes.job.s;
+      }
+      mergedItems.push({ ...item, start_sec: s, end_sec: e });
+    }
+  }
+
+  if (mergedItems.length === 0) return null;
+
+  // Urutkan berdasarkan viral_score tertinggi & buang klip yang tumpang tindih
+  mergedItems.sort((a, b) => (Number(b.viral_score) || 90) - (Number(a.viral_score) || 90));
+  const uniqueItems = [];
+  for (const it of mergedItems) {
+    if (uniqueItems.length >= 5) break;
+    if (!uniqueItems.some((u) => Math.min(u.end_sec, it.end_sec) - Math.max(u.start_sec, it.start_sec) > 12)) {
+      uniqueItems.push(it);
+    }
+  }
+
+  const rawProfile = primaryProfile || {};
   const analysis = {
     creator_name: stripEmoji(String(rawProfile.creator_name || channelName || 'Kreator YouTube')).slice(0, 80),
     creator_style: stripEmoji(String(rawProfile.creator_style || '')).slice(0, 220),
     content_type: stripEmoji(String(rawProfile.content_type || 'Konten YouTube')).slice(0, 60),
     video_summary: stripEmoji(String(rawProfile.video_summary || '')).slice(0, 320),
     clip_strategy: stripEmoji(String(rawProfile.clip_strategy || '')).slice(0, 320),
-    engine: modelUsed,
+    engine: shouldDualScan && succeeded.length > 1 ? `${modelUsed} (2-Window Full Scan)` : modelUsed,
   };
 
-  const clips = items
+  const clips = uniqueItems
     .map((item) => {
       const s = Math.max(0, Math.min(detectedDuration - 8, Number(item.start_sec) || 0));
       const rawEnd = Number(item.end_sec) || s + lenRange.targetSec;
-      const e = Math.min(detectedDuration, Math.max(s + 8, Math.min(s + lenRange.maxSec + 10, rawEnd)));
-      const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+      const e = Math.min(detectedDuration, Math.max(s + 8, Math.min(s + lenRange.maxSec + 15, rawEnd)));
+      const presetKey = ['podcast_pro', 'podcast_closeup', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
         ? item.edit_preset
         : 'gaming_pov';
       const preset = getPresetEditConfig(presetKey);
@@ -1893,12 +2016,12 @@ Balas HANYA JSON valid:
           shareability: Math.max(70, Math.min(99, Math.round(Number(item.share_score) || vScore - 1))),
         },
         social_caption: String(item.social_caption || `${topTitle} #cobaklip #fyp #shorts`).slice(0, 260),
-        viral_reason: `${modelUsed} • ${String(item.viral_reason || 'Momen pilihan AI multimodal.')}`,
+        viral_reason: `${analysis.engine} • ${String(item.viral_reason || 'Momen pilihan AI multimodal.')}`,
       };
     })
     .slice(0, 6);
 
-  return { clips, analysis, detectedDurationSec: detectedDuration, modelUsed };
+  return { clips, analysis, detectedDurationSec: detectedDuration, modelUsed: analysis.engine };
 }
 
 export async function buildYoutubeClipsPlan({
@@ -1970,6 +2093,7 @@ export async function buildYoutubeClipsPlan({
         videoTitle,
         channelName,
         durationSec,
+        heatmap: scopedHeatmap,
         clipFocus,
         clipLength,
         customPrompt,
@@ -1992,13 +2116,16 @@ export async function buildYoutubeClipsPlan({
     }
 
     // Jalur 3 (RESCUE AUDIO LOKAL / DOCKER): Jika YouTube tidak punya CC & fileUri 503/timeout,
-    // unduh audio ringan 5-6 menit (hanya ~1MB MP3) lalu analisa + transkrip langsung lewat Gemini Inline Audio!
+    // unduh audio ringan 6 menit (dipusatkan ke puncak Most-Replayed tertinggi jika ada!) lalu analisa + transkrip langsung lewat Gemini Inline Audio!
     if (!process.env.VERCEL && !effectiveKey.startsWith('gsk_') && !effectiveKey.startsWith('sk-')) {
+      const topHeatmapPeaks = findDistinctHeatmapPeaks(scopedHeatmap, 60);
       const winStart = hasScanWindow
         ? Math.max(0, Math.floor(Number(scanStartSec)))
-        : durationSec > 480
-          ? 60
-          : 0;
+        : topHeatmapPeaks.length > 0 && durationSec > 420
+          ? Math.max(0, Math.min(Math.max(0, Math.floor(durationSec - 360)), Math.floor(topHeatmapPeaks[0].start - 90)))
+          : durationSec > 480
+            ? 60
+            : 0;
       const winDur = Math.min(360, Math.max(45, (hasScanWindow ? Number(scanEndSec) : durationSec || 360) - winStart));
       const rawAudioPath = path.join(SUBS_DIR, `yta_${crypto.randomBytes(6).toString('hex')}.m4a`);
       const mp3Path = path.join(SUBS_DIR, `yta_${crypto.randomBytes(6).toString('hex')}.mp3`);
@@ -2013,13 +2140,13 @@ export async function buildYoutubeClipsPlan({
             const audioPrompt = `Kamu adalah Senior Clipper TikTok/Reels/Shorts profesional di Indonesia.
 DENGARKAN audio video "${videoTitle}" (Channel: "${channelName || 'Kreator YouTube'}") ini!
 Audio ini adalah potongan ${Math.round(winDur)} detik (dimulai dari detik ${winStart}s video asli; jadi semua timestamp start_sec/end_sec yang kamu kembalikan HARUS dalam detik relatif audio ini 0 s/d ${Math.round(winDur)}).
-Target durasi tiap klip: ${lenRange.minSec}–${lenRange.maxSec} detik.
+Target durasi tiap klip: ${lenRange.minSec}–${lenRange.maxSec} detik (boleh 90–165 detik jika cerita/pengakuan butuh alur utuh sampai reveal/punchline!).
 ${customPrompt ? `Permintaan khusus user: "${customPrompt}"` : ''}
 
-TUGAS WAJIB:
+TUGAS WAJIB (STANDAR VIRAL FYP INDONESIA):
 1. Buat "content_profile" berisi nama kreator, ciri khasnya, kategori konten, ringkasan isi audio ini, dan strategi klip.
-2. Pilih 4 klip TERBAIK yang benar-benar diucapkan di audio ini (DILARANG judul generik!).
-3. Pilih "edit_preset": "podcast_pro" (podcast/obrolan 2+ orang -> otomatis Split 2 Pembicara + subtitle Podcast Clean), "gaming_pov", "story_edukasi", atau "debat_opini".
+2. Pilih 3–4 klip TERBAIK yang punya open loop penasaran, pengakuan jujur/namedrop/kontroversi, teori menarik, atau punchline tawa dengan alur UTUH dari setup sampai klimaks (DILARANG judul generik atau intro basa-basi!).
+3. Pilih "edit_preset": "podcast_pro" (Split 2 Pembicara + subtitle putih bersih), "podcast_closeup" (9:16 Penuh close-up pembicara + subtitle Hijau Neon tengah gaya Close The Door), "gaming_pov", "story_edukasi", atau "debat_opini".
 4. Sertakan "subtitles" hasil transkripsi AKURAT ucapan di dalam klip (1 baris setiap 2–3 detik, timestamp start/end relatif mulai dari 0.0 sampai durasi klip, 2–5 kata per baris, tidak tumpang tindih!).
 
 Balas HANYA JSON valid:
@@ -2030,7 +2157,7 @@ Balas HANYA JSON valid:
       "title": "Judul spesifik menarik",
       "top_title": "Judul atas singkat 4-8 kata TANPA emoji",
       "category": "Lucu | Informatif | Opini & Debat | Cerita",
-      "edit_preset": "podcast_pro | gaming_pov | story_edukasi | debat_opini",
+      "edit_preset": "podcast_pro | podcast_closeup | gaming_pov | story_edukasi | debat_opini",
       "start_sec": 15,
       "end_sec": 52,
       "viral_score": 94,
@@ -2075,7 +2202,7 @@ Balas HANYA JSON valid:
                   const relE = Math.min(winDur, Math.max(relS + 8, Math.min(relS + lenRange.maxSec + 10, Number(item.end_sec) || relS + lenRange.targetSec)));
                   const absS = Math.round((winStart + relS) * 10) / 10;
                   const absE = Math.round((winStart + relE) * 10) / 10;
-                  const presetKey = ['podcast_pro', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
+                  const presetKey = ['podcast_pro', 'podcast_closeup', 'gaming_pov', 'story_edukasi', 'debat_opini', 'raw_clean'].includes(item.edit_preset)
                     ? item.edit_preset
                     : 'podcast_pro';
                   const preset = getPresetEditConfig(presetKey);
@@ -2690,18 +2817,21 @@ function buildProClipperAssFile({
   const highlightHexMap = {
     yellow: '&H0000E6FF&',
     white: '&H00FFFFFF&',
-    green: '&H0060D71E&',
+    green: '&H0026FF26&',
     red: '&H004444EF&',
     cyan: '&H00F8BD38&',
   };
   const chosenHighlightHex =
     highlightHexMap[editConfig.highlightColor] ||
-    (subtitleStyle === 'neon' ? '&H0060D71E&' : '&H0000E6FF&');
+    (subtitleStyle === 'neon' ? '&H0026FF26&' : '&H0000E6FF&');
 
   let mainStyleLine = '';
   if (subtitleStyle === 'podcast_clean') {
-    const cleanPodSize = Math.round(width * (isVertical ? 0.052 : 0.042) * subScale);
-    mainStyleLine = `Style: Main,Swis721 Blk BT,${cleanPodSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,96,102,0.5,0,1,3.2,2.5,5,72,72,0,1`;
+    const cleanPodSize = Math.round(width * (isVertical ? 0.058 : 0.044) * subScale);
+    const podCleanPrimary = highlightHexMap[editConfig.highlightColor]
+      ? highlightHexMap[editConfig.highlightColor].replace(/&$/, '')
+      : '&H00FFFFFF';
+    mainStyleLine = `Style: Main,Swis721 Blk BT,${cleanPodSize},${podCleanPrimary},${podCleanPrimary},&H00000000,&HAA000000,-1,0,0,0,94,104,0.4,0,1,4.4,2.8,5,64,64,0,1`;
   } else if (subtitleStyle === 'podcast') {
     mainStyleLine = `Style: Main,Swis721 Blk BT,${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
   } else if (subtitleStyle === 'pov' || subtitleStyle === 'minimal') {
@@ -2711,7 +2841,7 @@ function buildProClipperAssFile({
   }
 
   const povStyleLine = `Style: TopTitle,Futura Md BT,${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
-  const handleStyleLine = `Style: Handle,Futura Md BT,${Math.round(wmFontSize * 1.15)},&H55FFFFFF,&H55FFFFFF,&H66000000,&H77000000,0,0,0,0,100,100,0.5,0,1,1.6,1.5,5,32,32,0,1`;
+  const handleStyleLine = `Style: Handle,Swis721 Blk BT,${Math.round(wmFontSize * 1.32)},&H22FFFFFF,&H22FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.8,0,1,2.4,1.8,5,32,32,0,1`;
   const wmStyleLine = `Style: Watermark,Futura Md BT,${wmFontSize},&H77FFFFFF,&H77FFFFFF,&H44000000,&H66000000,0,0,0,0,100,100,0,0,1,1.5,1,9,32,32,32,1`;
   const teaserStyleLine = `Style: TeaserTag,Swis721 Blk BT,${Math.round(wmFontSize * 1.25)},&H00FFFFFF,&H00FFFFFF,&H000C58EA,&HAA000000,-1,0,0,0,100,100,1.5,0,3,6,0,5,32,32,0,1`;
 
@@ -2742,15 +2872,15 @@ function buildProClipperAssFile({
     );
   }
 
-  // 2) Custom Creator Handle — bebas dari tabrakan subtitle di semua layout!
-  const cleanHandle = stripEmoji(editConfig.creatorHandle || '').slice(0, 32);
+  // 2) Custom Creator Handle / Top CTA Header — bebas dari tabrakan subtitle di semua layout!
+  const cleanHandle = stripEmoji(editConfig.creatorHandle || '').slice(0, 44);
   if (cleanHandle) {
     const handleY = isVertical
       ? cropMode === 'gaming_split'
         ? Math.round(height * (camRatio + 0.04))
         : cropMode === 'fit'
           ? Math.round(height * 0.68)
-          : Math.round(height * 0.06)
+          : Math.round(height * 0.075)
       : Math.round(height * 0.93);
     events.push(
       `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},Handle,,0,0,0,,{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`
@@ -2855,12 +2985,12 @@ function buildProClipperAssFile({
     }
 
     if (subtitleStyle === 'podcast_clean') {
-      const balanced = balanceWrapLines(rawText.toUpperCase(), isVertical ? 24 : 36)
+      const balanced = balanceWrapLines(rawText.toUpperCase(), isVertical ? 20 : 34)
         .split('\\N')
         .map((part) => escapeAssText(part))
         .join('\\N');
       events.push(
-        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5\\fscx97\\fscy97\\t(0,60,\\fscx100\\fscy100)}${balanced}`
+        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.4\\fscx97\\fscy97\\t(0,55,\\fscx100\\fscy100)}${balanced}`
       );
       continue;
     }
