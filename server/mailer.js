@@ -109,6 +109,7 @@ export async function sendOtpEmail({ to, code, purpose = 'register', name = '', 
 
   // Mode 1: Resend API (HTTP — paling stabil di cloud & localhost)
   if (process.env.RESEND_API_KEY) {
+    const resendFrom = process.env.RESEND_FROM || process.env.SMTP_FROM || 'CobaKlip <onboarding@resend.dev>';
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -116,7 +117,7 @@ export async function sendOtpEmail({ to, code, purpose = 'register', name = '', 
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: fromAddress,
+        from: resendFrom,
         to: [to],
         subject,
         html,
@@ -124,8 +125,19 @@ export async function sendOtpEmail({ to, code, purpose = 'register', name = '', 
       }),
     });
     if (!res.ok) {
-      const errBody = await res.text();
-      throw new Error(`Resend API error (${res.status}): ${errBody.slice(0, 200)}`);
+      let msg = `Resend error (${res.status})`;
+      try {
+        const errJson = await res.json();
+        msg = errJson?.message || msg;
+      } catch {
+        // ignore
+      }
+      if (msg.includes('only send testing emails to your own email address')) {
+        throw new Error(
+          'Mode gratis Resend (onboarding@resend.dev) hanya bisa mengirim ke alamat email akun Resend kamu. Verifikasi domain di resend.com/domains untuk kirim ke semua email.'
+        );
+      }
+      throw new Error(msg);
     }
     return { deliveryMode: 'resend', previewUrl: null };
   }
