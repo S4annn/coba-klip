@@ -209,6 +209,7 @@ function parseClipRow(row) {
       speed: Number(editConfig.speed) || 1,
       subScale: Number(editConfig.subScale) || 1,
       subPosition: editConfig.subPosition || 'bottom',
+      subOffsetSec: Number(editConfig.subOffsetSec) || 0,
       highlightColor: editConfig.highlightColor || 'yellow',
       titlePosition: editConfig.titlePosition || 'auto',
       titleTiming: editConfig.titleTiming || (editConfig.titlePosition === 'hidden' ? 'hidden' : 'full'),
@@ -1393,7 +1394,7 @@ app.get('/api/clips/:clipId/srt', requireAuth, async (req, res) => {
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   const parsed = parseClipRow(clip);
-  const srt = buildSrtContent(parsed.subtitles, parsed.edit_config.speed || 1);
+  const srt = buildSrtContent(parsed.subtitles, parsed.edit_config.speed || 1, parsed.edit_config.subOffsetSec || 0);
   const safeName = parsed.title.replace(/[^a-zA-Z0-9-_ ]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'klip';
   res.setHeader('Content-Disposition', `attachment; filename="cobaklip-${safeName}.srt"`);
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');

@@ -31,6 +31,7 @@ const DEFAULT_EDIT_CONFIG: EditConfig = {
   speed: 1,
   subScale: 1,
   subPosition: 'bottom',
+  subOffsetSec: 0,
   highlightColor: 'yellow',
   titlePosition: 'auto',
   titleTiming: 'full',
@@ -54,13 +55,13 @@ const SMART_PRESETS: Array<{
   {
     id: 'podcast_pro',
     label: 'Podcast Pro',
-    sub: 'Multi-Cam + Clean',
-    patch: { aspect_ratio: '9:16', crop_mode: 'split', subtitle_style: 'podcast_clean', enable_zoom: 0 },
+    sub: 'Bersih + Vignette',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast_clean', enable_zoom: 0 },
     edit: {
-      cameraStyle: 'auto_podcast',
+      cameraStyle: 'static',
       titleTiming: 'hidden',
       titlePosition: 'hidden',
-      subPosition: 'middle',
+      subPosition: 'bottom',
       colorPreset: 'cinema',
       vignette: true,
       progressBar: false,
@@ -88,10 +89,10 @@ const SMART_PRESETS: Array<{
   {
     id: 'story_edukasi',
     label: 'Edukasi / Story',
-    sub: 'Slow Zoom + 3d Hook',
+    sub: 'Hook 3d + Bar',
     patch: { aspect_ratio: '9:16', crop_mode: 'fit', subtitle_style: 'hormozi', enable_zoom: 0 },
     edit: {
-      cameraStyle: 'ken_burns',
+      cameraStyle: 'static',
       titleTiming: 'hook3s',
       titlePosition: 'auto',
       subPosition: 'bottom',
@@ -100,25 +101,25 @@ const SMART_PRESETS: Array<{
       vignette: false,
       progressBar: true,
       letterbox: false,
-      speed: 1.08,
+      speed: 1.05,
     },
   },
   {
     id: 'debat_opini',
     label: 'Debat / Opini',
-    sub: 'Punch Cut + Kinetic',
-    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast', enable_zoom: 1 },
+    sub: 'Kinetic + Bar',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'podcast', enable_zoom: 0 },
     edit: {
-      cameraStyle: 'punch_zoom',
+      cameraStyle: 'static',
       titleTiming: 'hook3s',
       titlePosition: 'auto',
-      subPosition: 'middle',
+      subPosition: 'bottom',
       highlightColor: 'yellow',
       colorPreset: 'crisp',
       vignette: true,
       progressBar: true,
       letterbox: false,
-      speed: 1.08,
+      speed: 1.05,
     },
   },
   {
@@ -262,6 +263,46 @@ export function StudioPage() {
     setDirty(true);
   };
 
+  // Saat titik awal klip digeser, otomatis geser timing subtitle agar tidak langsung delay!
+  const updateClipStartSynced = (nextStartRaw: number) => {
+    if (!draft) return;
+    const nextStart = Math.max(0, Math.min(draft.end_sec - 1, Math.round(nextStartRaw * 10) / 10));
+    const delta = nextStart - draft.start_sec;
+    const newDur = Math.max(1, draft.end_sec - nextStart);
+    const shiftedSubs =
+      Math.abs(delta) > 0.01
+        ? draft.subtitles
+            .map((s) => ({
+              ...s,
+              start: Math.max(0, Math.round((s.start - delta) * 100) / 100),
+              end: Math.min(newDur, Math.round((s.end - delta) * 100) / 100),
+            }))
+            .filter((s) => s.end > s.start + 0.1 && s.start < newDur)
+        : draft.subtitles;
+    updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
+  };
+
+  const resliceSubtitlesFromTranscript = () => {
+    if (!draft || !project?.transcript?.length) return;
+    const dur = Math.max(1, draft.end_sec - draft.start_sec);
+    const sliced = project.transcript
+      .filter((c) => c.end > draft.start_sec && c.start < draft.end_sec && c.text?.trim())
+      .map((c, idx) => ({
+        id: `tr_${idx + 1}`,
+        start: Math.max(0, Math.round((c.start - draft.start_sec) * 100) / 100),
+        end: Math.min(dur, Math.round((c.end - draft.start_sec) * 100) / 100),
+        text: c.text.trim(),
+      }))
+      .filter((c) => c.end > c.start + 0.1);
+    if (sliced.length === 0) {
+      showToast('Tidak ada baris transkrip pada rentang detik ini.');
+      return;
+    }
+    updateDraft({ subtitles: sliced });
+    updateEditConfig({ subOffsetSec: 0 });
+    showToast(`${sliced.length} baris subtitle disinkronkan dari transkrip.`);
+  };
+
   const updateEditConfig = (patch: Partial<EditConfig>) => {
     setDraft((prev) => {
       if (!prev) return prev;
@@ -368,7 +409,7 @@ export function StudioPage() {
       } else if (e.key === '[') {
         e.preventDefault();
         const nextStart = Math.min(currentTime, draft.end_sec - 1);
-        updateDraft({ start_sec: Math.max(0, Math.round(nextStart * 10) / 10) });
+        updateClipStartSynced(nextStart);
       } else if (e.key === ']') {
         e.preventDefault();
         const nextEnd = Math.max(currentTime, draft.start_sec + 1);
@@ -563,7 +604,8 @@ export function StudioPage() {
 
   const karaokeCue = useMemo(() => {
     if (!draft || draft.subtitle_style === 'none') return null;
-    const relTime = currentTime - draft.start_sec;
+    const subOffset = Number(editCfg.subOffsetSec) || 0;
+    const relTime = currentTime - draft.start_sec - subOffset;
     const hit = draft.subtitles.find((s) => relTime >= s.start && relTime <= s.end);
     if (!hit) return null;
 
@@ -609,21 +651,21 @@ export function StudioPage() {
     return true;
   }, [draft, editCfg.titlePosition, effectiveTitleTiming, relClipTime]);
 
-  // Live Multi-Cam & Motion preview calculation (sinkron dengan FFmpeg!)
+  // Live Multi-Cam & Motion preview calculation (sinkron 1-to-1 dengan FFmpeg!)
   const liveCameraMode = useMemo(() => {
     const style = editCfg.cameraStyle || (draft?.enable_zoom ? 'punch_zoom' : 'static');
     if (style === 'auto_podcast' && draft?.aspect_ratio === '9:16') {
       const cycle = relClipTime % 13.5;
       if (cycle < 4.5) return { crop: 'split' as const, zoom: 1, label: 'CAM: SPLIT' };
-      if (cycle < 9.0) return { crop: 'left' as const, zoom: 1.04, label: 'CAM: KIRI' };
-      return { crop: 'right' as const, zoom: 1.04, label: 'CAM: KANAN' };
+      if (cycle < 9.0) return { crop: 'left' as const, zoom: 1.03, label: 'CAM: KIRI' };
+      return { crop: 'right' as const, zoom: 1.03, label: 'CAM: KANAN' };
     }
     if (style === 'punch_zoom') {
-      const zoomed = relClipTime % 7 >= 3.5;
-      return { crop: draft?.crop_mode || 'fit', zoom: zoomed ? 1.11 : 1, label: zoomed ? 'PUNCH 1.11x' : 'NORMAL' };
+      const zoomed = relClipTime % 8 >= 4;
+      return { crop: draft?.crop_mode || 'fit', zoom: zoomed ? 1.06 : 1, label: zoomed ? 'ZOOM 1.06x' : '' };
     }
     if (style === 'ken_burns') {
-      const z = 1 + 0.12 * Math.min(1, relClipTime / Math.max(1, clipDuration));
+      const z = 1 + 0.07 * Math.min(1, relClipTime / Math.max(1, clipDuration));
       return { crop: draft?.crop_mode || 'fit', zoom: z, label: `ZOOM ${z.toFixed(2)}x` };
     }
     return { crop: draft?.crop_mode || 'fit', zoom: 1, label: '' };
@@ -706,22 +748,25 @@ export function StudioPage() {
     return 'object-cover object-center';
   }, [draft?.crop_mode]);
 
-  const subtitlePositionClass = useMemo(() => {
-    if (editCfg.subPosition === 'top') return 'top-[27%]';
-    if (editCfg.subPosition === 'middle') return 'top-1/2 -translate-y-1/2';
-    return karaokeCue?.mode === 'stack'
-      ? draft?.aspect_ratio === '16:9' || draft?.aspect_ratio === '4:3'
-        ? 'top-[32%]'
-        : 'bottom-[24%]'
-      : 'bottom-[21%]';
-  }, [editCfg.subPosition, karaokeCue?.mode, draft?.aspect_ratio]);
-
-  const titleTopClass = useMemo(() => {
-    if (editCfg.titlePosition === 'near') {
-      return draft?.crop_mode === 'fit' ? 'top-[25%]' : 'top-[17%]';
+  // Koordinat Y 1-to-1 sinkron dengan FFmpeg .ASS (selalu memakai center-anchor translateY(-50%) tanpa double-translate!)
+  const subtitleTopPct = useMemo(() => {
+    const isVert = draft?.aspect_ratio === '9:16' || draft?.aspect_ratio === '4:5';
+    if (editCfg.subPosition === 'top') {
+      return isVert ? (draft?.crop_mode === 'fit' ? 39 : 26) : 20;
     }
-    return draft?.crop_mode === 'fit' ? 'top-[16%]' : 'top-[12%]';
-  }, [editCfg.titlePosition, draft?.crop_mode]);
+    if (editCfg.subPosition === 'middle') {
+      return isVert ? 51 : 50;
+    }
+    if (!isVert) return 85;
+    return draft?.crop_mode === 'fit' ? 76 : 74;
+  }, [editCfg.subPosition, draft?.aspect_ratio, draft?.crop_mode]);
+
+  const titleTopPct = useMemo(() => {
+    const isVert = draft?.aspect_ratio === '9:16' || draft?.aspect_ratio === '4:5';
+    if (!isVert) return 13;
+    if (editCfg.titlePosition === 'near') return 27;
+    return draft?.crop_mode === 'fit' ? 19 : 13.5;
+  }, [editCfg.titlePosition, draft?.crop_mode, draft?.aspect_ratio]);
 
   const activeHighlightColor = useMemo(() => {
     if (editCfg.highlightColor && HIGHLIGHT_HEX[editCfg.highlightColor]) {
@@ -1194,7 +1239,10 @@ export function StudioPage() {
                     )}
 
                     {showPovText && (
-                      <div className={`pointer-events-none absolute inset-x-5 z-20 text-center ${titleTopClass}`}>
+                      <div
+                        className="pointer-events-none absolute inset-x-4 z-20 text-center"
+                        style={{ top: `${titleTopPct}%`, transform: 'translateY(-50%)' }}
+                      >
                         <p
                           className="mx-auto max-w-[230px] text-balance text-sm font-bold leading-snug text-white sm:text-[15px]"
                           style={{
@@ -1209,12 +1257,17 @@ export function StudioPage() {
 
                     {editCfg.creatorHandle.trim() && (
                       <div
-                        className={`pointer-events-none absolute z-20 font-mono text-[10px] font-medium tracking-wide text-white/75 ${
-                          draft.crop_mode === 'fit' && draft.aspect_ratio === '9:16'
-                            ? 'inset-x-0 bottom-[29%] text-center'
-                            : 'left-2.5 top-2.5'
-                        }`}
-                        style={{ textShadow: '0 1px 4px rgba(0,0,0,0.9)' }}
+                        className="pointer-events-none absolute inset-x-0 z-20 text-center font-mono text-[10px] font-medium tracking-wide text-white/75"
+                        style={{
+                          top:
+                            draft.aspect_ratio === '9:16' || draft.aspect_ratio === '4:5'
+                              ? draft.crop_mode === 'fit'
+                                ? '68%'
+                                : '6%'
+                              : '93%',
+                          transform: 'translateY(-50%)',
+                          textShadow: '0 1px 4px rgba(0,0,0,0.9)',
+                        }}
                       >
                         {editCfg.creatorHandle.trim().startsWith('@')
                           ? editCfg.creatorHandle.trim()
@@ -1230,9 +1283,10 @@ export function StudioPage() {
 
                     {karaokeCue && draft.subtitle_style !== 'none' && (
                       <div
-                        className={`pointer-events-none absolute inset-x-3 z-20 text-center ${subtitlePositionClass}`}
+                        className="pointer-events-none absolute inset-x-3 z-20 text-center"
                         style={{
-                          transform: `${editCfg.subPosition === 'middle' ? 'translateY(-50%) ' : ''}scale(${editCfg.subScale || 1})`,
+                          top: `${subtitleTopPct}%`,
+                          transform: `translateY(-50%) scale(${editCfg.subScale || 1})`,
                         }}
                       >
                         {karaokeCue.mode === 'stack' ? (
@@ -1370,7 +1424,7 @@ export function StudioPage() {
                         type="button"
                         onClick={() => {
                           const nextStart = Math.min(currentTime, draft.end_sec - 1);
-                          updateDraft({ start_sec: Math.max(0, Math.round(nextStart * 10) / 10) });
+                          updateClipStartSynced(nextStart);
                         }}
                         className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-300 hover:border-zinc-600"
                       >
@@ -1422,7 +1476,7 @@ export function StudioPage() {
                         value={draft.start_sec}
                         onChange={(e) => {
                           const v = Math.max(0, Math.min(draft.end_sec - 1, Number(e.target.value) || 0));
-                          updateDraft({ start_sec: v });
+                          updateClipStartSynced(v);
                           seekTo(v);
                         }}
                         className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-zinc-500"
@@ -1649,15 +1703,15 @@ export function StudioPage() {
                   </div>
                 </div>
 
-                {/* Gerakan Kamera & Cut Otomatis */}
+                {/* Gerakan Kamera (Opsional) */}
                 <div>
-                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera & potongan otomatis</label>
+                  <label className="mb-2 block text-xs text-zinc-400">Gerakan kamera (opsional — default stabil)</label>
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
-                      { id: 'static', label: 'Statis', sub: '1 frame stabil' },
-                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Split ↔ Close-Up' },
-                      { id: 'punch_zoom', label: 'Punch-In Cut', sub: 'Zoom ritmis 1.11x' },
-                      { id: 'ken_burns', label: 'Slow Zoom', sub: 'Sinematik 1→1.12x' },
+                      { id: 'static', label: 'Statis (Disarankan)', sub: 'Stabil tanpa zoom' },
+                      { id: 'auto_podcast', label: 'Multi-Cam Podcast', sub: 'Khusus 2 pembicara' },
+                      { id: 'punch_zoom', label: 'Punch-In Halus', sub: 'Zoom ringan 1.06x' },
+                      { id: 'ken_burns', label: 'Slow Zoom', sub: 'Sinematik 1→1.07x' },
                     ].map((cam) => {
                       const activeCam = (editCfg.cameraStyle || 'static') === cam.id;
                       return (
@@ -1962,10 +2016,19 @@ export function StudioPage() {
             )}
 
             {inspectorTab === 'subtitles' && draft && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-[10px] text-zinc-500">0.0 – {clipDuration.toFixed(1)} dtk</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {project.transcript && project.transcript.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={resliceSubtitlesFromTranscript}
+                        className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-zinc-600 hover:text-white"
+                      >
+                        Dari Transkrip
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handlePolishSubtitles}
@@ -1983,6 +2046,42 @@ export function StudioPage() {
                       <Plus className="h-3 w-3" />
                       Baris
                     </button>
+                  </div>
+                </div>
+
+                {/* Sinkronisasi Timing Subtitle (Atasi delay ±0.1d instan) */}
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-zinc-400">Sinkronisasi timing subtitle</span>
+                    <span className="font-mono text-zinc-200">
+                      {(editCfg.subOffsetSec || 0) > 0 ? '+' : ''}
+                      {(editCfg.subOffsetSec || 0).toFixed(1)} dtk
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-5 gap-1 font-mono text-[10px]">
+                    {[
+                      { label: '-0.5d', delta: -0.5 },
+                      { label: '-0.2d', delta: -0.2 },
+                      { label: 'Reset', delta: null },
+                      { label: '+0.2d', delta: 0.2 },
+                      { label: '+0.5d', delta: 0.5 },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        type="button"
+                        onClick={() => {
+                          if (btn.delta === null) {
+                            updateEditConfig({ subOffsetSec: 0 });
+                          } else {
+                            const next = Math.max(-5, Math.min(5, Math.round(((editCfg.subOffsetSec || 0) + btn.delta) * 10) / 10));
+                            updateEditConfig({ subOffsetSec: next });
+                          }
+                        }}
+                        className="rounded border border-zinc-800 bg-[#09090B] py-1 text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 

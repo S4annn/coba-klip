@@ -108,7 +108,7 @@ export function YoutubePreviewPlayer({
               if (t >= boundsRef.current.endSec && playerRef.current.getPlayerState?.() === 1) {
                 playerRef.current.seekTo(boundsRef.current.startSec, true);
               }
-            }, 120);
+            }, 60);
           },
           onStateChange: (e: any) => {
             if (!onPlayStateChange) return;

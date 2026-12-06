@@ -88,6 +88,7 @@ export interface EditConfig {
   speed: number;
   subScale: number;
   subPosition: 'top' | 'middle' | 'bottom';
+  subOffsetSec?: number;
   highlightColor: 'yellow' | 'white' | 'green' | 'red' | 'cyan';
   titlePosition: 'auto' | 'near' | 'hidden';
   titleTiming?: 'full' | 'hook3s' | 'hidden';

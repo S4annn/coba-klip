@@ -165,18 +165,58 @@ function parseJson3Captions(json3Data) {
   const cues = [];
   const events = json3Data?.events || [];
   for (const ev of events) {
-    if (!ev.segs || typeof ev.tStartMs !== 'number') continue;
-    const raw = ev.segs.map((s) => s.utf8 || '').join('');
-    const hasReaction = REACTION_TAG_RE.test(raw);
-    const text = raw
-      .replace(/\[[^\]]*\]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!text && !hasReaction) continue;
-    const start = ev.tStartMs / 1000;
-    const dur = ev.dDurationMs ? ev.dDurationMs / 1000 : 2.2;
-    const end = start + Math.max(0.4, Math.min(5, dur));
-    cues.push({ start, end, text, hasReaction });
+    if (!Array.isArray(ev.segs) || typeof ev.tStartMs !== 'number') continue;
+
+    // Gunakan timestamp tOffsetMs per-kata dari YouTube json3 agar subtitle tidak pernah delay/melenceng!
+    const timedTokens = [];
+    for (const seg of ev.segs) {
+      const rawSeg = String(seg.utf8 || '');
+      const hasReaction = REACTION_TAG_RE.test(rawSeg);
+      const cleaned = rawSeg
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\r?\n/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned && !hasReaction) continue;
+      const offsetMs = typeof seg.tOffsetMs === 'number' ? seg.tOffsetMs : 0;
+      const tSec = (ev.tStartMs + offsetMs) / 1000;
+      const words = cleaned ? cleaned.split(' ').filter(Boolean) : [];
+      if (words.length === 0 && hasReaction) {
+        timedTokens.push({ t: tSec, word: '', hasReaction: true });
+      } else {
+        for (const w of words) {
+          timedTokens.push({ t: tSec, word: w, hasReaction });
+        }
+      }
+    }
+
+    if (timedTokens.length === 0) continue;
+    const evEnd = (ev.tStartMs + (ev.dDurationMs || 2400)) / 1000;
+    const hasWordOffsets = ev.segs.some((s) => typeof s.tOffsetMs === 'number' && s.tOffsetMs > 0);
+
+    if (!hasWordOffsets || timedTokens.length <= 4) {
+      const text = timedTokens.map((tk) => tk.word).filter(Boolean).join(' ').trim();
+      const hasReaction = timedTokens.some((tk) => tk.hasReaction);
+      if (!text && !hasReaction) continue;
+      const start = timedTokens[0].t;
+      const end = Math.max(start + 0.45, Math.min(start + 4.5, evEnd));
+      cues.push({ start, end, text, hasReaction });
+      continue;
+    }
+
+    // Kelompokkan 3–4 kata berdasarkan waktu pengucapan asli (tOffsetMs)
+    const groupSize = 4;
+    for (let i = 0; i < timedTokens.length; i += groupSize) {
+      const chunk = timedTokens.slice(i, i + groupSize);
+      const text = chunk.map((tk) => tk.word).filter(Boolean).join(' ').trim();
+      const hasReaction = chunk.some((tk) => tk.hasReaction);
+      if (!text && !hasReaction) continue;
+      const start = chunk[0].t;
+      const nextToken = timedTokens[i + groupSize];
+      const naturalEnd = nextToken ? nextToken.t - 0.03 : Math.min(evEnd, chunk[chunk.length - 1].t + 1.1);
+      const end = Math.max(start + 0.35, Math.min(start + 3.8, naturalEnd));
+      cues.push({ start, end, text, hasReaction });
+    }
   }
   return normalizeTimelineCues(cues);
 }
@@ -507,9 +547,9 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
   }
 
   const ffmpegDir = path.isAbsolute(FFMPEG_BIN) ? path.dirname(FFMPEG_BIN) : null;
-  const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
-  const safeEnd = Math.max(safeStart + 2, Math.ceil(Number(endSec) || safeStart + 15));
-  const sectionSpec = `*${safeStart}-${safeEnd}`;
+  const safeStart = Math.max(0, Math.round((Number(startSec) || 0) * 100) / 100);
+  const safeEnd = Math.max(safeStart + 2, Math.round((Number(endSec) || safeStart + 15) * 100) / 100);
+  const sectionSpec = `*${safeStart.toFixed(2)}-${safeEnd.toFixed(2)}`;
 
   const commonArgs = [
     ...runner.prefixArgs,
@@ -547,6 +587,7 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec) {
       'youtube:player_client=android,ios,tv_embedded',
       '--download-sections',
       sectionSpec,
+      '--force-keyframes-at-cuts',
       '-f',
       formatSelector,
       '--merge-output-format',
@@ -1045,17 +1086,18 @@ function getPresetEditConfig(presetName) {
   switch (presetName) {
     case 'podcast_pro':
       return {
-        cropMode: 'split',
+        cropMode: 'center',
         subtitleStyle: 'podcast_clean',
         edit_config: {
           colorPreset: 'cinema',
           speed: 1,
           subScale: 1,
-          subPosition: 'middle',
+          subPosition: 'bottom',
+          subOffsetSec: 0,
           highlightColor: 'white',
           titlePosition: 'hidden',
           titleTiming: 'hidden',
-          cameraStyle: 'auto_podcast',
+          cameraStyle: 'static',
           vignette: true,
           progressBar: false,
           letterbox: false,
@@ -1071,13 +1113,14 @@ function getPresetEditConfig(presetName) {
         subtitleStyle: 'hormozi',
         edit_config: {
           colorPreset: 'crisp',
-          speed: 1.08,
+          speed: 1.05,
           subScale: 1,
           subPosition: 'bottom',
+          subOffsetSec: 0,
           highlightColor: 'yellow',
           titlePosition: 'auto',
           titleTiming: 'hook3s',
-          cameraStyle: 'ken_burns',
+          cameraStyle: 'static',
           vignette: false,
           progressBar: true,
           letterbox: false,
@@ -1093,13 +1136,14 @@ function getPresetEditConfig(presetName) {
         subtitleStyle: 'podcast',
         edit_config: {
           colorPreset: 'crisp',
-          speed: 1.08,
+          speed: 1.05,
           subScale: 1,
-          subPosition: 'middle',
+          subPosition: 'bottom',
+          subOffsetSec: 0,
           highlightColor: 'yellow',
           titlePosition: 'auto',
           titleTiming: 'hook3s',
-          cameraStyle: 'punch_zoom',
+          cameraStyle: 'static',
           vignette: true,
           progressBar: true,
           letterbox: false,
@@ -1118,6 +1162,7 @@ function getPresetEditConfig(presetName) {
           speed: 1,
           subScale: 1,
           subPosition: 'bottom',
+          subOffsetSec: 0,
           highlightColor: 'white',
           titlePosition: 'hidden',
           titleTiming: 'hidden',
@@ -1141,6 +1186,7 @@ function getPresetEditConfig(presetName) {
           speed: 1,
           subScale: 1,
           subPosition: 'bottom',
+          subOffsetSec: 0,
           highlightColor: 'yellow',
           titlePosition: 'auto',
           titleTiming: 'full',
@@ -1414,7 +1460,7 @@ TUGAS WAJIB:
 4. Untuk SETIAP klip:
    - Tulis "title" & "top_title" spesifik (4–8 kata natural TANPA emoji) sesuai kejadian nyata di menit tersebut.
    - Pilih "edit_preset": "podcast_pro" (podcast/wawancara 2+ orang), "gaming_pov" (gaming/livestream), "story_edukasi" (review/edukasi/cerita), atau "debat_opini" (opini/bisnis).
-   - Sertakan "subtitles" hasil transkripsi akurat ucapan di dalam klip tersebut (timestamp start & end relatif mulai dari 0.0 detik, 2–5 kata per baris, tidak tumpang tindih!).
+   - Sertakan "subtitles" hasil transkripsi AKURAT ucapan di dalam klip tersebut yang MENCAKUP SELURUH DURASI KLIP (1 baris setiap 2–3 detik, timestamp start & end relatif mulai dari 0.0 sampai akhir klip, 2–5 kata per baris, sinkron tepat dengan suara, tidak tumpang tindih!).
 
 Balas HANYA JSON valid:
 {
@@ -2023,13 +2069,14 @@ function formatSrtTime(sec) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
 }
 
-export function buildSrtContent(subtitles = [], speed = 1) {
+export function buildSrtContent(subtitles = [], speed = 1, offsetSec = 0) {
   const safeSpeed = Math.max(0.5, Math.min(2, Number(speed) || 1));
+  const safeOffset = Math.max(-5, Math.min(5, Number(offsetSec) || 0));
   const clean = normalizeTimelineCues(subtitles);
   return clean
     .map((cue, idx) => {
-      const st = formatSrtTime(cue.start / safeSpeed);
-      const en = formatSrtTime(cue.end / safeSpeed);
+      const st = formatSrtTime(Math.max(0, (cue.start + safeOffset) / safeSpeed));
+      const en = formatSrtTime(Math.max(0.1, (cue.end + safeOffset) / safeSpeed));
       return `${idx + 1}\n${st} --> ${en}\n${cleanSubtitleDisplayText(cue.text)}\n`;
     })
     .join('\n');
@@ -2088,23 +2135,24 @@ function buildProClipperAssFile({
   const titleTiming = editConfig.titleTiming || (titlePos === 'hidden' ? 'hidden' : 'full'); // 'full' | 'hook3s' | 'hidden'
   const titleY = isVertical
     ? titlePos === 'near'
-      ? Math.round(height * 0.285)
+      ? Math.round(height * 0.27)
       : cropMode === 'fit'
-        ? Math.round(height * 0.205)
-        : Math.round(height * 0.155)
-    : Math.round(height * 0.14);
+        ? Math.round(height * 0.19)
+        : Math.round(height * 0.135)
+    : Math.round(height * 0.13);
 
-  const subPos = editConfig.subPosition || (subtitleStyle === 'podcast_clean' ? 'middle' : 'bottom'); // 'top' | 'middle' | 'bottom'
+  // Koordinat 1-to-1 sinkron dengan Live Preview Studio (bebas tabrakan judul, @handle, dan UI TikTok/Reels!)
+  const subPos = editConfig.subPosition || 'bottom'; // 'top' | 'middle' | 'bottom'
   const subY =
     subPos === 'top'
-      ? Math.round(height * (isVertical ? 0.27 : 0.2))
+      ? Math.round(height * (isVertical ? (cropMode === 'fit' ? 0.39 : 0.26) : 0.2))
       : subPos === 'middle'
-        ? Math.round(height * 0.56)
+        ? Math.round(height * (isVertical ? 0.51 : 0.5))
         : isVertical
           ? cropMode === 'fit'
-            ? Math.round(height * 0.725)
-            : Math.round(height * 0.75)
-          : Math.round(height * 0.84);
+            ? Math.round(height * 0.76)
+            : Math.round(height * 0.74)
+          : Math.round(height * 0.85);
 
   const highlightHexMap = {
     yellow: '&H0000E6FF&',
@@ -2150,10 +2198,10 @@ function buildProClipperAssFile({
     );
   }
 
-  // 2) Custom Creator Handle (mis. @windahclaus) tepat di bawah tepi frame video
+  // 2) Custom Creator Handle (mis. @windahclaus) — selalu tepat di bawah frame 16:9 (68%) agar bebas dari subtitle (76%)!
   const cleanHandle = stripEmoji(editConfig.creatorHandle || '').slice(0, 32);
   if (cleanHandle) {
-    const handleY = isVertical ? Math.round(height * 0.645) : Math.round(height * 0.92);
+    const handleY = isVertical ? (cropMode === 'fit' ? Math.round(height * 0.68) : Math.round(height * 0.06)) : Math.round(height * 0.93);
     events.push(
       `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},Handle,,0,0,0,,{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`
     );
@@ -2325,12 +2373,15 @@ export async function renderClipVideo({
     hasAudio = true;
   }
 
-  // Sesuaikan timestamp subtitle dengan kecepatan video agar 100% sinkron!
-  const speedSyncedSubs = (subtitles || []).map((s) => ({
-    ...s,
-    start: Math.round((Number(s.start || 0) / speed) * 100) / 100,
-    end: Math.round((Number(s.end || 0) / speed) * 100) / 100,
-  }));
+  // Sesuaikan timestamp subtitle dengan subOffsetSec + kecepatan video agar 100% sinkron!
+  const subOffsetSec = Math.max(-5, Math.min(5, Number(editConfig.subOffsetSec) || 0));
+  const speedSyncedSubs = (subtitles || [])
+    .map((s) => ({
+      ...s,
+      start: Math.max(0, Math.round(((Number(s.start || 0) + subOffsetSec) / speed) * 100) / 100),
+      end: Math.max(0.1, Math.round(((Number(s.end || 0) + subOffsetSec) / speed) * 100) / 100),
+    }))
+    .filter((s) => s.end > s.start + 0.08 && s.start < outDuration);
 
   const assContent = buildProClipperAssFile({
     subtitles: speedSyncedSubs,
@@ -2366,10 +2417,10 @@ export async function renderClipVideo({
   const cameraStyle = editConfig.cameraStyle || (enableZoom ? 'punch_zoom' : 'static');
   const motionZoomExpr = (tw, th) => {
     if (cameraStyle === 'ken_burns') {
-      return `,scale=w='trunc(iw*(1+0.12*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.12*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
+      return `,scale=w='trunc(iw*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
     }
     if (cameraStyle === 'punch_zoom' || enableZoom) {
-      return `,scale=w='trunc(iw*if(lt(mod(t,7),3.5),1,1.11)/2)*2':h='trunc(ih*if(lt(mod(t,7),3.5),1,1.11)/2)*2':eval=frame,crop=${tw}:${th}`;
+      return `,scale=w='trunc(iw*if(lt(mod(t,8),4),1,1.06)/2)*2':h='trunc(ih*if(lt(mod(t,8),4),1,1.06)/2)*2':eval=frame,crop=${tw}:${th}`;
     }
     return '';
   };
