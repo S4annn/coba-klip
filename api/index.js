@@ -11,6 +11,42 @@ function readRawBody(req) {
   });
 }
 
+function isUpstreamDeadOrTunnelError(upstream) {
+  const status = upstream.status;
+  const ct = String(upstream.headers.get('content-type') || '').toLowerCase();
+  const loc = String(upstream.headers.get('location') || '').toLowerCase();
+  const servedBy = String(upstream.headers.get('x-served-by') || '').toLowerCase();
+
+  // GitHub Codespaces port masih Private (redirect ke login GitHub)
+  if (status >= 300 && status < 400 && (loc.includes('github.com/login') || loc.includes('pf-signin') || loc.includes('signin'))) {
+    return 'private-port';
+  }
+  // GitHub Dev Tunnel / reverse proxy mati, tidur, atau port 3000 belum berjalan (404 kosong / 502 / 503 / 504 non-JSON)
+  if ((status === 404 || status === 502 || status === 503 || status === 504) && !ct.includes('application/json')) {
+    if (servedBy.includes('tunnel') || status !== 404 || !ct || ct.includes('text/html') || ct.includes('text/plain')) {
+      return `upstream-${status}`;
+    }
+  }
+  return null;
+}
+
+function fallbackToVercelApp(req, res, bodyBuf, reason) {
+  if (bodyBuf && bodyBuf.length > 0 && !req._body) {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.includes('application/json')) {
+      try {
+        req.body = JSON.parse(bodyBuf.toString('utf8'));
+        req._body = true;
+      } catch {
+        req.body = {};
+        req._body = true;
+      }
+    }
+  }
+  res.setHeader('X-CobaKlip-Fallback', reason || 'vercel-serverless');
+  return app(req, res);
+}
+
 export default async function handler(req, res) {
   // Jika BACKEND_URL tidak diset di Vercel, jalankan mode Vercel Serverless bawaan
   if (!BACKEND_URL) {
@@ -36,8 +72,12 @@ export default async function handler(req, res) {
           cookie: req.headers.cookie || '',
           authorization: req.headers.authorization || '',
         },
-        signal: AbortSignal.timeout(15000),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(12000),
       });
+      if (isUpstreamDeadOrTunnelError(checkRes)) {
+        return fallbackToVercelApp(req, res, null, 'backend-offline');
+      }
       if (!checkRes.ok) {
         const errTxt = await checkRes.text();
         res.statusCode = checkRes.status;
@@ -52,31 +92,36 @@ export default async function handler(req, res) {
         res.end();
         return;
       }
-    } catch (err) {
-      res.statusCode = 502;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: `Backend FFmpeg tidak terjangkau (${err.message}). Pastikan Codespace / server aktif.` }));
-      return;
+    } catch {
+      return fallbackToVercelApp(req, res, null, 'backend-unreachable');
     }
   }
 
   // 3) Proxy semua panggilan API JSON (/api/*) ke BACKEND_URL sambil menjaga cookie tetap first-party di domain Vercel!
+  const hasBody = !['GET', 'HEAD'].includes(String(req.method || 'GET').toUpperCase());
+  let bodyBuf;
   try {
     const fwdHeaders = {};
     for (const k of ['content-type', 'cookie', 'authorization', 'accept', 'accept-language']) {
       if (req.headers[k]) fwdHeaders[k] = req.headers[k];
     }
 
-    const hasBody = !['GET', 'HEAD'].includes(String(req.method || 'GET').toUpperCase());
-    const bodyBuf = hasBody ? await readRawBody(req) : undefined;
+    bodyBuf = hasBody ? await readRawBody(req) : undefined;
 
     const upstream = await fetch(`${BACKEND_URL}${reqPath}`, {
       method: req.method,
       headers: fwdHeaders,
       body: hasBody && bodyBuf?.length ? bodyBuf : undefined,
       redirect: 'manual',
-      signal: AbortSignal.timeout(58000),
+      signal: AbortSignal.timeout(55000),
     });
+
+    // Jika Codespace / server backend eksternal sedang tidur, mati (404/502/503), atau port masih Private (302 login),
+    // OTOMATIS fallback ke Vercel Serverless agar website tetap bisa login, analisa, preview, subtitle & auto-track!
+    const deadReason = isUpstreamDeadOrTunnelError(upstream);
+    if (deadReason) {
+      return fallbackToVercelApp(req, res, bodyBuf, deadReason);
+    }
 
     res.statusCode = upstream.status;
 
@@ -96,13 +141,7 @@ export default async function handler(req, res) {
 
     const outBuf = Buffer.from(await upstream.arrayBuffer());
     res.end(outBuf);
-  } catch (err) {
-    res.statusCode = 502;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(
-      JSON.stringify({
-        error: `Backend FFmpeg (${BACKEND_URL}) sedang tidur atau tidak terjangkau. Pastikan Codespace / server backend menyala.`,
-      })
-    );
+  } catch {
+    return fallbackToVercelApp(req, res, bodyBuf, 'backend-unreachable');
   }
 }
