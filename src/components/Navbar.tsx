@@ -89,8 +89,9 @@ export function Navbar() {
           {user && <UserMenu compact tone="light" />}
           <button
             onClick={() => setMobileOpen(!mobileOpen)}
-            className="rounded-md p-1.5 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-            aria-label="Menu"
+            className="grid h-11 w-11 place-items-center rounded-md text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
+            aria-label={mobileOpen ? 'Tutup menu' : 'Buka menu'}
+            aria-expanded={mobileOpen}
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -98,35 +99,52 @@ export function Navbar() {
       </div>
 
       {mobileOpen && (
-        <div className="border-t border-zinc-200 bg-[#EEF0F4] px-4 py-4 md:hidden">
-          <div className="flex flex-col gap-3 text-sm text-zinc-700">
-            <Link to="/" onClick={() => setMobileOpen(false)} className="py-1 font-medium">
-              Beranda
-            </Link>
-            <Link to="/harga" onClick={() => setMobileOpen(false)} className="py-1 font-medium">
-              Harga
-            </Link>
+        <div className="border-t border-zinc-200 bg-white px-4 py-3 md:hidden">
+          <div className="flex flex-col gap-1 text-[15px] text-zinc-800">
+            {isLanding ? (
+              <>
+                {[
+                  ['#cara-kerja', 'Cara kerja'],
+                  ['#studio', 'Studio'],
+                  ['#harga', 'Harga'],
+                  ['#faq', 'FAQ'],
+                ].map(([href, label]) => (
+                  <a key={href} href={href} onClick={() => setMobileOpen(false)} className="flex min-h-11 items-center font-medium">
+                    {label}
+                  </a>
+                ))}
+              </>
+            ) : (
+              <>
+                <Link to="/" onClick={() => setMobileOpen(false)} className="flex min-h-11 items-center font-medium">
+                  Beranda
+                </Link>
+                <Link to="/harga" onClick={() => setMobileOpen(false)} className="flex min-h-11 items-center font-medium">
+                  Harga
+                </Link>
+              </>
+            )}
             <div className="mt-2 flex flex-col gap-2 border-t border-zinc-200 pt-3">
               {user ? (
                 <>
                   <Link
                     to="/dashboard"
                     onClick={() => setMobileOpen(false)}
-                    className="rounded-lg bg-zinc-950 py-2 text-center text-xs font-medium text-white"
+                    className="flex min-h-11 items-center justify-center rounded-lg bg-zinc-950 text-sm font-medium text-white"
                   >
                     Dashboard Proyek
                   </Link>
                   <Link
                     to="/pengaturan"
                     onClick={() => setMobileOpen(false)}
-                    className="rounded-lg border border-zinc-200 bg-white py-2 text-center text-xs text-zinc-800"
+                    className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-200 bg-white text-sm text-zinc-800"
                   >
                     Pengaturan &amp; AI Key
                   </Link>
                   <button
                     type="button"
                     onClick={handleMobileLogout}
-                    className="flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 py-2 text-xs font-medium text-rose-700"
+                    className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 text-sm font-medium text-rose-700"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     Keluar
@@ -137,14 +155,14 @@ export function Navbar() {
                   <Link
                     to="/masuk"
                     onClick={() => setMobileOpen(false)}
-                    className="rounded-lg border border-zinc-200 bg-white py-2 text-center text-xs font-medium text-zinc-800"
+                    className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-800"
                   >
                     Masuk
                   </Link>
                   <Link
                     to="/daftar"
                     onClick={() => setMobileOpen(false)}
-                    className="rounded-lg bg-orange-600 py-2 text-center text-xs font-medium text-white"
+                    className="flex min-h-11 items-center justify-center rounded-lg bg-orange-600 text-sm font-semibold text-white"
                   >
                     Coba gratis
                   </Link>
