@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {
   IS_VERCEL,
   DB_MODE,
@@ -51,14 +52,68 @@ import {
 } from './media.js';
 
 import crypto from 'node:crypto';
+import archiver from 'archiver';
 import { rateLimit, securityHeaders, corsOptions, num, createJobQueue } from './security.js';
 import { midtransEnabled, createSnapTransaction, verifyMidtransSignature, mapMidtransStatus } from './payments.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
-const renderQueue = createJobQueue(Math.max(1, Number(process.env.RENDER_CONCURRENCY) || 1));
+// Jumlah render paralel: ikut RENDER_CONCURRENCY, atau otomatis dari jumlah inti CPU dan RAM.
+const AUTO_RENDER_CONCURRENCY = Math.max(
+  1,
+  Math.min(3, Math.floor(os.cpus().length / 2), Math.floor(os.totalmem() / (1.5 * 1024 ** 3)))
+);
+const renderQueue = createJobQueue(Math.max(1, Number(process.env.RENDER_CONCURRENCY) || AUTO_RENDER_CONCURRENCY));
 const rendersInFlight = new Set();
+/** Status render yang sedang berjalan: { stage, pct, startedAt, queuedAt } per clipId (hanya di memori). */
+const renderProgress = new Map();
+/** Urutan klip yang menunggu giliran render, untuk menampilkan posisi antrean. */
+const renderWaitOrder = [];
+
+function setRenderStage(clipId, stage, pct = null) {
+  const cur = renderProgress.get(clipId) || { queuedAt: Date.now() };
+  renderProgress.set(clipId, {
+    ...cur,
+    stage,
+    pct: pct === null ? (cur.stage === stage ? cur.pct ?? null : null) : Math.max(0, Math.min(100, Math.round(pct))),
+    startedAt: cur.startedAt || (stage !== 'queued' ? Date.now() : undefined),
+  });
+}
+
+function renderProgressFor(clipId) {
+  const p = renderProgress.get(clipId);
+  if (!p) return null;
+  const pos = renderWaitOrder.indexOf(clipId);
+  return {
+    stage: p.stage,
+    pct: p.pct ?? null,
+    queuePosition: pos >= 0 ? pos + 1 : 0,
+    elapsedSec: p.startedAt ? Math.round((Date.now() - p.startedAt) / 1000) : 0,
+  };
+}
+
+/** Ubah pesan teknis FFmpeg / yt-dlp menjadi penjelasan yang bisa ditindaklanjuti pengguna. */
+function friendlyRenderError(raw) {
+  const msg = String(raw || '');
+  if (/dibatasi YouTube|Sign in to confirm|not a bot|HTTP Error 403|429/i.test(msg)) {
+    return 'YouTube sedang menolak permintaan server untuk video ini. Coba lagi beberapa menit lagi, atau unggah file MP4-nya.';
+  }
+  if (/melewati batas waktu|timed out|timeout/i.test(msg)) {
+    return 'Render terlalu lama untuk server saat ini. Coba lagi, atau pendekkan durasi klip.';
+  }
+  if (/No space left/i.test(msg)) return 'Penyimpanan server penuh. Hubungi pengelola situs.';
+  if (/Cannot allocate memory|Killed|SIGKILL|out of memory/i.test(msg)) {
+    return 'Server kehabisan memori saat merender. Coba lagi sebentar lagi, atau pilih bingkai yang lebih sederhana.';
+  }
+  if (/moov atom|Invalid data found|could not find codec|Error opening input/i.test(msg)) {
+    return 'File video sumber rusak atau formatnya tidak didukung. Unggah ulang file MP4-nya.';
+  }
+  if (/tidak tersedia|not found|ENOENT/i.test(msg)) {
+    return 'Video sumber sudah tidak ada di server. Unggah ulang atau buat proyek baru dari link-nya.';
+  }
+  return msg.length > 160 ? 'Render gagal karena kesalahan di server. Coba lagi; kalau masih gagal, hubungi kami.' : msg || 'Render gagal.';
+}
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -89,7 +144,7 @@ app.use('/api', async (_req, _res, next) => {
 
 // Media static serving dengan dukungan Range Request (HTTP 206) untuk scrubbing video
 // Hanya file media yang boleh disajikan dari folder storage (cegah HTML/JS ter-upload dieksekusi browser)
-const MEDIA_EXT_RE = /\.(mp4|mov|webm|mkv|m4v|avi|jpg|jpeg|png|webp)$/i;
+const MEDIA_EXT_RE = /\.(mp4|mov|webm|mkv|m4v|avi|jpg|jpeg|png|webp|zip)$/i;
 function mediaOnly(req, res, next) {
   if (!MEDIA_EXT_RE.test(req.path)) return res.status(404).end();
   res.setHeader('Cache-Control', 'private, max-age=3600');
@@ -293,6 +348,14 @@ function parseClipRow(row) {
       mirror: Boolean(editConfig.mirror),
       fadeInOut: editConfig.fadeInOut !== false,
       voiceBoost: editConfig.voiceBoost !== false,
+      subsEdited: editConfig.subsEdited === true,
+      subsStale: editConfig.subsStale === true,
+      cutRanges: Array.isArray(editConfig.cutRanges)
+        ? editConfig.cutRanges
+            .map((r) => ({ start: Number(r?.start) || 0, end: Number(r?.end) || 0 }))
+            .filter((r) => r.end > r.start + 0.05)
+            .slice(0, 60)
+        : [],
     },
     score_breakdown: {
       hook: Number(scoreBreakdown.hook) || row.viral_score || 85,
@@ -1201,7 +1264,7 @@ app.post('/api/projects/upload', requireAuth, async (req, res) => {
             ? await transcribeWithGroqWhisper({
                 inputPath: videoPath,
                 groqApiKey: effectiveGroq,
-                language: 'id',
+                language: 'auto',
               })
             : await transcribeWithGeminiAudio({
                 inputPath: videoPath,
@@ -1774,11 +1837,41 @@ app.post('/api/clips/:clipId/generate-caption', requireAuth, async (req, res) =>
   res.json({ clip: parseClipRow(updated) });
 });
 
+/** Geser waktu subtitle mengikuti bagian yang dibuang pengguna, supaya .SRT cocok dengan MP4 hasil render. */
+function subtitlesAfterCuts(subtitles, cutRanges) {
+  const cuts = (Array.isArray(cutRanges) ? cutRanges : []).slice().sort((a, b) => a.start - b.start);
+  if (cuts.length === 0) return subtitles;
+  const map = (t) => {
+    let removed = 0;
+    for (const r of cuts) {
+      if (t <= r.start) break;
+      if (t < r.end) return r.start - removed;
+      removed += r.end - r.start;
+    }
+    return t - removed;
+  };
+  return subtitles
+    .map((sl) => ({ ...sl, start: map(Number(sl.start) || 0), end: map(Number(sl.end) || 0) }))
+    .filter((sl) => sl.end > sl.start + 0.08);
+}
+
+/** Isi .SRT sesuai MP4: null bila klip memakai fitur yang waktunya hanya diketahui saat render (hapus jeda / cuplikan). */
+function srtForClip(parsed) {
+  const cfg = parsed.edit_config || {};
+  if (cfg.removeSilence || cfg.hookTeaser?.enabled) return null;
+  const subs = subtitlesAfterCuts(parsed.subtitles || [], cfg.cutRanges);
+  if (subs.length === 0) return null;
+  return buildSrtContent(subs, cfg.speed || 1, cfg.subOffsetSec || 0);
+}
+
 app.get('/api/clips/:clipId/srt', requireAuth, async (req, res) => {
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   const parsed = parseClipRow(clip);
-  const srt = buildSrtContent(parsed.subtitles, parsed.edit_config.speed || 1, parsed.edit_config.subOffsetSec || 0);
+  const cfgS = parsed.edit_config || {};
+  const srt =
+    srtForClip(parsed) ??
+    buildSrtContent(subtitlesAfterCuts(parsed.subtitles, cfgS.cutRanges), cfgS.speed || 1, cfgS.subOffsetSec || 0);
   const safeName = parsed.title.replace(/[^a-zA-Z0-9-_ ]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'klip';
   res.setHeader('Content-Disposition', `attachment; filename="cobaklip-${safeName}.srt"`);
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -1914,7 +2007,7 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
           apiKey: geminiKey,
           startSec: clip.start_sec,
           endSec: clip.end_sec,
-          language: req.body?.language || 'id',
+          language: req.body?.language || 'auto',
         });
         let currentEditCfg = {};
         try {
@@ -1922,7 +2015,7 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
         } catch {
           currentEditCfg = {};
         }
-        const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0 };
+        const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, subsEdited: false, subsStale: false };
         await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
           JSON.stringify(sttRes.lines),
           JSON.stringify(nextEditCfg),
@@ -1986,7 +2079,7 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
             apiKey: geminiKey,
             startSec: clip.start_sec,
             endSec: clip.end_sec,
-            language: req.body?.language || 'id',
+            language: req.body?.language || 'auto',
           });
         } else {
           throw dlErr;
@@ -2005,7 +2098,7 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
             groqApiKey: groqKey,
             startSec: alreadySliced ? 0 : clip.start_sec,
             durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-            language: req.body?.language || 'id',
+            language: req.body?.language || 'auto',
           })
         : await transcribeWithGeminiAudio({
             inputPath,
@@ -2025,7 +2118,7 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
     } catch {
       currentEditCfg = {};
     }
-    const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, karaokeMode: Boolean(groqKey || currentEditCfg.karaokeMode) };
+    const nextEditCfg = { ...currentEditCfg, subOffsetSec: 0, subsEdited: false, subsStale: false, karaokeMode: Boolean(groqKey || currentEditCfg.karaokeMode) };
     await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
       JSON.stringify(sttRes.lines),
       JSON.stringify(nextEditCfg),
@@ -2045,6 +2138,13 @@ app.post('/api/clips/:clipId/whisper', requireAuth, async (req, res) => {
     }
   }
 });
+
+/** Tandai apakah subtitle klip sudah diubah pengguna (terjemahan/edit manual) supaya render tidak menimpanya. */
+function withSubsEdited(editConfigJson, value) {
+  let cfg = {};
+  try { cfg = JSON.parse(editConfigJson || '{}'); } catch { cfg = {}; }
+  return JSON.stringify({ ...cfg, subsEdited: value });
+}
 
 app.post('/api/clips/:clipId/translate', requireAuth, async (req, res) => {
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
@@ -2066,7 +2166,11 @@ app.post('/api/clips/:clipId/translate', requireAuth, async (req, res) => {
       apiKey: effectiveKey,
       provider: req.user.ai_provider || 'gemini',
     });
-    await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(translated), clip.id]);
+    await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
+      JSON.stringify(translated),
+      withSubsEdited(clip.edit_config_json, true),
+      clip.id,
+    ]);
     const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
     res.json({ clip: parseClipRow(updated) });
   } catch (err) {
@@ -2096,7 +2200,11 @@ app.post('/api/clips/:clipId/polish-subtitles', requireAuth, async (req, res) =>
     apiKey: effectiveKey,
     provider: req.user.ai_provider || 'gemini',
   });
-  await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(polished), clip.id]);
+  await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
+    JSON.stringify(polished),
+    withSubsEdited(clip.edit_config_json, true),
+    clip.id,
+  ]);
   const updated = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
   res.json({ clip: parseClipRow(updated) });
 });
@@ -2272,6 +2380,8 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
 
   rendersInFlight.add(clip.id);
   await dbRun("UPDATE clips SET status = 'rendering', error_message = NULL WHERE id = ?", [clip.id]);
+  renderProgress.set(clip.id, { stage: 'queued', pct: null, queuedAt: Date.now() });
+  renderWaitOrder.push(clip.id);
 
   // Render berjalan di latar belakang (default) agar tidak terpotong batas waktu proxy Vercel (~55 dtk).
   // Klien memantau status lewat GET /api/clips/:clipId. Pakai ?wait=1 untuk menunggu sampai selesai.
@@ -2279,15 +2389,22 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
   const reply = (code, body) => {
     if (waitMode && !res.headersSent) res.status(code).json(body);
   };
+  const leaveWaitList = () => {
+    const i = renderWaitOrder.indexOf(clip.id);
+    if (i >= 0) renderWaitOrder.splice(i, 1);
+  };
 
   const runJob = async () => {
     let tempSlicePath = null;
     try {
       await renderQueue.run(async () => {
+      leaveWaitList();
+      setRenderStage(clip.id, 'preparing');
       let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
       let alreadySliced = false;
 
       if (!inputPath && project.source_type === 'youtube' && project.source_url) {
+        setRenderStage(clip.id, 'downloading');
         tempSlicePath = path.join(UPLOADS_DIR, `slice_${clip.id}_${Date.now()}.mp4`);
         const sliced = await downloadYoutubeSlice(
           project.source_url,
@@ -2318,46 +2435,56 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         editConfig = {};
       }
 
-      // AUTO-TRANSKRIP & AUTO-SINKRON SEBELUM RENDER:
-      // Jika subtitle masih kosong ATAU masih hasil analisa kasar (gem_sub_*), otomatis jalankan
-      // Groq Whisper / Acoustic VAD Sync pada audio MP4 potongan sebelum dibakar ke video agar 100% sinkron!
+      // TRANSKRIP AKURAT SEBELUM RENDER
+      // Subtitle dari caption YouTube atau analisa AI sering meleset waktunya atau beda teks dengan ucapan.
+      // Bila ada kunci Groq (gratis), dengarkan audio potongan yang benar-benar dirender lalu buat ulang
+      // subtitle per kata. Subtitle yang sudah diedit manual oleh pengguna tidak ditimpa.
+      const groqKey =
+        req.user.groq_api_key ||
+        (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
+        process.env.GROQ_API_KEY ||
+        '';
+      const geminiKey =
+        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
+          ? req.user.ai_api_key
+          : '') ||
+        process.env.GEMINI_API_KEY ||
+        '';
+      const subsWordAccurate = subtitles.length > 0 && subtitles.every((s) => String(s?.id || '').startsWith('wh_'));
       const hasOnlyCoarseSubs =
         subtitles.length > 0 && subtitles.every((s) => String(s?.id || '').startsWith('gem_sub_'));
-      if (clip.subtitle_style !== 'none' && (subtitles.length === 0 || hasOnlyCoarseSubs)) {
-        const groqKey =
-          req.user.groq_api_key ||
-          (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
-          process.env.GROQ_API_KEY ||
-          '';
-        const geminiKey =
-          (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
-            ? req.user.ai_api_key
-            : '') ||
-          process.env.GEMINI_API_KEY ||
-          '';
-        if (groqKey || geminiKey) {
-          try {
-            const autoStt = groqKey
-              ? await transcribeWithGroqWhisper({
-                  inputPath,
-                  groqApiKey: groqKey,
-                  startSec: alreadySliced ? 0 : clip.start_sec,
-                  durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-                  language: 'id',
-                })
-              : await transcribeWithGeminiAudio({
-                  inputPath,
-                  apiKey: geminiKey,
-                  startSec: alreadySliced ? 0 : clip.start_sec,
-                  durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-                });
-            if (autoStt.lines.length > 0) {
-              subtitles = autoStt.lines;
-              await dbRun('UPDATE clips SET subtitles_json = ? WHERE id = ?', [JSON.stringify(subtitles), clip.id]);
-            }
-          } catch (autoErr) {
-            console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
+      const userEditedSubs = editConfig.subsEdited === true;
+      const wantGroq = Boolean(groqKey) && (!subsWordAccurate || editConfig.subsStale === true) && !userEditedSubs;
+      const wantGemini = !groqKey && Boolean(geminiKey) && !userEditedSubs && (subtitles.length === 0 || hasOnlyCoarseSubs);
+      if (clip.subtitle_style !== 'none' && (wantGroq || wantGemini)) {
+        setRenderStage(clip.id, 'transcribing');
+        try {
+          const autoStt = wantGroq
+            ? await transcribeWithGroqWhisper({
+                inputPath,
+                groqApiKey: groqKey,
+                startSec: alreadySliced ? 0 : clip.start_sec,
+                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+                language: 'auto',
+              })
+            : await transcribeWithGeminiAudio({
+                inputPath,
+                apiKey: geminiKey,
+                startSec: alreadySliced ? 0 : clip.start_sec,
+                durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+              });
+          if (autoStt.lines.length > 0) {
+            subtitles = autoStt.lines;
+            // Offset manual dibuat untuk subtitle lama; subtitle baru sudah pas dengan audio.
+            editConfig = { ...editConfig, subOffsetSec: 0, subsStale: false };
+            await dbRun('UPDATE clips SET subtitles_json = ?, edit_config_json = ? WHERE id = ?', [
+              JSON.stringify(subtitles),
+              JSON.stringify(editConfig),
+              clip.id,
+            ]);
           }
+        } catch (autoErr) {
+          console.warn('[CobaKlip Auto-STT on Render skipped]:', autoErr.message);
         }
       }
 
@@ -2368,34 +2495,29 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
       if (
         editConfig.cameraStyle === 'auto_track' &&
         isSingleCrop &&
-        (!Array.isArray(editConfig.cameraKeyframes) || editConfig.cameraKeyframes.length === 0)
+        (!Array.isArray(editConfig.cameraKeyframes) || editConfig.cameraKeyframes.length === 0) &&
+        geminiKey
       ) {
-        const geminiKey =
-          (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
-            ? req.user.ai_api_key
-            : '') ||
-          process.env.GEMINI_API_KEY ||
-          '';
-        if (geminiKey) {
-          try {
-            const trackRes = await detectActiveSpeakerKeyframes({
-              inputPath,
-              startSec: alreadySliced ? 0 : clip.start_sec,
-              durationSec: Math.max(2, clip.end_sec - clip.start_sec),
-              alreadySliced,
-              subtitles,
-              apiKey: geminiKey,
-            });
-            if (trackRes.keyframes?.length > 0) {
-              editConfig = { ...editConfig, cameraKeyframes: trackRes.keyframes };
-              await dbRun('UPDATE clips SET edit_config_json = ? WHERE id = ?', [JSON.stringify(editConfig), clip.id]);
-            }
-          } catch (trkErr) {
-            console.warn('[CobaKlip Auto-Track on Render skipped]:', trkErr.message);
+        setRenderStage(clip.id, 'tracking');
+        try {
+          const trackRes = await detectActiveSpeakerKeyframes({
+            inputPath,
+            startSec: alreadySliced ? 0 : clip.start_sec,
+            durationSec: Math.max(2, clip.end_sec - clip.start_sec),
+            alreadySliced,
+            subtitles,
+            apiKey: geminiKey,
+          });
+          if (trackRes.keyframes?.length > 0) {
+            editConfig = { ...editConfig, cameraKeyframes: trackRes.keyframes };
+            await dbRun('UPDATE clips SET edit_config_json = ? WHERE id = ?', [JSON.stringify(editConfig), clip.id]);
           }
+        } catch (trkErr) {
+          console.warn('[CobaKlip Auto-Track on Render skipped]:', trkErr.message);
         }
       }
 
+      setRenderStage(clip.id, 'encoding', 0);
       await renderClipVideo({
         clipId: clip.id,
         inputPath,
@@ -2411,6 +2533,7 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         editConfig,
         watermark: plan.watermark,
         alreadySliced,
+        onProgress: (pct) => setRenderStage(clip.id, 'encoding', pct),
       });
       }); // akhir antrean render
 
@@ -2426,6 +2549,11 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         const oldPath = path.join(RENDERS_DIR, clip.output_filename);
         if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
       }
+      // Cover lama tidak lagi cocok dengan hasil render baru
+      const oldCover = path.join(RENDERS_DIR, `${clip.id}_cover.jpg`);
+      if (fs.existsSync(oldCover)) {
+        try { fs.unlinkSync(oldCover); } catch { /* ignore */ }
+      }
 
       await dbRun("UPDATE clips SET status = 'rendered', output_filename = ?, error_message = NULL WHERE id = ?", [
         outputFilename,
@@ -2440,6 +2568,7 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         creditCostMinutes,
       });
     } catch (err) {
+      leaveWaitList();
       if (tempSlicePath && fs.existsSync(tempSlicePath)) {
         try {
           fs.unlinkSync(tempSlicePath);
@@ -2452,14 +2581,16 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
         creditCostMinutes,
         req.user.id,
       ]);
+      const friendly = `${friendlyRenderError(err.message)} Kredit ${creditCostMinutes} menit sudah dikembalikan.`;
       await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
-        String(err.message || 'Render gagal').slice(0, 300),
+        friendly.slice(0, 300),
         clip.id,
       ]);
       console.error('[CobaKlip Render] gagal', clip.id, err.message);
-      reply(500, { error: `Gagal merender klip: ${err.message}` });
+      reply(500, { error: friendly });
     } finally {
       rendersInFlight.delete(clip.id);
+      renderProgress.delete(clip.id);
     }
   };
 
@@ -2469,14 +2600,20 @@ app.post('/api/clips/:clipId/render', requireAuth, async (req, res) => {
   }
   runJob().catch((e) => console.error('[CobaKlip Render] job error', e));
   const queuedClip = await dbGet('SELECT * FROM clips WHERE id = ?', [clip.id]);
-  res.status(202).json({ queued: true, clip: parseClipRow(queuedClip), creditCostMinutes, queueAhead: renderQueue.pending });
+  res.status(202).json({
+    queued: true,
+    clip: parseClipRow(queuedClip),
+    creditCostMinutes,
+    queueAhead: renderQueue.pending,
+    progress: renderProgressFor(clip.id),
+  });
 });
 
 app.get('/api/clips/:clipId', requireAuth, async (req, res) => {
   const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
   if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
   const fresh = await getUserBySessionToken(req.sessionToken);
-  res.json({ clip: parseClipRow(clip), user: await formatUserResponse(fresh) });
+  res.json({ clip: parseClipRow(clip), user: await formatUserResponse(fresh), progress: renderProgressFor(clip.id) });
 });
 
 app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
@@ -2497,6 +2634,175 @@ app.get('/api/clips/:clipId/download', requireAuth, async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="cobaklip-${safeName}.mp4"`);
   res.setHeader('Content-Type', 'video/mp4');
   res.sendFile(clip.output_filename, { root: RENDERS_DIR, dotfiles: 'allow' });
+});
+
+function safeFileStem(title, fallback = 'klip') {
+  return (
+    String(title || '')
+      .normalize('NFKD')
+      .replace(/[^a-zA-Z0-9-_ ]/g, '')
+      .trim()
+      .replace(/\s+/g, '-')
+      .toLowerCase()
+      .slice(0, 60) || fallback
+  );
+}
+
+// Cover/thumbnail dari MP4 hasil render (dibuat sekali, lalu dipakai ulang sampai klip dirender lagi)
+app.get('/api/clips/:clipId/cover', requireAuth, async (req, res) => {
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip || !clip.output_filename) return res.status(404).json({ error: 'Render klip ini dulu untuk membuat cover.' });
+  const videoPath = path.join(RENDERS_DIR, clip.output_filename);
+  if (!fs.existsSync(videoPath)) return res.status(404).json({ error: 'File render tidak ditemukan di server.' });
+  const coverName = `${clip.id}_cover.jpg`;
+  const coverPath = path.join(RENDERS_DIR, coverName);
+  try {
+    if (!fs.existsSync(coverPath)) {
+      const dur = Math.max(1, clip.end_sec - clip.start_sec);
+      await generateThumbnail(videoPath, coverPath, Math.min(dur * 0.3, 6));
+    }
+    const name = `cobaklip-${safeFileStem(clip.title)}-cover.jpg`;
+    res.json({ url: `/media/renders/${coverName}?download=${encodeURIComponent(name)}`, previewUrl: `/media/renders/${coverName}` });
+  } catch (err) {
+    res.status(500).json({ error: 'Gagal membuat cover dari video.' });
+  }
+});
+
+// Unduh semua klip yang sudah dirender + subtitle .SRT + caption dalam satu file ZIP
+app.post('/api/projects/:id/zip', requireAuth, async (req, res) => {
+  const project = await dbGet('SELECT * FROM projects WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!project) return res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+  const rows = await dbAll(
+    "SELECT * FROM clips WHERE project_id = ? AND user_id = ? AND status = 'rendered' AND output_filename IS NOT NULL AND output_filename != '' ORDER BY start_sec ASC",
+    [project.id, req.user.id]
+  );
+  const clipsOk = rows.filter((r) => fs.existsSync(path.join(RENDERS_DIR, r.output_filename)));
+  if (clipsOk.length === 0) return res.status(400).json({ error: 'Belum ada klip yang selesai dirender.' });
+
+  // Bersihkan ZIP lama proyek ini
+  for (const f of fs.readdirSync(RENDERS_DIR)) {
+    if (f.startsWith(`zip_${project.id}_`)) {
+      try { fs.unlinkSync(path.join(RENDERS_DIR, f)); } catch { /* ignore */ }
+    }
+  }
+  const zipName = `zip_${project.id}_${crypto.randomBytes(6).toString('hex')}.zip`;
+  const zipPath = path.join(RENDERS_DIR, zipName);
+  try {
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(zipPath);
+      const archive = archiver('zip', { store: true }); // MP4 sudah terkompresi
+      out.on('close', resolve);
+      archive.on('error', reject);
+      archive.pipe(out);
+      const used = new Set();
+      clipsOk.forEach((row, i) => {
+        const clip = parseClipRow(row);
+        let stem = `${String(i + 1).padStart(2, '0')}-${safeFileStem(clip.title)}`;
+        while (used.has(stem)) stem += '-b';
+        used.add(stem);
+        archive.file(path.join(RENDERS_DIR, row.output_filename), { name: `${stem}.mp4` });
+        const srt = srtForClip(clip);
+        if (srt) archive.append(srt, { name: `${stem}.srt` });
+        const caption = String(clip.social_caption || '').trim() || String(clip.title || '').trim();
+        if (caption) archive.append(`${caption}\n`, { name: `${stem}-caption.txt` });
+      });
+      archive.finalize();
+    });
+    const dlName = `cobaklip-${safeFileStem(project.title, 'proyek')}.zip`;
+    // ZIP dihapus otomatis setelah 2 jam
+    setTimeout(() => {
+      try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch { /* ignore */ }
+    }, 2 * 60 * 60 * 1000).unref?.();
+    res.json({ url: `/media/renders/${zipName}?download=${encodeURIComponent(dlName)}`, count: clipsOk.length });
+  } catch (err) {
+    try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch { /* ignore */ }
+    res.status(500).json({ error: 'Gagal membuat file ZIP.' });
+  }
+});
+
+// Pratinjau cepat 5 detik resolusi rendah (gratis, tidak memakai kredit) untuk mengecek hasil sebelum render penuh
+const previewsInFlight = new Set();
+app.post('/api/clips/:clipId/preview', requireAuth, async (req, res) => {
+  if (IS_VERCEL) return res.status(501).json({ error: 'Pratinjau render butuh server dengan FFmpeg.' });
+  const clip = await dbGet('SELECT * FROM clips WHERE id = ? AND user_id = ?', [req.params.clipId, req.user.id]);
+  if (!clip) return res.status(404).json({ error: 'Klip tidak ditemukan.' });
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [clip.project_id]);
+  if (!project) return res.status(404).json({ error: 'Video sumber proyek tidak ditemukan.' });
+  if (previewsInFlight.has(req.user.id)) {
+    return res.status(429).json({ error: 'Pratinjau sebelumnya masih dibuat. Tunggu sebentar.' });
+  }
+  const clipDur = Math.max(1, clip.end_sec - clip.start_sec);
+  const relStart = Math.max(0, Math.min(clipDur - 1, num(req.body?.offsetSec, 0)));
+  const previewDur = Math.min(5, clipDur - relStart);
+  const absStart = clip.start_sec + relStart;
+
+  let subtitles = [];
+  let editConfig = {};
+  try { subtitles = JSON.parse(clip.subtitles_json || '[]'); } catch { subtitles = []; }
+  try { editConfig = JSON.parse(clip.edit_config_json || '{}'); } catch { editConfig = {}; }
+  // Geser subtitle ke awal potongan pratinjau
+  const shift = (t) => Math.round((Number(t) - relStart) * 100) / 100;
+  const previewSubs = subtitles
+    .filter((sl) => sl.end > relStart && sl.start < relStart + previewDur)
+    .map((sl) => ({
+      ...sl,
+      start: Math.max(0, shift(sl.start)),
+      end: shift(sl.end),
+      words: Array.isArray(sl.words) ? sl.words.map((wd) => ({ ...wd, start: Math.max(0, shift(wd.start)), end: shift(wd.end) })) : undefined,
+    }));
+  // Fitur yang mengubah urutan waktu tidak ikut di pratinjau singkat
+  const previewCfg = { ...editConfig, removeSilence: false, cutRanges: [], hookTeaser: { ...(editConfig.hookTeaser || {}), enabled: false }, cameraKeyframes: [] };
+
+  previewsInFlight.add(req.user.id);
+  let tempSlicePath = null;
+  const outName = `preview_${clip.id}_${crypto.randomBytes(4).toString('hex')}.mp4`;
+  const outPath = path.join(RENDERS_DIR, outName);
+  try {
+    for (const f of fs.readdirSync(RENDERS_DIR)) {
+      if (f.startsWith(`preview_${clip.id}_`)) {
+        try { fs.unlinkSync(path.join(RENDERS_DIR, f)); } catch { /* ignore */ }
+      }
+    }
+    await renderQueue.run(async () => {
+      let inputPath = project.video_filename ? path.join(UPLOADS_DIR, project.video_filename) : null;
+      let alreadySliced = false;
+      if (!inputPath && project.source_type === 'youtube' && project.source_url) {
+        tempSlicePath = path.join(UPLOADS_DIR, `pv_${clip.id}_${Date.now()}.mp4`);
+        const sliced = await downloadYoutubeSlice(project.source_url, tempSlicePath, absStart, absStart + previewDur, req.user.yt_cookies || '');
+        inputPath = sliced.outPath;
+        alreadySliced = sliced.alreadySliced;
+      }
+      if (!inputPath || !fs.existsSync(inputPath)) throw new Error('Berkas video sumber tidak tersedia.');
+      await renderClipVideo({
+        clipId: `${clip.id}_pv`,
+        inputPath,
+        outputPath: outPath,
+        startSec: alreadySliced ? 0 : absStart,
+        endSec: (alreadySliced ? 0 : absStart) + previewDur,
+        aspectRatio: clip.aspect_ratio,
+        cropMode: clip.crop_mode,
+        subtitleStyle: clip.subtitle_style,
+        subtitles: previewSubs,
+        hookText: clip.hook_text,
+        enableZoom: Boolean(clip.enable_zoom),
+        editConfig: previewCfg,
+        watermark: false,
+        alreadySliced,
+        previewLowRes: true,
+      });
+    });
+    setTimeout(() => {
+      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch { /* ignore */ }
+    }, 30 * 60 * 1000).unref?.();
+    res.json({ url: `/media/renders/${outName}`, offsetSec: relStart, durationSec: previewDur });
+  } catch (err) {
+    res.status(500).json({ error: friendlyRenderError(err.message) });
+  } finally {
+    previewsInFlight.delete(req.user.id);
+    if (tempSlicePath && fs.existsSync(tempSlicePath)) {
+      try { fs.unlinkSync(tempSlicePath); } catch { /* ignore */ }
+    }
+  }
 });
 
 app.use('/api', (_req, res) => {
@@ -2540,9 +2846,16 @@ if (!IS_VERCEL) {
   ensureDbReady()
     .then(async () => {
       // Render yang terputus karena server restart ditandai gagal agar tidak "berputar" selamanya
-      await dbRun(
-        "UPDATE clips SET status = 'failed', error_message = 'Server dimulai ulang saat render. Klik Ekspor MP4 lagi.' WHERE status = 'rendering'"
-      );
+      // Kredit yang sudah dipesan untuk render itu dikembalikan.
+      const stuck = await dbAll("SELECT id, user_id, start_sec, end_sec FROM clips WHERE status = 'rendering'");
+      for (const c of stuck) {
+        const cost = Math.max(0.2, Math.round((Math.max(1, c.end_sec - c.start_sec) / 60) * 10) / 10);
+        await dbRun('UPDATE users SET credits_used = MAX(0, ROUND(credits_used - ?, 2)) WHERE id = ?', [cost, c.user_id]);
+        await dbRun("UPDATE clips SET status = 'failed', error_message = ? WHERE id = ?", [
+          `Server dimulai ulang saat render. Kredit ${cost} menit sudah dikembalikan. Klik Ekspor MP4 lagi.`,
+          c.id,
+        ]);
+      }
       app.listen(PORT, '0.0.0.0', () => {
         console.log(`[CobaKlip] Server berjalan di http://localhost:${PORT} (DB: ${DB_MODE})`);
       });

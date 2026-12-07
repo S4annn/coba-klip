@@ -63,7 +63,7 @@ async function fetchGeminiUrl(fullUrl, init) {
   return resp;
 }
 
-function runProcess(bin, args, { timeoutMs = 300000 } = {}) {
+function runProcess(bin, args, { timeoutMs = 300000, onStdout = null } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { windowsHide: true });
     let stdout = '';
@@ -74,7 +74,13 @@ function runProcess(bin, args, { timeoutMs = 300000 } = {}) {
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
+      const txt = chunk.toString();
+      if (onStdout) {
+        try { onStdout(txt); } catch { /* abaikan */ }
+        if (stdout.length < 20000) stdout += txt;
+      } else {
+        stdout += txt;
+      }
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
@@ -222,7 +228,7 @@ export function normalizeTimelineCues(rawCues) {
   return clean;
 }
 
-function parseJson3Captions(json3Data) {
+export function parseJson3Captions(json3Data) {
   const cues = [];
   const events = json3Data?.events || [];
   for (const ev of events) {
@@ -253,6 +259,29 @@ function parseJson3Captions(json3Data) {
 
     if (timedTokens.length === 0) continue;
     const evEnd = (ev.tStartMs + (ev.dDurationMs || 2400)) / 1000;
+
+    // Caption manual (atau segmen ASR panjang) memberi satu timestamp untuk banyak kata.
+    // Sebar kata-kata itu secara proporsional panjang hurufnya sampai timestamp berikutnya,
+    // supaya karaoke & potongan 3-4 kata muncul tepat saat diucapkan, bukan bersamaan.
+    {
+      let gi = 0;
+      while (gi < timedTokens.length) {
+        let gj = gi;
+        while (gj + 1 < timedTokens.length && Math.abs(timedTokens[gj + 1].t - timedTokens[gi].t) < 0.001) gj++;
+        const words = timedTokens.slice(gi, gj + 1).filter((tk) => tk.word);
+        if (words.length > 1) {
+          const nextT = gj + 1 < timedTokens.length ? timedTokens[gj + 1].t : evEnd;
+          const span = Math.max(0.2 * words.length, Math.min(nextT, evEnd) - timedTokens[gi].t);
+          const totalChars = words.reduce((a, tk) => a + Math.max(2, tk.word.length), 0);
+          let acc = timedTokens[gi].t;
+          for (const tk of words) {
+            tk.t = acc;
+            acc += (span * Math.max(2, tk.word.length)) / totalChars;
+          }
+        }
+        gi = gj + 1;
+      }
+    }
 
     // Hitung start/end per kata secara ketat (hindari teks menggantung di jeda diam!)
     const wordObjs = [];
@@ -354,45 +383,61 @@ function parseVttCaptions(vttText) {
   return normalizeTimelineCues(cues);
 }
 
-async function fetchTranscriptFromYtDlpInfo(info) {
-  const pools = [info?.subtitles, info?.automatic_captions].filter(Boolean);
-
-  for (const pool of pools) {
-    const allKeys = Object.keys(pool);
-    const orderedKeys = [
-      ...allKeys.filter((k) => /^id(-|$)/i.test(k) || /^in(-|$)/i.test(k)),
-      ...allKeys.filter((k) => /^en(-|$)/i.test(k)),
-      ...allKeys.filter((k) => !/^(id|in|en)(-|$)/i.test(k)),
-    ];
-
-    for (const lang of orderedKeys.slice(0, 8)) {
-      const tracks = pool[lang];
-      if (!Array.isArray(tracks)) continue;
-
+/**
+ * Urutkan trek caption: utamakan bahasa ASLI video (bukan terjemahan mesin YouTube).
+ * Terjemahan otomatis (URL berisi tlang=) membuat teks subtitle berbeda dari yang diucapkan.
+ */
+export function rankCaptionTracks(info) {
+  const baseLang = String(info?.language || '').toLowerCase().split('-')[0];
+  const out = [];
+  const push = (pool, isAuto) => {
+    if (!pool) return;
+    for (const [lang, tracks] of Object.entries(pool)) {
+      if (!Array.isArray(tracks) || /live_chat/i.test(lang)) continue;
+      const lc = lang.toLowerCase();
       const json3 = tracks.find((t) => t.ext === 'json3' && t.url);
-      if (json3) {
-        try {
-          const resp = await fetch(json3.url, { signal: AbortSignal.timeout(9000) });
-          if (resp.ok) {
-            const parsed = parseJson3Captions(await resp.json());
-            if (parsed.length > 0) return parsed;
-          }
-        } catch {
-          // continue
-        }
-      }
-
       const vtt = tracks.find((t) => t.ext === 'vtt' && t.url);
-      if (vtt) {
-        try {
-          const resp = await fetch(vtt.url, { signal: AbortSignal.timeout(9000) });
-          if (resp.ok) {
-            const parsed = parseVttCaptions(await resp.text());
-            if (parsed.length > 0) return parsed;
-          }
-        } catch {
-          // continue
+      const anyUrl = (json3 || vtt)?.url || '';
+      const translated = /[?&]tlang=/.test(anyUrl);
+      if (isAuto && translated && !lc.endsWith('-orig')) continue; // terjemahan mesin: lewati
+      const base = lc.replace(/-orig$/, '').split('-')[0];
+      let score = 50;
+      if (baseLang && base === baseLang) score -= 30;
+      if (lc.endsWith('-orig')) score -= 20;
+      if (!isAuto) score -= 25; // subtitle buatan manusia lebih akurat teksnya
+      if (base === 'id' || base === 'in') score -= 4;
+      else if (base === 'en') score -= 2;
+      if (translated) score += 40;
+      out.push({ lang, json3, vtt, score });
+    }
+  };
+  push(info?.subtitles, false);
+  push(info?.automatic_captions, true);
+  return out.sort((a, b) => a.score - b.score);
+}
+
+async function fetchTranscriptFromYtDlpInfo(info) {
+  for (const tr of rankCaptionTracks(info).slice(0, 6)) {
+    if (tr.json3) {
+      try {
+        const resp = await fetch(tr.json3.url, { signal: AbortSignal.timeout(9000) });
+        if (resp.ok) {
+          const parsed = parseJson3Captions(await resp.json());
+          if (parsed.length > 0) return parsed;
         }
+      } catch {
+        // continue
+      }
+    }
+    if (tr.vtt) {
+      try {
+        const resp = await fetch(tr.vtt.url, { signal: AbortSignal.timeout(9000) });
+        if (resp.ok) {
+          const parsed = parseVttCaptions(await resp.text());
+          if (parsed.length > 0) return parsed;
+        }
+      } catch {
+        // continue
       }
     }
   }
@@ -474,11 +519,16 @@ async function fetchYoutubeViaInnerTube(videoId) {
 
     const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
     if (tracks.length > 0) {
-      const langOrder = ['id', 'in', 'en', 'en-US', 'en-GB'];
+      // Trek di playerCaptionsTracklist selalu trek asli (bukan terjemahan). Utamakan buatan manusia,
+      // lalu ASR; bahasa Indonesia/Inggris didahulukan bila ada beberapa.
+      const langRank = (code) => {
+        const b = String(code || '').toLowerCase().split('-')[0];
+        return b === 'id' || b === 'in' ? 0 : b === 'en' ? 1 : 2;
+      };
       const sorted = [...tracks].sort((a, b) => {
-        const ai = langOrder.indexOf(a.languageCode || '');
-        const bi = langOrder.indexOf(b.languageCode || '');
-        return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+        const ka = (a.kind === 'asr' ? 10 : 0) + langRank(a.languageCode);
+        const kb = (b.kind === 'asr' ? 10 : 0) + langRank(b.languageCode);
+        return ka - kb;
       });
       for (const tr of sorted.slice(0, 2)) {
         if (!tr?.baseUrl) continue;
@@ -758,12 +808,30 @@ export async function downloadYoutubeSlice(url, outPath, startSec, endSec, cooki
  * Groq Whisper Large V3 Turbo (Word-Level Speech-to-Text):
  * Mengekstrak audio 16kHz mono lalu mentranskrip dengan timestamp akurat hingga milidetik per kata!
  */
-export async function transcribeWithGroqWhisper({
+/**
+ * Whisper sering mengira bahasa Indonesia sebagai Melayu. Deteksi otomatis dulu,
+ * lalu ulangi dengan 'id' bila hasilnya Melayu, supaya ejaan sesuai yang diucapkan.
+ */
+export async function transcribeWithGroqWhisper(opts) {
+  const lang = String(opts?.language || 'auto').toLowerCase();
+  const first = await transcribeWithGroqWhisperOnce({ ...opts, language: lang });
+  const detected = String(first.language || '').toLowerCase();
+  if (lang === 'auto' && (detected === 'malay' || detected === 'ms')) {
+    try {
+      return await transcribeWithGroqWhisperOnce({ ...opts, language: 'id' });
+    } catch {
+      return first;
+    }
+  }
+  return first;
+}
+
+async function transcribeWithGroqWhisperOnce({
   inputPath,
   groqApiKey,
   startSec = 0,
   durationSec = 0,
-  language = 'id',
+  language = 'auto',
 }) {
   const key = String(groqApiKey || process.env.GROQ_API_KEY || '').trim();
   if (!key) {
@@ -3742,90 +3810,95 @@ function getColorFilterExpr(preset) {
   }
 }
 
-async function buildMagicCutSource({ inputPath, startSec, durationSec, alreadySliced, hasAudio }) {
-  if (!hasAudio || durationSec < 5) return null;
-  const detectArgs = ['-y'];
-  if (!alreadySliced) detectArgs.push('-ss', String(startSec), '-t', String(durationSec));
-  else detectArgs.push('-t', String(durationSec));
-  detectArgs.push('-i', inputPath, '-af', 'silencedetect=noise=-32dB:d=0.65', '-f', 'null', '-');
+/**
+ * Membuat sumber baru yang bagian-bagiannya sudah dibuang:
+ * - jeda hening (bila removeSilence)
+ * - rentang yang dipilih pengguna lewat transkrip (cutRanges, detik relatif terhadap awal klip)
+ * Mengembalikan mapTime() untuk memetakan waktu lama -> waktu baru (subtitle & keyframe ikut bergeser).
+ */
+async function buildMagicCutSource({ inputPath, startSec, durationSec, alreadySliced, hasAudio, removeSilence = true, cutRanges = [] }) {
+  if (durationSec < 2) return null;
+  const removals = [];
 
-  const { stderr } = await runProcess(FFMPEG_BIN, detectArgs, { timeoutMs: 45000 });
-  const silStarts = [...stderr.matchAll(/silence_start:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
-  const silEnds = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
-  if (silStarts.length === 0) return null;
+  if (removeSilence && hasAudio && durationSec >= 5) {
+    const detectArgs = ['-y'];
+    if (!alreadySliced) detectArgs.push('-ss', String(startSec), '-t', String(durationSec));
+    else detectArgs.push('-t', String(durationSec));
+    detectArgs.push('-i', inputPath, '-vn', '-af', 'silencedetect=noise=-32dB:d=0.65', '-f', 'null', '-');
+    const { stderr } = await runProcess(FFMPEG_BIN, detectArgs, { timeoutMs: 60000 });
+    const silStarts = [...stderr.matchAll(/silence_start:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+    const silEnds = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => parseFloat(m[1]));
+    const pad = 0.12;
+    for (let i = 0; i < silStarts.length; i++) {
+      const sStart = Math.max(0, silStarts[i] + pad);
+      const sEnd = Math.min(durationSec, (silEnds[i] ?? durationSec) - pad);
+      if (sEnd - sStart > 0.3) removals.push({ start: sStart, end: sEnd });
+    }
+  }
 
-  const pad = 0.12;
-  const rawKeep = [];
+  for (const r of Array.isArray(cutRanges) ? cutRanges : []) {
+    const st = Math.max(0, Number(r?.start) || 0);
+    const en = Math.min(durationSec, Number(r?.end) || 0);
+    if (en - st > 0.1) removals.push({ start: st, end: en });
+  }
+  if (removals.length === 0) return null;
+
+  removals.sort((x, y) => x.start - y.start);
+  const keep = [];
   let cursor = 0;
-  for (let i = 0; i < silStarts.length; i++) {
-    const sStart = Math.max(0, silStarts[i]);
-    const sEnd = Math.min(durationSec, silEnds[i] ?? durationSec);
-    if (sStart - cursor > 0.25) {
-      rawKeep.push({ start: Math.max(0, cursor - pad), end: Math.min(durationSec, sStart + pad) });
-    }
-    cursor = sEnd;
+  for (const r of removals) {
+    if (r.start > cursor + 0.2) keep.push({ start: cursor, end: r.start });
+    cursor = Math.max(cursor, r.end);
   }
-  if (durationSec - cursor > 0.25) {
-    rawKeep.push({ start: Math.max(0, cursor - pad), end: durationSec });
-  }
+  if (durationSec - cursor > 0.2) keep.push({ start: cursor, end: durationSec });
 
-  // Merge adjacent segments if close (<0.22s)
   const merged = [];
-  for (const seg of rawKeep) {
+  for (const seg of keep) {
     const prev = merged[merged.length - 1];
-    if (prev && seg.start <= prev.end + 0.22) {
-      prev.end = Math.max(prev.end, seg.end);
-    } else {
-      merged.push({ ...seg });
-    }
+    if (prev && seg.start <= prev.end + 0.15) prev.end = Math.max(prev.end, seg.end);
+    else merged.push({ ...seg });
   }
-  if (merged.length < 2 || merged.length > 24) return null;
-
-  const keptDur = merged.reduce((acc, s) => acc + (s.end - s.start), 0);
-  if (durationSec - keptDur < 0.65 || keptDur < 2) return null;
+  if (merged.length === 0 || merged.length > 40) return null;
+  const keptDur = merged.reduce((acc, sg) => acc + (sg.end - sg.start), 0);
+  if (durationSec - keptDur < 0.3 || keptDur < 1.5) return null;
 
   const tempOut = path.join(SUBS_DIR, `mcut_${crypto.randomBytes(6).toString('hex')}.mp4`);
   const fParts = [];
   const concatInputs = [];
-  const baseOffset = alreadySliced ? 0 : startSec;
-
   merged.forEach((seg, idx) => {
-    const a = (baseOffset + seg.start).toFixed(3);
-    const b = (baseOffset + seg.end).toFixed(3);
+    const a = seg.start.toFixed(3);
+    const b = seg.end.toFixed(3);
     fParts.push(`[0:v]trim=start=${a}:end=${b},setpts=PTS-STARTPTS[v${idx}]`);
-    fParts.push(`[0:a]atrim=start=${a}:end=${b},asetpts=PTS-STARTPTS[a${idx}]`);
-    concatInputs.push(`[v${idx}][a${idx}]`);
+    if (hasAudio) fParts.push(`[0:a]atrim=start=${a}:end=${b},asetpts=PTS-STARTPTS[a${idx}]`);
+    concatInputs.push(hasAudio ? `[v${idx}][a${idx}]` : `[v${idx}]`);
   });
-  fParts.push(`${concatInputs.join('')}concat=n=${merged.length}:v=1:a=1[vout][aout]`);
+  fParts.push(`${concatInputs.join('')}concat=n=${merged.length}:v=1:a=${hasAudio ? 1 : 0}${hasAudio ? '[vout][aout]' : '[vout]'}`);
 
+  // Seek di input (bukan decode dari detik 0) -> jauh lebih cepat untuk video unggahan panjang
+  const inArgs = alreadySliced ? ['-t', String(durationSec)] : ['-ss', String(startSec), '-t', String(durationSec)];
   await runProcess(
     FFMPEG_BIN,
     [
       '-y',
+      ...inArgs,
       '-i',
       inputPath,
       '-filter_complex',
       fParts.join(';'),
       '-map',
       '[vout]',
-      '-map',
-      '[aout]',
+      ...(hasAudio ? ['-map', '[aout]', '-c:a', 'aac', '-b:a', '192k'] : ['-an']),
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'ultrafast',
       '-crf',
-      '18',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '160k',
+      '16',
       tempOut,
     ],
-    { timeoutMs: 120000 }
+    { timeoutMs: Math.max(180000, Math.round(durationSec * 6000)) }
   );
 
-  // Fungsi pemetaan timestamp lama -> timestamp baru setelah jeda hening dibuang
   const mapTime = (t) => {
     let acc = 0;
     for (const seg of merged) {
@@ -4356,6 +4429,8 @@ export async function renderClipVideo({
   editConfig = {},
   watermark = false,
   alreadySliced = false,
+  onProgress = null,
+  previewLowRes = false,
 }) {
   const safeStart = Math.max(0, Number(startSec) || 0);
   let rawDuration = Math.max(1, (Number(endSec) || safeStart + 5) - safeStart);
@@ -4378,8 +4453,9 @@ export async function renderClipVideo({
   let teaserDurationOut = 0;
 
   try {
-    // 1) Magic Cut (Auto-Hapus Jeda Hening)
-    if (editConfig.removeSilence) {
+    // 1) Magic Cut (hapus jeda hening) + bagian yang dibuang pengguna lewat transkrip
+    const userCuts = Array.isArray(editConfig.cutRanges) ? editConfig.cutRanges : [];
+    if (editConfig.removeSilence || userCuts.length > 0) {
       try {
         const mc = await buildMagicCutSource({
           inputPath: effectiveInput,
@@ -4387,24 +4463,38 @@ export async function renderClipVideo({
           durationSec: rawDuration,
           alreadySliced: effectiveSliced,
           hasAudio,
+          removeSilence: Boolean(editConfig.removeSilence),
+          cutRanges: userCuts,
         });
         if (mc) {
           tempFiles.push(mc.tempPath);
           effectiveInput = mc.tempPath;
           effectiveSliced = true;
           rawDuration = mc.keptDuration;
-          workingSubs = workingSubs.map((s) => ({
-            ...s,
-            start: Math.round(mc.mapTime(Number(s.start) || 0) * 100) / 100,
-            end: Math.round(mc.mapTime(Number(s.end) || 0) * 100) / 100,
-            words: Array.isArray(s.words)
-              ? s.words.map((wd) => ({
-                  ...wd,
-                  start: Math.round(mc.mapTime(Number(wd.start) || 0) * 100) / 100,
-                  end: Math.round(mc.mapTime(Number(wd.end) || 0) * 100) / 100,
-                }))
-              : undefined,
-          }));
+          workingSubs = workingSubs.map((s) => {
+            const mapped = {
+              ...s,
+              start: Math.round(mc.mapTime(Number(s.start) || 0) * 100) / 100,
+              end: Math.round(mc.mapTime(Number(s.end) || 0) * 100) / 100,
+            };
+            if (!Array.isArray(s.words) || s.words.length === 0) return { ...mapped, words: undefined };
+            // Kata yang ikut terbuang (durasinya jadi ~0) dihapus dari teks baris juga
+            const keptWords = s.words
+              .map((wd) => ({
+                ...wd,
+                start: Math.round(mc.mapTime(Number(wd.start) || 0) * 100) / 100,
+                end: Math.round(mc.mapTime(Number(wd.end) || 0) * 100) / 100,
+              }))
+              .filter((wd) => wd.end - wd.start >= 0.03);
+            if (keptWords.length === 0) return { ...mapped, end: mapped.start };
+            return {
+              ...mapped,
+              start: keptWords[0].start,
+              end: Math.max(keptWords[0].start + 0.1, keptWords[keptWords.length - 1].end),
+              text: keptWords.length === s.words.length ? s.text : keptWords.map((wd) => wd.word).join(' '),
+              words: keptWords,
+            };
+          });
           if (workingKeyframes.length > 0) {
             workingKeyframes = workingKeyframes
               .map((k) => ({
@@ -4477,7 +4567,7 @@ export async function renderClipVideo({
     const alreadyAcousticAligned =
       workingSubs.length > 0 &&
       (String(workingSubs[0]?.id || '').startsWith('wh_') || String(workingSubs[0]?.id || '').startsWith('gm_'));
-    if (hasAudio && manualOffsetSec === 0 && !alreadyAcousticAligned && workingSubs.length >= 4 && !editConfig.removeSilence && !ht?.enabled) {
+    if (hasAudio && manualOffsetSec === 0 && !alreadyAcousticAligned && workingSubs.length >= 4 && !editConfig.removeSilence && userCuts.length === 0 && !ht?.enabled) {
       workingSubs = await autoCalibrateSubtitlesToAudio(
         effectiveInput,
         effectiveSliced ? 0 : safeStart,
@@ -4624,21 +4714,33 @@ export async function renderClipVideo({
       }
     }
 
+    let graph = baseGraph;
+    let outLabel = 'vpre';
     if (editConfig.progressBar) {
       const barH = Math.max(6, Math.round(h * 0.005));
-      const fullGraph = `${baseGraph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
-      args.push('-filter_complex', fullGraph, '-map', '[vout]');
-    } else {
-      args.push('-filter_complex', baseGraph, '-map', '[vpre]');
+      graph = `${graph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
+      outLabel = 'vout';
     }
+    if (previewLowRes) {
+      // Pratinjau cepat: setengah resolusi, cukup untuk mengecek subtitle, bingkai & warna
+      graph = `${graph};[${outLabel}]scale=trunc(iw/4)*2:trunc(ih/4)*2[vlow]`;
+      outLabel = 'vlow';
+    }
+    args.push('-filter_complex', graph, '-map', `[${outLabel}]`);
     if (hasAudio) args.push('-map', '0:a?');
 
-    // Pada container cloud hemat RAM (<=2GB seperti Koyeb/Render Free 512MB), batasi thread libx264 agar tidak OOM!
+    // Pengaturan encoder menyesuaikan mesin: RAM kecil -> thread dibatasi & preset tercepat agar tidak OOM.
+    // FFMPEG_THREADS hanya dipakai bila diisi angka > 1; selain itu FFmpeg memakai semua inti.
     const lowMemContainer = os.totalmem() < 2.2 * 1024 * 1024 * 1024;
-    if (lowMemContainer || process.env.FFMPEG_THREADS) {
-      args.push('-threads', String(Number(process.env.FFMPEG_THREADS) || 2));
+    const cores = Math.max(1, os.cpus().length);
+    const envThreads = Number(process.env.FFMPEG_THREADS) || 0;
+    if (envThreads > 1) {
+      args.push('-threads', String(envThreads));
+    } else if (lowMemContainer) {
+      args.push('-threads', '2');
     }
-    args.push('-r', '30', '-c:v', 'libx264', '-preset', lowMemContainer ? 'ultrafast' : 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p');
+    const preset = previewLowRes || lowMemContainer || cores <= 2 ? 'ultrafast' : cores <= 4 ? 'superfast' : 'veryfast';
+    args.push('-r', '30', '-c:v', 'libx264', '-preset', preset, '-crf', previewLowRes ? '30' : '21', '-pix_fmt', 'yuv420p');
 
     if (hasAudio) {
       const afParts = [];
@@ -4664,10 +4766,28 @@ export async function renderClipVideo({
     if (metaCopyright) args.push('-metadata', `copyright=${metaCopyright}`);
     args.push('-metadata', 'comment=Edited with CobaKlip Studio');
 
-    args.push('-movflags', '+faststart', outputPath);
+    args.push('-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
 
+    // Batas waktu mengikuti durasi klip & kekuatan mesin (dulu tetap 240 dtk -> klip panjang di VPS kecil gagal)
+    const perSec = cores <= 1 ? 14 : cores <= 2 ? 9 : 5;
+    const timeoutMs = Math.max(300000, Math.round(outDuration * perSec * 1000));
+    const totalUs = outDuration * 1e6;
+    let lastPct = -1;
     try {
-      await runProcess(FFMPEG_BIN, args, { timeoutMs: 240000 });
+      await runProcess(FFMPEG_BIN, args, {
+        timeoutMs,
+        onStdout: onProgress
+          ? (txt) => {
+              const m = [...txt.matchAll(/out_time_(?:us|ms)=(\d+)/g)].pop();
+              if (!m) return;
+              const pct = Math.min(99, Math.floor((Number(m[1]) / totalUs) * 100));
+              if (pct > lastPct) {
+                lastPct = pct;
+                onProgress(pct);
+              }
+            }
+          : null,
+      });
     } catch (ffErr) {
       if (outputPath && fs.existsSync(outputPath)) {
         try { fs.unlinkSync(outputPath); } catch { /* ignore */ }

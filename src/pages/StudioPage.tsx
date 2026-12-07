@@ -27,6 +27,11 @@ import { ChevronDown,
   Trash2,
   Volume2,
   VolumeX,
+  Undo2,
+  Redo2,
+  Archive,
+  ImageDown,
+  Eye,
 } from 'lucide-react';
 import { api, formatDurationShort, formatTimecode } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -244,28 +249,74 @@ function faceXToPanPct(faceX: number, aspectRatio: Clip['aspect_ratio']): number
 
 
 type RenderResult = { clip: Clip; user?: User; creditCostMinutes?: number };
+type RenderProgress = { stage: string; pct: number | null; queuePosition: number; elapsedSec: number } | null;
+type RenderTick = (label: string, pct: number | null) => void;
 
-/** Mulai render lalu pantau statusnya sampai MP4 selesai (render berjalan di latar belakang server). */
-async function renderAndWait(clipId: string, onTick?: (sec: number) => void): Promise<RenderResult> {
-  const first = await api.post<RenderResult & { queued?: boolean }>(`/api/clips/${clipId}/render`);
-  if (!first.queued) return first;
+const STAGE_LABEL: Record<string, string> = {
+  queued: 'Menunggu giliran',
+  preparing: 'Menyiapkan',
+  downloading: 'Mengambil video',
+  transcribing: 'Menyusun subtitle',
+  tracking: 'Melacak wajah',
+  encoding: 'Merender',
+};
+
+/** Ubah status render dari server menjadi teks singkat: tahap, persen, posisi antrean, perkiraan sisa waktu. */
+function makeProgressFormatter() {
+  let encStartAt = 0;
+  let encStartPct = 0;
+  return (p: RenderProgress): { label: string; pct: number | null } => {
+    if (!p) return { label: 'Merender', pct: null };
+    if (p.stage === 'queued') {
+      return { label: p.queuePosition > 0 ? `Antre ke-${p.queuePosition}` : 'Menunggu giliran', pct: null };
+    }
+    if (p.stage === 'encoding' && typeof p.pct === 'number') {
+      if (!encStartAt) {
+        encStartAt = Date.now();
+        encStartPct = p.pct;
+      }
+      const done = p.pct - encStartPct;
+      let eta = '';
+      if (done >= 3) {
+        const secLeft = Math.round(((Date.now() - encStartAt) / 1000 / done) * (100 - p.pct));
+        eta = secLeft >= 60 ? `, ±${Math.ceil(secLeft / 60)} mnt lagi` : `, ±${Math.max(3, secLeft)} dtk lagi`;
+      }
+      return { label: `Merender ${p.pct}%${eta}`, pct: p.pct };
+    }
+    return { label: STAGE_LABEL[p.stage] || 'Merender', pct: null };
+  };
+}
+
+/** Pantau render yang sudah berjalan di server sampai selesai atau gagal. */
+async function waitForRender(clipId: string, onTick?: RenderTick, creditCostMinutes?: number): Promise<RenderResult> {
   const started = Date.now();
-  // Maks 20 menit
-  while (Date.now() - started < 20 * 60 * 1000) {
-    await new Promise((r) => setTimeout(r, 3000));
-    onTick?.(Math.round((Date.now() - started) / 1000));
-    let res: { clip: Clip; user: User };
+  const fmt = makeProgressFormatter();
+  // Maks 30 menit
+  while (Date.now() - started < 30 * 60 * 1000) {
+    await new Promise((r) => setTimeout(r, 2500));
+    let res: { clip: Clip; user: User; progress?: RenderProgress };
     try {
-      res = await api.get<{ clip: Clip; user: User }>(`/api/clips/${clipId}`);
+      res = await api.get<{ clip: Clip; user: User; progress?: RenderProgress }>(`/api/clips/${clipId}`);
     } catch {
       continue; // jaringan putus sesaat, coba lagi
     }
-    if (res.clip.status === 'rendered') return { ...res, creditCostMinutes: first.creditCostMinutes };
+    if (res.clip.status === 'rendered') return { ...res, creditCostMinutes };
     if (res.clip.status === 'failed') {
       throw new Error(res.clip.error_message || 'Render gagal.');
     }
+    const f = fmt(res.progress ?? null);
+    onTick?.(f.label, f.pct);
   }
   throw new Error('Render terlalu lama. Muat ulang halaman sebentar lagi untuk melihat hasilnya.');
+}
+
+/** Mulai render lalu pantau statusnya sampai MP4 selesai (render berjalan di latar belakang server). */
+async function renderAndWait(clipId: string, onTick?: RenderTick): Promise<RenderResult> {
+  const first = await api.post<RenderResult & { queued?: boolean; progress?: RenderProgress }>(`/api/clips/${clipId}/render`);
+  if (!first.queued) return first;
+  const f = makeProgressFormatter()(first.progress ?? null);
+  onTick?.(f.label, f.pct);
+  return waitForRender(clipId, onTick, first.creditCostMinutes);
 }
 
 /** Kelompok pengaturan yang bisa dibuka-tutup agar panel Edit tidak penuh sesak. */
@@ -325,6 +376,8 @@ export function StudioPage() {
 
   const [draft, setDraft] = useState<Clip | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState(0);
+  const [autosaveFailed, setAutosaveFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [polishingSubs, setPolishingSubs] = useState(false);
@@ -349,8 +402,29 @@ export function StudioPage() {
   const [translating, setTranslating] = useState(false);
   const [applyingAllStyle, setApplyingAllStyle] = useState(false);
   const [batchRenderProgress, setBatchRenderProgress] = useState<string | null>(null);
+  const [batchFailed, setBatchFailed] = useState<{ id: string; title: string; error: string }[]>([]);
+  const [renderTicks, setRenderTicks] = useState<Record<string, { label: string; pct: number | null }>>({});
+  const resumedRendersRef = useRef<Set<string>>(new Set());
+  // Riwayat untuk Urungkan / Ulangi (per klip yang sedang dibuka)
+  const historyRef = useRef<{ clipId: string; past: Clip[]; future: Clip[]; lastPushAt: number }>({
+    clipId: '',
+    past: [],
+    future: [],
+    lastPushAt: 0,
+  });
+  const [historyTick, setHistoryTick] = useState(0);
+  // Naik setiap kali draft berubah oleh pengguna; dipakai autosave agar tidak menimpa edit yang lebih baru
+  const draftVersionRef = useRef(0);
   const [compiling, setCompiling] = useState(false);
   const [compiledUrl, setCompiledUrl] = useState<string | null>(null);
+  const [zipping, setZipping] = useState(false);
+  const [coverUrl, setCoverUrl] = useState<{ clipId: string; preview: string; download: string } | null>(null);
+  const [makingCover, setMakingCover] = useState(false);
+  const [quickPreview, setQuickPreview] = useState<{ clipId: string; url: string; offsetSec: number } | null>(null);
+  const [makingPreview, setMakingPreview] = useState(false);
+  const [showMobileTools, setShowMobileTools] = useState(false);
+  const [captionPlatform, setCaptionPlatform] = useState<'tiktok' | 'reels' | 'shorts'>('tiktok');
+  const [copiedPlatform, setCopiedPlatform] = useState(false);
   const [brandKitName, setBrandKitName] = useState('');
   const [savingBrandKit, setSavingBrandKit] = useState(false);
 
@@ -379,6 +453,7 @@ export function StudioPage() {
         setProject(res.project);
         document.title = `${res.project.title.slice(0, 42)} · CobaKlip`;
         setClips(res.clips);
+        res.clips.filter((c) => c.status === 'rendering').forEach((c) => resumeRender(c.id));
         if (res.clips.length > 0) {
           // Pilih klip skor viral tertinggi (urutan #1 di daftar Skor) saat pertama kali membuka Studio!
           const initialClip = [...res.clips].sort((a, b) => b.viral_score - a.viral_score)[0];
@@ -452,9 +527,58 @@ export function StudioPage() {
     }
   };
 
+  /** Simpan keadaan sekarang ke riwayat urungkan. Perubahan beruntun (mis. geser slider) digabung jadi satu langkah. */
+  const pushHistory = (current: Clip | null) => {
+    if (!current) return;
+    const h = historyRef.current;
+    if (h.clipId !== current.id) {
+      historyRef.current = { clipId: current.id, past: [], future: [], lastPushAt: 0 };
+    }
+    const now = Date.now();
+    if (now - historyRef.current.lastPushAt > 700) {
+      historyRef.current.past.push(current);
+      if (historyRef.current.past.length > 60) historyRef.current.past.shift();
+    }
+    historyRef.current.future = [];
+    historyRef.current.lastPushAt = now;
+    draftVersionRef.current += 1;
+    setHistoryTick((t) => t + 1);
+  };
+
   const updateDraft = (patch: Partial<Clip>) => {
+    pushHistory(draft);
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
     setDirty(true);
+  };
+
+  const canUndo = Boolean(draft && historyRef.current.clipId === draft.id && historyRef.current.past.length > 0);
+  const canRedo = Boolean(draft && historyRef.current.clipId === draft.id && historyRef.current.future.length > 0);
+  void historyTick;
+
+  const undo = () => {
+    const h = historyRef.current;
+    if (!draft || h.clipId !== draft.id || h.past.length === 0) return;
+    const prev = h.past.pop() as Clip;
+    h.future.push(draft);
+    h.lastPushAt = 0;
+    delete absSubCacheRef.current[draft.id];
+    draftVersionRef.current += 1;
+    setDraft(prev);
+    setDirty(true);
+    setHistoryTick((t) => t + 1);
+  };
+
+  const redo = () => {
+    const h = historyRef.current;
+    if (!draft || h.clipId !== draft.id || h.future.length === 0) return;
+    const next = h.future.pop() as Clip;
+    h.past.push(draft);
+    h.lastPushAt = 0;
+    delete absSubCacheRef.current[draft.id];
+    draftVersionRef.current += 1;
+    setDraft(next);
+    setDirty(true);
+    setHistoryTick((t) => t + 1);
   };
 
   const cacheAbsSubtitles = (clipId: string, baseStartSec: number, subs: SubtitleLine[]) => {
@@ -502,13 +626,59 @@ export function StudioPage() {
       .filter((s) => s.end > s.start + 0.1 && s.start < newDur);
   };
 
+  /**
+   * Subtitle untuk rentang klip baru setelah Mulai/Selesai digeser.
+   * - Subtitle dari caption YouTube: dipotong ulang dari transkrip penuh, jadi bagian yang baru dilebarkan ikut bersubtitle.
+   * - Subtitle hasil dengar audio / hasil edit: digeser non-destruktif dari salinan absolutnya.
+   * subsStale = ada bagian baru tanpa subtitle akurat -> server mentranskrip ulang saat render.
+   */
+  const subtitlesForRange = (rangeStart: number, rangeEnd: number): { subs: SubtitleLine[]; stale: boolean } => {
+    if (!draft) return { subs: [], stale: false };
+    const cfg = mergeEditConfig(draft.edit_config);
+    const fromAudio = draft.subtitles.length > 0 && draft.subtitles.every((sl) => String(sl.id || '').startsWith('wh_'));
+    if (!cfg.subsEdited && !fromAudio && project?.transcript?.length) {
+      const dur = Math.max(1, rangeEnd - rangeStart);
+      const subs = project.transcript
+        .filter((c) => c.end > rangeStart + 0.05 && c.start < rangeEnd - 0.05 && c.text?.trim())
+        .map((c, idx) => {
+          const relS = Math.max(0, Math.round((c.start - rangeStart) * 100) / 100);
+          const relE = Math.min(dur, Math.round((c.end - rangeStart) * 100) / 100);
+          const relWords = Array.isArray(c.words)
+            ? c.words
+                .map((w) => {
+                  const ws = Math.max(relS, Math.round((w.start - rangeStart) * 100) / 100);
+                  const we = Math.min(relE, Math.round((w.end - rangeStart) * 100) / 100);
+                  return { word: w.word, start: ws, end: Math.max(ws + 0.04, we) };
+                })
+                .filter((w) => w.word && w.start < relE)
+            : undefined;
+          return { id: `tr_${idx + 1}`, start: relS, end: relE, text: c.text.trim(), words: relWords?.length ? relWords : undefined };
+        })
+        .filter((c) => c.end > c.start + 0.1);
+      return { subs, stale: false };
+    }
+    if (!absSubCacheRef.current[draft.id]) cacheAbsSubtitles(draft.id, draft.start_sec, draft.subtitles);
+    const abs = absSubCacheRef.current[draft.id] || [];
+    const covStart = abs.length ? abs[0].start : draft.start_sec;
+    const covEnd = abs.length ? abs[abs.length - 1].end : draft.end_sec;
+    const stale = fromAudio && (rangeStart < covStart - 1.5 || rangeEnd > covEnd + 1.5);
+    return { subs: projectAbsSubsToRange(draft.id, rangeStart, rangeEnd, draft.subtitles, draft.start_sec), stale };
+  };
+
   // Non-destruktif: geser Mulai / Selesai tidak menghapus permanen subtitle di luar rentang (otomatis kembali saat dilebarkan!)
   const updateClipStartSynced = (nextStartRaw: number) => {
     if (!draft) return;
     const nextStart = Math.max(0, Math.min(draft.end_sec - 1, Math.round(nextStartRaw * 10) / 10));
     const delta = nextStart - draft.start_sec;
-    const shiftedSubs = projectAbsSubsToRange(draft.id, nextStart, draft.end_sec, draft.subtitles, draft.start_sec);
-    const curKfs = mergeEditConfig(draft.edit_config).cameraKeyframes;
+    const ranged = subtitlesForRange(nextStart, draft.end_sec);
+    const shiftedSubs = ranged.subs;
+    const baseCfg = { ...mergeEditConfig(draft.edit_config), subsStale: ranged.stale || mergeEditConfig(draft.edit_config).subsStale };
+    // Bagian yang dibuang lewat transkrip ikut bergeser bersama awal klip
+    const shiftedCuts = (baseCfg.cutRanges || [])
+      .map((r) => ({ start: Math.round((r.start - delta) * 100) / 100, end: Math.round((r.end - delta) * 100) / 100 }))
+      .filter((r) => r.end > 0.05)
+      .map((r) => ({ start: Math.max(0, r.start), end: r.end }));
+    const curKfs = baseCfg.cameraKeyframes;
     if (Array.isArray(curKfs) && curKfs.length > 0 && Math.abs(delta) > 0.01) {
       const newDur = Math.max(1, draft.end_sec - nextStart);
       const shiftedKfs = curKfs
@@ -521,18 +691,28 @@ export function StudioPage() {
       updateDraft({
         start_sec: nextStart,
         subtitles: shiftedSubs,
-        edit_config: { ...mergeEditConfig(draft.edit_config), cameraKeyframes: shiftedKfs },
+        edit_config: { ...baseCfg, cutRanges: shiftedCuts, cameraKeyframes: shiftedKfs },
       });
     } else {
-      updateDraft({ start_sec: nextStart, subtitles: shiftedSubs });
+      updateDraft({ start_sec: nextStart, subtitles: shiftedSubs, edit_config: { ...baseCfg, cutRanges: shiftedCuts } });
     }
   };
 
   const updateClipEndSynced = (nextEndRaw: number) => {
     if (!draft || !project) return;
     const nextEnd = Math.min(project.duration_sec, Math.max(draft.start_sec + 1, Math.round(nextEndRaw * 10) / 10));
-    const shiftedSubs = projectAbsSubsToRange(draft.id, draft.start_sec, nextEnd, draft.subtitles, draft.start_sec);
-    updateDraft({ end_sec: nextEnd, subtitles: shiftedSubs });
+    const ranged = subtitlesForRange(draft.start_sec, nextEnd);
+    const cfg = mergeEditConfig(draft.edit_config);
+    const newDur = nextEnd - draft.start_sec;
+    updateDraft({
+      end_sec: nextEnd,
+      subtitles: ranged.subs,
+      edit_config: {
+        ...cfg,
+        subsStale: ranged.stale || cfg.subsStale,
+        cutRanges: (cfg.cutRanges || []).filter((r) => r.start < newDur - 0.1).map((r) => ({ start: r.start, end: Math.min(r.end, newDur) })),
+      },
+    });
   };
 
   const resliceSubtitlesFromTranscript = () => {
@@ -572,6 +752,7 @@ export function StudioPage() {
   };
 
   const updateEditConfig = (patch: Partial<EditConfig>) => {
+    pushHistory(draft);
     setDraft((prev) => {
       if (!prev) return prev;
       return {
@@ -628,10 +809,12 @@ export function StudioPage() {
     }
   };
 
-  const handleSave = async (): Promise<Clip | null> => {
+  const handleSave = async (opts?: { silent?: boolean }): Promise<Clip | null> => {
     if (!draft) return null;
+    const silent = Boolean(opts?.silent);
+    const versionAtStart = draftVersionRef.current;
     setSaving(true);
-    setError('');
+    if (!silent) setError('');
     try {
       const res = await api.patch<{ clip: Clip }>(`/api/clips/${draft.id}`, {
         title: draft.title,
@@ -648,17 +831,46 @@ export function StudioPage() {
         subtitles: draft.subtitles,
       });
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
-      setDraft(res.clip);
-      setDirty(false);
-      showToast('Klip tersimpan.');
+      if (silent) {
+        // Autosave: jangan ganti draft (pengguna mungkin sedang mengetik); tandai tersimpan hanya bila tidak ada edit baru
+        if (draftVersionRef.current === versionAtStart) setDirty(false);
+      } else {
+        setDraft(res.clip);
+        setDirty(false);
+      }
+      setLastSavedAt(Date.now());
       return res.clip;
     } catch (err: any) {
-      setError(err.message || 'Gagal menyimpan klip.');
+      if (!silent) setError(err.message || 'Gagal menyimpan klip.');
+      else setAutosaveFailed(true);
       return null;
     } finally {
       setSaving(false);
     }
   };
+
+  // Simpan otomatis 1,5 detik setelah perubahan terakhir
+  useEffect(() => {
+    if (!dirty || saving || !draft || rendering) return;
+    const t = window.setTimeout(() => {
+      handleSave({ silent: true }).then((c) => {
+        if (c) setAutosaveFailed(false);
+      });
+    }, 1500);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, dirty, saving, rendering]);
+
+  // Peringatan sebelum menutup tab bila ada perubahan yang belum tersimpan
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -669,6 +881,18 @@ export function StudioPage() {
       }
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // Urungkan / Ulangi (di dalam kolom teks, biarkan undo bawaan browser)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
       if (!draft || !project || viewMode !== 'edit') return;
 
       if (e.code === 'Space') {
@@ -681,7 +905,7 @@ export function StudioPage() {
       } else if (e.key === ']') {
         e.preventDefault();
         const nextEnd = Math.max(currentTime, draft.start_sec + 1);
-        updateDraft({ end_sec: Math.min(project.duration_sec, Math.round(nextEnd * 10) / 10) });
+        updateClipEndSynced(nextEnd);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         seekTo(currentTime - (e.shiftKey ? 5 : 1));
@@ -709,18 +933,48 @@ export function StudioPage() {
     }
 
     setRendering(true);
+    const id = activeClip.id;
     try {
-      setClips((prev) => prev.map((c) => (c.id === activeClip.id ? { ...c, status: 'rendering' } : c)));
-      const res = await renderAndWait(activeClip.id);
+      setClips((prev) => prev.map((c) => (c.id === id ? { ...c, status: 'rendering', error_message: null } : c)));
+      setRenderTicks((prev) => ({ ...prev, [id]: { label: 'Memulai', pct: null } }));
+      const res = await renderAndWait(id, (label, pct) => setRenderTicks((prev) => ({ ...prev, [id]: { label, pct } })));
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
-      setDraft(res.clip);
+      setDraft((prev) => (prev && prev.id === res.clip.id ? res.clip : prev));
       if (res.user) setUser(res.user);
       setViewMode('rendered');
-      showToast(`MP4 selesai dirender (-${res.creditCostMinutes ?? 0} mnt kredit).`);
+      showToast(res.creditCostMinutes ? `MP4 selesai (${res.creditCostMinutes} menit kredit terpakai).` : 'MP4 selesai.');
     } catch (err: any) {
+      setClips((prev) => prev.map((c) => (c.id === id ? { ...c, status: 'failed', error_message: err.message } : c)));
       setError(err.message || 'Gagal merender klip.');
     } finally {
       setRendering(false);
+      setRenderTicks((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+  };
+
+  /** Render yang masih berjalan di server saat halaman dibuka ulang: lanjutkan memantau, jangan render ulang. */
+  const resumeRender = async (clipId: string) => {
+    if (resumedRendersRef.current.has(clipId)) return;
+    resumedRendersRef.current.add(clipId);
+    setRenderTicks((prev) => ({ ...prev, [clipId]: { label: 'Merender', pct: null } }));
+    try {
+      const res = await waitForRender(clipId, (label, pct) => setRenderTicks((prev) => ({ ...prev, [clipId]: { label, pct } })));
+      setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
+      setDraft((prev) => (prev && prev.id === res.clip.id ? res.clip : prev));
+      if (res.user) setUser(res.user);
+      showToast('Render yang tadi berjalan sudah selesai.');
+    } catch (err: any) {
+      setClips((prev) => prev.map((c) => (c.id === clipId ? { ...c, status: 'failed', error_message: err.message } : c)));
+    } finally {
+      setRenderTicks((prev) => {
+        const next = { ...prev };
+        delete next[clipId];
+        return next;
+      });
     }
   };
 
@@ -804,7 +1058,7 @@ export function StudioPage() {
     try {
       if (dirty) await handleSave();
       const res = await api.post<{ clip: Clip; modelUsed?: string }>(`/api/clips/${draft.id}/whisper`, {
-        language: 'id',
+        language: 'auto',
       });
       setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
       setDraft(res.clip);
@@ -894,6 +1148,7 @@ export function StudioPage() {
 
   const handleApplyBrandKit = (kit: BrandKit) => {
     if (!draft) return;
+    pushHistory(draft);
     setDraft((prev) =>
       prev
         ? {
@@ -919,34 +1174,156 @@ export function StudioPage() {
     }
   };
 
-  const handleBatchRender = async () => {
+  /**
+   * Ekspor beberapa klip berurutan. Klip yang gagal DILEWATI (bukan menghentikan semuanya),
+   * lalu di akhir ditampilkan ringkasan beserta tombol untuk mencoba lagi klip yang gagal.
+   */
+  const handleBatchRender = async (onlyIds?: string[]) => {
     if (dirty && draft) {
       await handleSave();
     }
-    const pending = clips.filter((c) => c.status !== 'rendered');
-    const targets = pending.length > 0 ? pending : clips;
+    let targets: Clip[];
+    if (onlyIds && onlyIds.length > 0) {
+      targets = clips.filter((c) => onlyIds.includes(c.id));
+    } else {
+      const pending = clips.filter((c) => c.status !== 'rendered' && c.status !== 'rendering');
+      targets = pending.length > 0 ? pending : clips.filter((c) => c.status !== 'rendering');
+    }
     if (targets.length === 0) {
       showToast('Belum ada klip untuk dirender.');
       return;
     }
     setError('');
+    setBatchFailed([]);
+    const failed: { id: string; title: string; error: string }[] = [];
+    let okCount = 0;
     for (let i = 0; i < targets.length; i++) {
       const c = targets[i];
-      setBatchRenderProgress(`Merender ${i + 1}/${targets.length}...`);
+      const prefix = `Klip ${i + 1}/${targets.length}`;
+      setBatchRenderProgress(`${prefix}: memulai`);
+      setClips((prev) => prev.map((x) => (x.id === c.id ? { ...x, status: 'rendering', error_message: null } : x)));
       try {
-        const res = await renderAndWait(c.id, (sec) =>
-          setBatchRenderProgress(`Merender ${i + 1}/${targets.length}… ${sec} dtk`)
-        );
+        const res = await renderAndWait(c.id, (label, pct) => {
+          setBatchRenderProgress(`${prefix}: ${label}`);
+          setRenderTicks((prev) => ({ ...prev, [c.id]: { label, pct } }));
+        });
+        okCount++;
         setClips((prev) => prev.map((x) => (x.id === res.clip.id ? res.clip : x)));
-        if (draft?.id === res.clip.id) setDraft(res.clip);
+        setDraft((prev) => (prev && prev.id === res.clip.id ? res.clip : prev));
         if (res.user) setUser(res.user);
       } catch (err: any) {
-        setError(`Batch render berhenti di klip "${c.title}": ${err.message}`);
-        break;
+        const msg = err.message || 'Render gagal.';
+        failed.push({ id: c.id, title: c.title, error: msg });
+        setClips((prev) => prev.map((x) => (x.id === c.id ? { ...x, status: 'failed', error_message: msg } : x)));
+        // Kredit habis: klip berikutnya pasti gagal juga, berhenti di sini
+        if (/tidak mencukupi/i.test(msg)) {
+          for (const rest of targets.slice(i + 1)) failed.push({ id: rest.id, title: rest.title, error: 'Belum dirender karena kredit habis.' });
+          break;
+        }
+      } finally {
+        setRenderTicks((prev) => {
+          const next = { ...prev };
+          delete next[c.id];
+          return next;
+        });
       }
     }
     setBatchRenderProgress(null);
-    showToast('Batch render selesai.');
+    setBatchFailed(failed);
+    if (failed.length === 0) showToast(`${okCount} klip selesai dirender.`);
+    else showToast(`${okCount} berhasil, ${failed.length} gagal.`);
+  };
+
+  const handleDownloadZip = async () => {
+    if (!project) return;
+    setZipping(true);
+    setError('');
+    try {
+      const res = await api.post<{ url: string; count: number }>(`/api/projects/${project.id}/zip`);
+      window.location.href = res.url;
+      showToast(`ZIP berisi ${res.count} klip sedang diunduh.`);
+    } catch (err: any) {
+      setError(err.message || 'Gagal membuat ZIP.');
+    } finally {
+      setZipping(false);
+    }
+  };
+
+  const handleMakeCover = async () => {
+    if (!draft) return;
+    setMakingCover(true);
+    setError('');
+    try {
+      const res = await api.get<{ url: string; previewUrl: string }>(`/api/clips/${draft.id}/cover`);
+      setCoverUrl({ clipId: draft.id, preview: `${res.previewUrl}?v=${Date.now()}`, download: res.url });
+    } catch (err: any) {
+      setError(err.message || 'Gagal membuat cover.');
+    } finally {
+      setMakingCover(false);
+    }
+  };
+
+  /** Render 5 detik resolusi rendah (gratis) dari posisi pemutar sekarang, untuk mengecek hasil sebelum ekspor penuh. */
+  const handleQuickPreview = async () => {
+    if (!draft) return;
+    setError('');
+    let activeClip = draft;
+    if (dirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+      activeClip = saved;
+    }
+    setMakingPreview(true);
+    setPlaying(false);
+    if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+    try {
+      const rel = Math.max(0, currentTime - activeClip.start_sec);
+      const offsetSec = rel > activeClip.end_sec - activeClip.start_sec - 2 ? 0 : rel;
+      const res = await api.post<{ url: string; offsetSec: number }>(`/api/clips/${activeClip.id}/preview`, { offsetSec });
+      setQuickPreview({ clipId: activeClip.id, url: res.url, offsetSec: res.offsetSec });
+    } catch (err: any) {
+      setError(err.message || 'Gagal membuat pratinjau.');
+    } finally {
+      setMakingPreview(false);
+    }
+  };
+
+  /** Caption siap tempel per platform, disusun dari caption klip (atau judulnya) tanpa perlu AI. */
+  const buildPlatformCaption = (platform: 'tiktok' | 'reels' | 'shorts') => {
+    if (!draft) return '';
+    const raw = String(draft.social_caption || '').trim();
+    const existingTags = Array.from(new Set((raw.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.toLowerCase())));
+    const body = raw.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/[ \t]+\n/g, '\n').trim() || String(draft.hook_text || draft.title || '').trim();
+    const stop = new Set(['yang', 'dan', 'di', 'ke', 'dari', 'ini', 'itu', 'aja', 'saja', 'ada', 'untuk', 'dengan', 'the', 'and', 'for', 'kok', 'jadi', 'buat', 'bisa', 'gak', 'nggak', 'tidak']);
+    const derived = String(`${draft.title} ${draft.category || ''}`)
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !stop.has(w))
+      .slice(0, 4)
+      .map((w) => `#${w}`);
+    const tags = existingTags.length > 0 ? existingTags : derived;
+    if (platform === 'shorts') {
+      const title = (draft.title || body).slice(0, 90);
+      return `${title} #Shorts\n\n${body}\n\n${tags.slice(0, 3).join(' ')}`.trim();
+    }
+    if (platform === 'reels') {
+      return `${body}\n\n${tags.slice(0, 5).join(' ')}`.trim().slice(0, 2200);
+    }
+    const tt = Array.from(new Set([...tags.slice(0, 4), '#fyp']));
+    return `${body} ${tt.join(' ')}`.trim().slice(0, 2200);
+  };
+
+  const handleCopyPlatformCaption = async () => {
+    const text = buildPlatformCaption(captionPlatform);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPlatform(true);
+      setTimeout(() => setCopiedPlatform(false), 1800);
+    } catch {
+      setError('Browser menolak akses clipboard. Salin manual dari kotak teks.');
+    }
   };
 
   const handleCompileRendered = async () => {
@@ -1238,11 +1615,39 @@ export function StudioPage() {
     return list.filter((cue) => cue.text.toLowerCase().includes(q));
   }, [project?.transcript, transcriptQuery]);
 
+  /**
+   * Saat teks baris diubah, susun ulang waktu per kata supaya karaoke tetap mengikuti teks baru:
+   * jumlah kata sama -> pakai waktu lama; berbeda -> sebar di rentang baris sesuai panjang kata.
+   */
+  const retimeWords = (line: SubtitleLine, text: string): SubtitleLine['words'] => {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return undefined;
+    if (Array.isArray(line.words) && line.words.length === words.length) {
+      return line.words.map((w, i) => ({ ...w, word: words[i] }));
+    }
+    if (!Array.isArray(line.words) || line.words.length === 0) return undefined;
+    const span = Math.max(0.2, line.end - line.start);
+    const total = words.reduce((a, w) => a + Math.max(2, w.length), 0);
+    let acc = line.start;
+    return words.map((w) => {
+      const d = (span * Math.max(2, w.length)) / total;
+      const item = { word: w, start: Math.round(acc * 100) / 100, end: Math.round((acc + d) * 100) / 100 };
+      acc += d;
+      return item;
+    });
+  };
+
   const updateSubtitleLine = (idx: number, patch: Partial<SubtitleLine>) => {
     if (!draft) return;
     delete absSubCacheRef.current[draft.id];
     updateDraft({
-      subtitles: draft.subtitles.map((line, i) => (i === idx ? { ...line, ...patch } : line)),
+      subtitles: draft.subtitles.map((line, i) => {
+        if (i !== idx) return line;
+        const next = { ...line, ...patch };
+        if (typeof patch.text === 'string' && patch.text !== line.text) next.words = retimeWords(line, patch.text);
+        return next;
+      }),
+      edit_config: { ...mergeEditConfig(draft.edit_config), subsEdited: true },
     });
   };
 
@@ -1263,13 +1668,93 @@ export function StudioPage() {
           text: 'Teks subtitle baru...',
         },
       ],
+      edit_config: { ...mergeEditConfig(draft.edit_config), subsEdited: true },
     });
   };
+
+  const cutRanges = editCfg.cutRanges || [];
+  const isLineCut = (line: SubtitleLine) =>
+    cutRanges.some((r) => line.start >= r.start - 0.05 && line.end <= r.end + 0.05);
+
+  /** Buang / kembalikan bagian klip yang diucapkan pada baris subtitle ini (dipotong saat render). */
+  const toggleCutForLine = (line: SubtitleLine) => {
+    if (!draft) return;
+    const exists = isLineCut(line);
+    let next: { start: number; end: number }[];
+    if (exists) {
+      next = cutRanges.filter((r) => !(line.start >= r.start - 0.05 && line.end <= r.end + 0.05));
+    } else {
+      next = [...cutRanges, { start: Math.max(0, line.start), end: line.end }]
+        .sort((a, b) => a.start - b.start)
+        .reduce<{ start: number; end: number }[]>((acc, r) => {
+          const last = acc[acc.length - 1];
+          if (last && r.start <= last.end + 0.05) last.end = Math.max(last.end, r.end);
+          else acc.push({ ...r });
+          return acc;
+        }, []);
+    }
+    const remaining = clipDuration - next.reduce((a, r) => a + (r.end - r.start), 0);
+    if (remaining < 2) {
+      showToast('Sisakan minimal 2 detik video.');
+      return;
+    }
+    updateEditConfig({ cutRanges: next });
+  };
+
+  const cutTotalSec = cutRanges.reduce((a, r) => a + Math.max(0, r.end - r.start), 0);
+
+  // Saat diputar, lompati bagian yang dibuang supaya pratinjau sama dengan hasil render
+  useEffect(() => {
+    if (!playing || !draft || cutRanges.length === 0 || viewMode !== 'edit') return;
+    const rel = currentTime - draft.start_sec;
+    const hit = cutRanges.find((r) => rel >= r.start && rel < r.end - 0.05);
+    if (hit) seekTo(draft.start_sec + hit.end + 0.02);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTime, playing]);
+
+  /** Baris subtitle yang sedang tampil di pratinjau (untuk klik-langsung-edit). */
+  const activeSubIndex = useMemo(() => {
+    if (!draft || draft.subtitles.length === 0) return -1;
+    const rel = currentTime - draft.start_sec - (Number(editCfg.subOffsetSec) || 0);
+    const i = draft.subtitles.findIndex((sl) => rel >= sl.start && rel <= sl.end);
+    if (i >= 0) return i;
+    if (!playing) {
+      const j = draft.subtitles.findIndex((sl) => sl.start >= rel);
+      return j >= 0 ? j : 0;
+    }
+    return -1;
+  }, [draft, currentTime, playing, editCfg.subOffsetSec]);
+
+  const subLineRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
+  const [focusSubIdx, setFocusSubIdx] = useState<number | null>(null);
+  const editSubtitleFromPreview = () => {
+    if (activeSubIndex < 0) return;
+    setPlaying(false);
+    if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+    setInspectorTab('subtitles');
+    setFocusSubIdx(activeSubIndex);
+  };
+  useEffect(() => {
+    if (focusSubIdx === null || inspectorTab !== 'subtitles') return;
+    const t = window.setTimeout(() => {
+      const el = subLineRefs.current[focusSubIdx];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+        el.select();
+      }
+      setFocusSubIdx(null);
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [focusSubIdx, inspectorTab]);
 
   const removeSubtitleLine = (idx: number) => {
     if (!draft) return;
     delete absSubCacheRef.current[draft.id];
-    updateDraft({ subtitles: draft.subtitles.filter((_, i) => i !== idx) });
+    updateDraft({
+      subtitles: draft.subtitles.filter((_, i) => i !== idx),
+      edit_config: { ...mergeEditConfig(draft.edit_config), subsEdited: true },
+    });
   };
 
   const aspectClass = useMemo(() => {
@@ -1315,9 +1800,14 @@ export function StudioPage() {
   // AUTO-SINKRON OTOMATIS: Jika klip yang dibuka masih memakai subtitle kasar (gem_sub_*) atau kosong,
   // otomatis jalankan penyelarasan audio AI di latar belakang tanpa perlu user menggeser slider manual!
   useEffect(() => {
-    if (!draft || !project || !user?.has_ai_key || whispering || dirty) return;
+    if (!draft || !project || !(user?.has_ai_key || user?.has_groq_key) || whispering || dirty) return;
     if (draft.subtitle_style === 'none') return;
-    const needsAutoSync = hasCoarseSubtitles || (draft.subtitles.length === 0 && project.source_type === 'youtube');
+    // Dengan Groq (transkrip per kata), subtitle dari caption YouTube diganti hasil dengar audio asli
+    // supaya teks sama persis dengan ucapan dan waktunya pas. Subtitle yang sudah diedit tidak disentuh.
+    const fromAudio = draft.subtitles.length > 0 && draft.subtitles.every((sl) => String(sl.id || '').startsWith('wh_'));
+    const needsAccurate = Boolean(user?.has_groq_key) && !fromAudio && !mergeEditConfig(draft.edit_config).subsEdited;
+    const needsAutoSync =
+      hasCoarseSubtitles || (draft.subtitles.length === 0 && project.source_type === 'youtube') || needsAccurate;
     if (!needsAutoSync) return;
     if (autoSyncedIdsRef.current.has(draft.id)) return;
     autoSyncedIdsRef.current.add(draft.id);
@@ -1325,7 +1815,7 @@ export function StudioPage() {
     const targetId = draft.id;
     setWhispering(true);
     api
-      .post<{ clip: Clip; modelUsed?: string }>(`/api/clips/${targetId}/whisper`, { language: 'id' })
+      .post<{ clip: Clip; modelUsed?: string }>(`/api/clips/${targetId}/whisper`, { language: 'auto' })
       .then((res) => {
         setClips((prev) => prev.map((c) => (c.id === res.clip.id ? res.clip : c)));
         setDraft((prev) => (prev && prev.id === res.clip.id ? res.clip : prev));
@@ -1335,7 +1825,7 @@ export function StudioPage() {
         // Biarkan diam jika gagal agar tidak mengganggu preview
       })
       .finally(() => setWhispering(false));
-  }, [draft?.id, hasCoarseSubtitles, draft?.subtitles.length, draft?.subtitle_style, user?.has_ai_key]);
+  }, [draft?.id, hasCoarseSubtitles, draft?.subtitles.length, draft?.subtitle_style, user?.has_ai_key, user?.has_groq_key]);
 
   const handleYoutubeDurationDetected = (realDur: number) => {
     if (!project || !Number.isFinite(realDur) || realDur <= 10) return;
@@ -1406,7 +1896,7 @@ export function StudioPage() {
   };
 
   return (
-    <div className="studio-dark flex min-h-screen flex-col bg-[#14161C] text-zinc-100">
+    <div className="studio-dark flex min-h-screen flex-col bg-[#14161C] pb-20 text-zinc-100 lg:pb-0">
       {/* Studio Top Bar */}
       <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#121419]/95 px-4 py-2.5 backdrop-blur">
         <div className="flex min-w-0 items-center gap-3">
@@ -1457,26 +1947,61 @@ export function StudioPage() {
                 <span className="hidden sm:inline">.SRT</span>
               </a>
 
+              <div className="inline-flex overflow-hidden rounded-lg border border-zinc-800">
+                <button
+                  type="button"
+                  onClick={undo}
+                  disabled={!canUndo}
+                  title="Urungkan (Ctrl+Z)"
+                  aria-label="Urungkan"
+                  className="inline-flex h-8 w-8 items-center justify-center bg-zinc-950 text-zinc-300 transition hover:bg-zinc-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={redo}
+                  disabled={!canRedo}
+                  title="Ulangi (Ctrl+Shift+Z)"
+                  aria-label="Ulangi"
+                  className="inline-flex h-8 w-8 items-center justify-center border-l border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:bg-zinc-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={handleSave}
+                onClick={() => handleSave()}
                 disabled={saving || !dirty}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-900 disabled:opacity-40"
+                title={dirty ? 'Simpan sekarang (Ctrl+S)' : 'Semua perubahan tersimpan'}
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-default ${
+                  autosaveFailed && dirty
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:bg-zinc-900'
+                }`}
               >
-                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                {dirty ? 'Simpan' : 'Tersimpan'}
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : dirty ? (
+                  <Save className="h-3.5 w-3.5" />
+                ) : (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                {saving ? 'Menyimpan…' : dirty ? (autosaveFailed ? 'Gagal simpan, coba lagi' : 'Belum tersimpan') : lastSavedAt ? 'Tersimpan' : 'Tersimpan'}
               </button>
 
               <button
                 type="button"
                 onClick={handleRender}
-                disabled={rendering}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-orange-500 disabled:opacity-60"
+                disabled={rendering || draft.status === 'rendering'}
+                className="hidden items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-orange-500 disabled:opacity-60 lg:inline-flex"
               >
-                {rendering ? (
+                {rendering || draft.status === 'rendering' ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Rendering...
+                    {renderTicks[draft.id]?.label || 'Merender…'}
                   </>
                 ) : (
                   <>
@@ -1489,7 +2014,7 @@ export function StudioPage() {
               {draft.status === 'rendered' && draft.output_url && (
                 <a
                   href={`/api/clips/${draft.id}/download`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
+                  className="hidden items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 lg:inline-flex"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Unduh
@@ -1504,7 +2029,7 @@ export function StudioPage() {
       {error && (
         <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-center text-xs text-rose-300">
           {error}{' '}
-          {error.includes('Kredit') && (
+          {/tidak mencukupi/i.test(error) && (
             <Link to="/harga" className="ml-2 underline hover:text-white">
               Upgrade
             </Link>
@@ -1556,6 +2081,16 @@ export function StudioPage() {
 
           {/* Re-analyze bar */}
           <div className="space-y-1.5 border-b border-zinc-800/80 bg-zinc-950/60 p-3">
+            <button
+              type="button"
+              onClick={() => setShowMobileTools((v) => !v)}
+              aria-expanded={showMobileTools}
+              className="flex w-full items-center justify-between rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-[12.5px] text-zinc-300 lg:hidden"
+            >
+              Cari momen lain
+              <ChevronDown className={`h-4 w-4 transition-transform ${showMobileTools ? 'rotate-180' : ''}`} />
+            </button>
+            <div className={`${showMobileTools ? 'space-y-1.5' : 'hidden'} lg:block lg:space-y-1.5`}>
             <div className="grid grid-cols-2 gap-1.5">
               <select
                 value={reanalyzeFocus}
@@ -1620,12 +2155,13 @@ export function StudioPage() {
                 />
               </div>
             </div>
+            </div>
             {/* Batch Render & Kompilasi Multi-Klip */}
             {clips.length > 0 && (
               <div className="grid grid-cols-2 gap-1.5 pt-1">
                 <button
                   type="button"
-                  onClick={handleBatchRender}
+                  onClick={() => handleBatchRender()}
                   disabled={Boolean(batchRenderProgress) || rendering}
                   className="inline-flex items-center justify-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[12px] font-medium text-zinc-200 hover:border-zinc-600 hover:text-white disabled:opacity-40"
                 >
@@ -1642,6 +2178,35 @@ export function StudioPage() {
                   {compiling ? <Loader2 className="h-3 w-3 animate-spin" /> : <Film className="h-3 w-3 text-orange-400" />}
                   Gabung ({clips.filter((c) => c.status === 'rendered').length})
                 </button>
+              </div>
+            )}
+            {batchRenderProgress && (
+              <div className="truncate rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[12px] text-zinc-300" aria-live="polite">
+                {batchRenderProgress}
+              </div>
+            )}
+            {batchFailed.length > 0 && !batchRenderProgress && (
+              <div className="space-y-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[12px] text-rose-200">
+                <div className="font-medium">{batchFailed.length} klip gagal dirender</div>
+                <ul className="space-y-1 text-rose-200/80">
+                  {batchFailed.slice(0, 4).map((f) => (
+                    <li key={f.id} className="leading-snug">
+                      <span className="text-rose-100">{f.title}:</span> {f.error}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleBatchRender(batchFailed.map((f) => f.id))}
+                    className="rounded border border-rose-400/40 px-2 py-1 font-medium text-rose-100 hover:bg-rose-500/20"
+                  >
+                    Coba lagi yang gagal
+                  </button>
+                  <button type="button" onClick={() => setBatchFailed([])} className="px-1 text-rose-200/70 hover:text-rose-100">
+                    Tutup
+                  </button>
+                </div>
               </div>
             )}
             {!user?.has_ai_key && (
@@ -1696,8 +2261,14 @@ export function StudioPage() {
                       )}
                       <span>{c.aspect_ratio}</span>
                       {c.status === 'rendered' && <span className="font-medium text-emerald-400">MP4 siap</span>}
-                      {c.status === 'rendering' && <span className="font-medium text-orange-300">Merender…</span>}
-                      {c.status === 'failed' && <span className="font-medium text-rose-400">Gagal</span>}
+                      {c.status === 'rendering' && (
+                        <span className="font-medium text-orange-300">{renderTicks[c.id]?.label || 'Merender…'}</span>
+                      )}
+                      {c.status === 'failed' && (
+                        <span className="font-medium text-rose-400" title={c.error_message || ''}>
+                          Gagal
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-0.5">
                       <button
@@ -2048,10 +2619,18 @@ export function StudioPage() {
 
                     {karaokeCue && draft.subtitle_style !== 'none' && (
                       <div
-                        className="pointer-events-none absolute inset-x-3 z-20 text-center"
+                        className={`absolute inset-x-3 z-20 text-center ${
+                          karaokeCue.isSamplePreview || activeSubIndex < 0 ? 'pointer-events-none' : 'cursor-text'
+                        }`}
                         style={{
                           top: `${subtitleTopPct}%`,
                           transform: `translateY(-50%) scale(${editCfg.subScale || 1})`,
+                        }}
+                        title={karaokeCue.isSamplePreview ? undefined : 'Klik untuk memperbaiki teks ini'}
+                        onClick={(e) => {
+                          if (karaokeCue.isSamplePreview) return;
+                          e.stopPropagation();
+                          editSubtitleFromPreview();
                         }}
                       >
                         {karaokeCue.isSamplePreview && (
@@ -2448,8 +3027,9 @@ export function StudioPage() {
                 {/* Titles */}
                 <div className="space-y-3">
                   <div>
-                    <label className="mb-1 block text-xs text-zinc-400">Judul klip</label>
+                    <label htmlFor="clip-title" className="mb-1 block text-xs text-zinc-400">Judul klip</label>
                     <input
+                      id="clip-title"
                       type="text"
                       value={draft.title}
                       onChange={(e) => updateDraft({ title: e.target.value })}
@@ -3268,6 +3848,22 @@ export function StudioPage() {
                   </div>
                 </div>
 
+                {draft.subtitles.length > 0 && (
+                  <p className="text-[12px] leading-snug text-zinc-500">
+                    Klik teks di pratinjau untuk langsung memperbaikinya. Tombol <span className="text-zinc-300">Buang</span>{' '}
+                    memotong bagian video saat kalimat itu diucapkan, misalnya “eee” atau salah ucap.
+                  </p>
+                )}
+                {cutRanges.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[12px] text-rose-200">
+                    <span>
+                      {cutRanges.length} bagian dibuang ({cutTotalSec.toFixed(1)} dtk). Durasi akhir ±{Math.max(0, clipDuration - cutTotalSec).toFixed(1)} dtk.
+                    </span>
+                    <button type="button" onClick={() => updateEditConfig({ cutRanges: [] })} className="shrink-0 font-medium underline hover:text-white">
+                      Kembalikan semua
+                    </button>
+                  </div>
+                )}
                 {draft.subtitles.length === 0 ? (
                   <div className="space-y-2.5 rounded-lg border border-dashed border-zinc-800 p-5 text-center text-xs text-zinc-400">
                     <p>Video ini belum memiliki subtitle (atau YouTube menonaktifkan auto-caption).</p>
@@ -3282,8 +3878,19 @@ export function StudioPage() {
                     </button>
                   </div>
                 ) : (
-                  draft.subtitles.map((line, idx) => (
-                    <div key={line.id || idx} className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                  draft.subtitles.map((line, idx) => {
+                    const cut = isLineCut(line);
+                    return (
+                    <div
+                      key={line.id || idx}
+                      className={`rounded-lg border p-2.5 ${
+                        cut
+                          ? 'border-rose-500/30 bg-rose-500/5'
+                          : idx === activeSubIndex
+                            ? 'border-zinc-600 bg-zinc-950'
+                            : 'border-zinc-800 bg-zinc-950'
+                      }`}
+                    >
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1 font-mono text-[12px]">
                           <input
@@ -3314,7 +3921,19 @@ export function StudioPage() {
                           </button>
                           <button
                             type="button"
+                            onClick={() => toggleCutForLine(line)}
+                            title={cut ? 'Kembalikan bagian ini ke video' : 'Buang bagian video saat kalimat ini diucapkan'}
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11.5px] ${
+                              cut ? 'text-rose-300 hover:text-white' : 'text-zinc-500 hover:text-rose-300'
+                            }`}
+                          >
+                            <Scissors className="h-3 w-3" />
+                            {cut ? 'Kembalikan' : 'Buang'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => removeSubtitleLine(idx)}
+                            title="Hapus teks subtitle ini (videonya tetap)"
                             className="rounded p-1 text-zinc-600 hover:text-rose-400"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -3322,13 +3941,19 @@ export function StudioPage() {
                         </div>
                       </div>
                       <textarea
+                        ref={(el) => {
+                          subLineRefs.current[idx] = el;
+                        }}
                         rows={2}
                         value={line.text}
                         onChange={(e) => updateSubtitleLine(idx, { text: e.target.value })}
-                        className="w-full rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                        className={`w-full rounded border border-zinc-800 bg-[#14161C] px-2.5 py-1.5 text-xs outline-none focus:border-zinc-500 ${
+                          cut ? 'text-zinc-500 line-through' : 'text-white'
+                        }`}
                       />
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}
@@ -3458,6 +4083,53 @@ export function StudioPage() {
                   </div>
                 </div>
 
+                {/* Paket siap posting per platform */}
+                <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-200">Siap tempel per platform</span>
+                    <div className="inline-flex overflow-hidden rounded-md border border-zinc-800 text-[12px]" role="tablist">
+                      {(
+                        [
+                          ['tiktok', 'TikTok'],
+                          ['reels', 'Reels'],
+                          ['shorts', 'Shorts'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={captionPlatform === id}
+                          onClick={() => setCaptionPlatform(id)}
+                          className={`px-2.5 py-1 ${captionPlatform === id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-zinc-800 bg-[#14161C] p-2.5 font-sans text-[12px] leading-relaxed text-zinc-300">
+                    {buildPlatformCaption(captionPlatform) || 'Isi caption di atas atau judul klip dulu.'}
+                  </pre>
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-zinc-500">
+                    <span>
+                      {captionPlatform === 'shorts'
+                        ? 'Baris pertama jadi judul Shorts (maks 100 karakter).'
+                        : captionPlatform === 'reels'
+                          ? 'Instagram membatasi 2.200 karakter.'
+                          : 'Disusun dari caption & hashtag klip ini.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyPlatformCaption}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1 text-[12px] font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      {copiedPlatform ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedPlatform ? 'Tersalin' : 'Salin'}
+                    </button>
+                  </div>
+                </div>
+
                 {/* Metadata MP4 Custom (Author & Copyright) */}
                 <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950 p-3.5">
                   <div className="text-xs font-medium text-zinc-200">Metadata MP4 (Author &amp; Copyright)</div>
@@ -3528,17 +4200,105 @@ export function StudioPage() {
                       <FileText className="h-3.5 w-3.5" />
                       Unduh .SRT
                     </a>
+                    <button
+                      type="button"
+                      onClick={handleQuickPreview}
+                      disabled={makingPreview}
+                      title="Render 5 detik dari posisi pemutar, resolusi rendah, tanpa memakai kredit"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {makingPreview ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
+                      {makingPreview ? 'Membuat…' : 'Cek 5 detik'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleMakeCover}
+                      disabled={makingCover || draft.status !== 'rendered'}
+                      title={draft.status === 'rendered' ? 'Ambil gambar cover dari video hasil render' : 'Ekspor MP4 dulu untuk membuat cover'}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                    >
+                      {makingCover ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageDown className="h-3.5 w-3.5" />}
+                      Cover
+                    </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadZip}
+                    disabled={zipping || clips.filter((c) => c.status === 'rendered').length === 0}
+                    className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                  >
+                    {zipping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Archive className="h-3.5 w-3.5" />}
+                    Unduh semua klip jadi (.zip, {clips.filter((c) => c.status === 'rendered').length} klip + SRT + caption)
+                  </button>
+                  {quickPreview && quickPreview.clipId === draft.id && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[11.5px] text-zinc-500">
+                        <span>Pratinjau render mulai detik {quickPreview.offsetSec.toFixed(1)} (resolusi rendah)</span>
+                        <button type="button" onClick={() => setQuickPreview(null)} className="hover:text-zinc-200">
+                          Tutup
+                        </button>
+                      </div>
+                      <video src={quickPreview.url} controls autoPlay loop playsInline className="mx-auto max-h-72 rounded-md bg-black" />
+                    </div>
+                  )}
+                  {coverUrl && coverUrl.clipId === draft.id && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <img src={coverUrl.preview} alt="Cover klip" className="h-24 w-auto rounded-md border border-zinc-800 object-cover" />
+                      <a
+                        href={coverUrl.download}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-zinc-200"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Unduh cover
+                      </a>
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 text-[11.5px] text-zinc-500">
-                  Pintasan: Spasi untuk putar/jeda, ← → untuk geser 1 detik, [ dan ] untuk titik awal/akhir, Ctrl+S untuk simpan.
+                  Pintasan: Spasi putar/jeda, ← → geser 1 detik, [ dan ] titik awal/akhir, Ctrl+Z urungkan, Ctrl+Shift+Z ulangi, Ctrl+S simpan. Perubahan juga tersimpan otomatis.
                 </div>
               </div>
             )}
           </div>
         </aside>
       </div>
+
+      {/* Bar aksi bawah untuk HP: ekspor & unduh selalu terjangkau jempol */}
+      {draft && (
+        <div className="fixed inset-x-0 bottom-0 z-40 flex items-center gap-2 border-t border-zinc-800 bg-[#121419]/95 px-3 py-2.5 backdrop-blur lg:hidden">
+          <div className="min-w-0 flex-1 text-[12px] text-zinc-400">
+            <div className="truncate text-zinc-200">{draft.title}</div>
+            <div className="truncate">
+              {draft.status === 'rendering' || rendering
+                ? renderTicks[draft.id]?.label || 'Merender…'
+                : saving
+                  ? 'Menyimpan…'
+                  : dirty
+                    ? 'Belum tersimpan'
+                    : `${effectiveDuration.toFixed(1)} dtk, tersimpan`}
+            </div>
+          </div>
+          {draft.status === 'rendered' && draft.output_url && (
+            <a
+              href={`/api/clips/${draft.id}/download`}
+              className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 text-[13px] font-medium text-white"
+            >
+              <Download className="h-4 w-4" />
+              Unduh
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={handleRender}
+            disabled={rendering || draft.status === 'rendering'}
+            className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-orange-600 px-4 text-[13px] font-semibold text-white disabled:opacity-60"
+          >
+            {rendering || draft.status === 'rendering' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Film className="h-4 w-4" />}
+            {draft.status === 'rendered' ? 'Ekspor ulang' : 'Ekspor MP4'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

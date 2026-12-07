@@ -64,8 +64,11 @@ npm start
 | `MIDTRANS_SERVER_KEY` | Mengaktifkan pembayaran (QRIS, VA, kartu). Tanpa ini checkout berbayar dimatikan. |
 | `MIDTRANS_IS_PRODUCTION=1` | Pakai transaksi asli (default: sandbox). |
 | `PROMO_CODES` | Kode promo rahasia, contoh `LAUNCH50:50,TEMAN10:10`. Jangan tulis kode rahasia di repo publik. |
-| `GEMINI_API_KEY` / `GROQ_API_KEY` | Key AI default server (opsional, user bisa isi sendiri). |
-| `RENDER_CONCURRENCY` | Jumlah render FFmpeg paralel (default 1). |
+| `GROQ_API_KEY` | **Disarankan.** Key gratis dari console.groq.com. Dipakai untuk mendengarkan audio klip (Whisper) sehingga subtitle sama persis dengan ucapan dan pas per kata. Tanpa ini, subtitle memakai caption YouTube yang bisa meleset. |
+| `GEMINI_API_KEY` | Key AI default server untuk pemilihan momen (opsional, user bisa isi sendiri). |
+| `RENDER_CONCURRENCY` | Jumlah render FFmpeg paralel. Default otomatis dari jumlah CPU & RAM (1–3). |
+| `FFMPEG_THREADS` | Opsional. Kosongkan agar FFmpeg memakai semua inti CPU. |
+| `YTDLP_PROXY` | Opsional. Proxy untuk yt-dlp (mis. `socks5://warp:1080`) bila IP server diblokir YouTube. |
 | `GEMINI_RELAY_SECRET` | Opsional, isi sama di Vercel & VPS agar relay Gemini tidak bisa dipakai orang lain. |
 
 Webhook Midtrans: Dashboard Midtrans → Settings → Payment → Notification URL = `https://DOMAIN/api/billing/midtrans/notify`.
