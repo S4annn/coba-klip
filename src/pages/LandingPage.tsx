@@ -5,6 +5,7 @@ import { Navbar } from '../components/Navbar';
 import { PricingCards } from '../components/PricingCards';
 import { SiteFooter } from '../components/SiteFooter';
 import { CropMarks } from '../components/CropMarks';
+import { CropDemo } from '../components/CropDemo';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { Project } from '../types';
@@ -13,8 +14,9 @@ import type { Project } from '../types';
   Keputusan desain (antislop R-31):
   - Warna: putih dingin + tinta + satu aksen kobalt (#2E3BFF) untuk tombol utama & tanda potong.
   - Motif: tanda potong (crop marks), karena produknya memotong bingkai lebar jadi vertikal.
-  - Huruf: Bricolage Grotesque untuk judul (karakter kreator), Figtree untuk isi (mudah dibaca).
-  - Gerak: MOTION 1, hanya hover. Tidak ada animasi otomatis.
+  - Huruf: Plus Jakarta Sans untuk judul & isi (dibuat desainer Indonesia untuk identitas Jakarta; bersih, profesional).
+  - Hero: demo geser bingkai potong (interaksi = penjelasan produk; MOTION hanya dari aksi pengguna).
+  - Gerak: tidak ada animasi otomatis; gerak hanya terjadi saat pengguna menggeser.
   - Foto klip: foto ilustrasi di /public/showcase, diberi keterangan "contoh" (tidak diklaim sebagai hasil pengguna).
 */
 
@@ -89,7 +91,7 @@ const FAQS = [
   },
 ];
 
-const display: React.CSSProperties = { fontStretch: '78%' };
+const display: React.CSSProperties = {};
 
 function Subtitle({ words, active }: { words: readonly string[]; active: number }) {
   return (
@@ -171,10 +173,10 @@ export function LandingPage() {
       <main>
         {/* ============================== HERO ============================== */}
         <section className="mx-auto max-w-6xl px-4 pb-20 pt-12 sm:px-6 lg:pb-28 lg:pt-20">
-          <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:gap-16">
+          <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-14">
             <div>
               <h1
-                className="max-w-[11ch] font-display text-[clamp(46px,7.4vw,100px)] font-extrabold leading-[0.9] tracking-[-0.045em]"
+                className="max-w-[13ch] font-display text-[clamp(40px,5.6vw,76px)] font-extrabold leading-[1] tracking-[-0.035em]"
                 style={display}
               >
                 Satu video panjang, puluhan klip.
@@ -229,44 +231,7 @@ export function LandingPage() {
               </form>
             </div>
 
-            {/* Visual: bingkai lebar 16:9 dengan area potong 9:16, lalu hasilnya */}
-            <figure className="relative" aria-label="Ilustrasi: bingkai video lebar dipotong menjadi klip vertikal">
-              <div className="relative overflow-hidden rounded-[14px] bg-zinc-900">
-                <img
-                  src="/showcase/podcast.jpg"
-                  alt="Contoh video podcast format lebar"
-                  width={1280}
-                  height={720}
-                  fetchPriority="high"
-                  className="block aspect-[16/9] w-full object-cover"
-                />
-                {/* Area di luar potongan diredupkan */}
-                <div className="absolute inset-y-0 left-0 w-[19%] bg-white/55" />
-                <div className="absolute inset-y-0 left-[50.6%] right-0 bg-white/55" />
-                <div className="absolute inset-y-0 left-[19%] w-[31.6%]">
-                  <CropMarks color={CUT} size={22} weight={4} inset={0} />
-                </div>
-                <span className="absolute left-[19%] top-3 ml-2 rounded px-1.5 py-0.5 font-mono text-[12px] font-semibold text-white" style={{ backgroundColor: CUT }}>
-                  14:08
-                </span>
-              </div>
-
-              <div className="relative -mt-[30%] ml-auto mr-[4%] w-[34%] rounded-[14px] bg-white p-1.5 shadow-[0_24px_48px_-24px_rgba(20,22,28,.45)]">
-                <div className="relative aspect-[9/16] overflow-hidden rounded-[10px] bg-zinc-900">
-                  <img
-                    src="/showcase/podcast.jpg"
-                    alt="Hasil potongan vertikal dengan subtitle"
-                    width={540}
-                    height={960}
-                    className="absolute inset-0 h-full w-full object-cover"
-                    style={{ objectPosition: '30% 50%' }}
-                  />
-                  <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
-                  <Subtitle words={['BANYAK', 'YANG', 'SALAH', 'HITUNG']} active={2} />
-                </div>
-              </div>
-              <figcaption className="mt-3 text-[13px] text-zinc-500">Foto ilustrasi.</figcaption>
-            </figure>
+            <CropDemo />
           </div>
         </section>
 
@@ -275,7 +240,7 @@ export function LandingPage() {
           <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
             <div className="grid gap-12 lg:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)] lg:items-center">
               <div>
-                <h2 className="max-w-[13ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+                <h2 className="max-w-[13ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.03em]" style={display}>
                   Bingkai yang pas untuk tiap jenis video.
                 </h2>
                 <p className="mt-5 max-w-[40ch] text-[16px] leading-relaxed text-zinc-600">
@@ -304,7 +269,7 @@ export function LandingPage() {
 
         {/* ============================== STUDIO ============================== */}
         <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
-          <h2 className="max-w-[18ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+          <h2 className="max-w-[18ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.03em]" style={display}>
             Semua pengaturan di satu layar Studio.
           </h2>
           <div className="relative mt-10">
@@ -337,7 +302,7 @@ export function LandingPage() {
         {/* ============================== CARA KERJA ============================== */}
         <section id="cara-kerja" className="border-y border-zinc-200 bg-white">
           <div className="mx-auto grid max-w-6xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
-            <h2 className="max-w-[12ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+            <h2 className="max-w-[12ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.03em]" style={display}>
               Dari link sampai MP4.
             </h2>
             <ol className="divide-y divide-zinc-200 border-y border-zinc-200">
@@ -359,7 +324,7 @@ export function LandingPage() {
         {/* ============================== HARGA ============================== */}
         <section id="harga" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
           <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <h2 className="max-w-[14ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+            <h2 className="max-w-[14ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.03em]" style={display}>
               Bayar sesuai menit yang kamu render.
             </h2>
             <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">

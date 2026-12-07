@@ -32,7 +32,7 @@ export function PricingPage() {
       <Navbar />
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-14 sm:px-6">
         <div className="mb-12 max-w-2xl">
-          <h1 className="font-display text-[clamp(36px,5.4vw,64px)] font-extrabold leading-[0.95]" style={{ fontStretch: '80%' }}>
+          <h1 className="font-display text-[clamp(36px,5.4vw,64px)] font-extrabold leading-[0.95]" >
             Bayar sesuai menit yang kamu render.
           </h1>
           <p className="mt-4 text-[16px] leading-relaxed text-zinc-600">

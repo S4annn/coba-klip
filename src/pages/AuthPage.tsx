@@ -256,7 +256,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
           <BrandMark tone="dark" />
         </Link>
         <div>
-          <p className="max-w-[16ch] font-display text-[44px] font-extrabold leading-[0.95] tracking-[-0.035em]" style={{ fontStretch: '78%' }}>
+          <p className="max-w-[16ch] font-display text-[44px] font-extrabold leading-[0.95] tracking-[-0.035em]" >
             {mode === 'register' ? 'Klip pertamamu tinggal beberapa menit lagi.' : 'Lanjutkan memotong klipmu.'}
           </p>
           <ul className="mt-8 space-y-3 text-[15px] text-zinc-400">
