@@ -281,12 +281,12 @@ export function CheckoutPage() {
 
               {payConfig && !payConfig.paymentsEnabled && total > 0 && (
                 <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
-                  Pembayaran online belum dibuka. Paket berbayar segera tersedia — sementara kamu tetap bisa memakai paket Gratis.
+                  Pembayaran online belum dibuka. Paket berbayar segera tersedia. Sementara itu kamu tetap bisa memakai paket Gratis.
                 </div>
               )}
               {payConfig?.paymentsEnabled && payConfig.sandbox && total > 0 && (
                 <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 text-[11px] text-zinc-600">
-                  Mode uji (sandbox) — tidak ada uang sungguhan yang ditarik.
+                  Mode uji (sandbox): tidak ada uang sungguhan yang ditarik.
                 </div>
               )}
               {error && (

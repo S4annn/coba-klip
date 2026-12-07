@@ -2216,7 +2216,7 @@ async function analyzeClipsWithLLM({
   const lenRange = resolveLengthRange(clipLength, durationSec);
   const transcriptDigest = hasTranscript
     ? buildSmartTranscriptDigest(transcript, heatmap, durationSec, clipFocus, customPrompt, lenRange.maxSec)
-    : '(Transkrip publik tidak tersedia untuk video ini — gunakan metadata kreator, deskripsi, chapters, dan puncak Most-Replayed untuk memilih momen terbaik.)';
+    : '(Transkrip publik tidak tersedia untuk video ini. Gunakan metadata kreator, deskripsi, chapters, dan puncak Most-Replayed untuk memilih momen terbaik.)';
   const peaks = findDistinctHeatmapPeaks(heatmap, 25);
   const peaksSummary =
     peaks.length > 0
@@ -3020,7 +3020,6 @@ Balas HANYA JSON valid:
   }
 
   if (picked.length === 0) {
-    const cleanTitle = stripEmoji(videoTitle).replace(/\.{2,}/g, '').trim().slice(0, 34);
     const segLabels = ['Momen Pembuka', 'Bagian Seru Tengah', 'Momen Klimaks', 'Penutup Menarik'];
     const fallbackCount = total >= 180 ? 4 : total >= 70 ? 3 : 2;
     const step = total / (fallbackCount + 1);
@@ -3037,7 +3036,7 @@ Balas HANYA JSON valid:
           score: Math.max(74, 84 - i * 2),
           reason:
             'Mode Lokal (AI Director belum aktif atau transkrip dibatasi YouTube). Aktifkan API Key Gemini di Pengaturan agar AI menonton video langsung dan memilih momen terbaik.',
-          title: cleanTitle ? `${label} — ${cleanTitle}` : `${label} (${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')})`,
+          title: `${label} (${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')})`,
         });
       }
     }
@@ -3063,7 +3062,7 @@ Balas HANYA JSON valid:
       video_summary: localProfile.video_summary,
       clip_strategy: localProfile.clip_strategy,
       engine: localEngine,
-      ai_error: aiError || (!effectiveKey ? 'API Key AI belum diatur — aktifkan di Pengaturan agar AI menonton video secara langsung.' : null),
+      ai_error: aiError || (!effectiveKey ? 'API Key AI belum diatur. Aktifkan di Pengaturan agar AI menonton video secara langsung.' : null),
     },
     clips: picked.map((p) => ({
       title: p.title,
@@ -3083,7 +3082,7 @@ Balas HANYA JSON valid:
         retention: Math.max(70, p.score - 2),
         shareability: Math.max(70, p.score - 1),
       },
-      social_caption: `${p.title} — menurut kamu gimana? Tulis di komentar! #fyp #reels #shorts #cobaklip`,
+      social_caption: `${p.title}. Menurut kamu gimana? Tulis di komentar! #fyp #reels #shorts #cobaklip`,
       viral_reason: p.reason,
     })),
   };
@@ -3197,7 +3196,7 @@ export async function analyzeVideoForClips(videoPath, durationSec, clipLength = 
     enable_zoom: 0,
     subtitles: [],
     viral_score: Math.max(80, Math.min(95, Math.round(76 + w.density * 18 - i * 2))),
-    viral_reason: `Kepadatan suara aktif ${Math.round(w.density * 100)}% — minim jeda kosong.`,
+    viral_reason: `Kepadatan suara aktif ${Math.round(w.density * 100)}%, minim jeda kosong.`,
   }));
 }
 
@@ -3375,7 +3374,7 @@ export async function generateSocialCaptionWithAI({
 }) {
   const snippet = (subtitles || []).map((s) => s.text).join(' ').slice(0, 1200);
   if (!apiKey) {
-    return `${clipTitle} — tonton sampai habis! Menurut kamu gimana? #fyp #reels #shorts #viral #cobaklip`;
+    return `${clipTitle}. Tonton sampai habis! Menurut kamu gimana? #fyp #reels #shorts #viral #cobaklip`;
   }
   const prompt = `Tulis 1 caption TikTok/Reels/Shorts Bahasa Indonesia yang natural, singkat (1–2 kalimat), memancing komentar, dan akhiri dengan 5 hashtag relevan untuk klip berjudul "${clipTitle}" dari video "${videoTitle}".
 Isi klip: "${snippet}"
@@ -3387,7 +3386,7 @@ Balas HANYA JSON: {"caption": "..."}`;
   } catch {
     // fallback
   }
-  return `${clipTitle} — tonton sampai habis! #fyp #reels #shorts #cobaklip`;
+  return `${clipTitle}. Tonton sampai habis! #fyp #reels #shorts #cobaklip`;
 }
 
 function formatSrtTime(sec) {

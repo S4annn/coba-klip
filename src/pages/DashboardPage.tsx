@@ -313,7 +313,7 @@ export function DashboardPage() {
               <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-12 text-center">
                 <p className="text-sm font-medium text-zinc-800">Belum ada hasil video MP4 yang dirender.</p>
                 <p className="mt-1 text-xs text-zinc-500">
-                  Buka salah satu proyek di Studio lalu klik Export MP4 — semua hasil render akan tersimpan permanen di sini.
+                  Buka salah satu proyek di Studio lalu klik Ekspor MP4. Semua hasil render tersimpan di sini.
                 </p>
               </div>
             ) : (

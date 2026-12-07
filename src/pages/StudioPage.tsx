@@ -1194,7 +1194,7 @@ export function StudioPage() {
     const style = editCfg.cameraStyle || (draft?.enable_zoom ? 'punch_zoom' : 'static');
     if (style === 'auto_track') {
       const lbl = autoTrackLive
-        ? `TRACK ${Math.round(autoTrackLive.faceX)}%${autoTrackLive.speaker ? ` • ${autoTrackLive.speaker}` : ''}`
+        ? `Ikuti wajah ${Math.round(autoTrackLive.faceX)}%${autoTrackLive.speaker ? `, ${autoTrackLive.speaker}` : ''}`
         : 'AUTO-TRACK SIAP';
       return { crop: draft?.crop_mode || 'center', zoom: 1, label: lbl };
     }
@@ -1428,10 +1428,9 @@ export function StudioPage() {
                 {formatDurationShort(project.duration_sec)}
               </span>
             </div>
-            <div className="text-[11.5px] text-zinc-500">
-              {project.channel_name ? `${project.channel_name} • ` : ''}
-              {project.analysis?.content_type ? `${project.analysis.content_type} • ` : ''}
-              Kredit {user?.credits_remaining.toFixed(1)} mnt
+            <div className="flex items-center gap-3 text-[12px] text-zinc-500">
+              {project.channel_name && <span className="truncate">{project.channel_name}</span>}
+              <span className="shrink-0 text-zinc-400">Sisa {user?.credits_remaining.toFixed(1)} menit render</span>
             </div>
           </div>
         </div>
@@ -1819,7 +1818,7 @@ export function StudioPage() {
                       type="button"
                       onClick={handleWhisperTranscribe}
                       disabled={whispering}
-                      title="Klip ini masih memakai subtitle analisa awal — klik untuk sinkron presisi per 10 detik"
+                      title="Klip ini masih memakai subtitle analisa awal. Klik untuk sinkron presisi per 10 detik"
                       className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-600/15 px-2 py-1 text-[12px] font-medium text-orange-300 transition hover:bg-orange-600/25 disabled:opacity-50"
                     >
                       {whispering ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
@@ -1978,7 +1977,7 @@ export function StudioPage() {
                           style={{ height: `${camRatioPct}%` }}
                         >
                           <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-orange-400">
-                            FACECAM {camRatioPct}% • X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
+                            Facecam {camRatioPct}%, X:{Math.round(facecamBox.x * 100)}% Y:{Math.round(facecamBox.y * 100)}%
                           </span>
                         </div>
                         <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[12px] text-zinc-300">
@@ -3533,7 +3532,7 @@ export function StudioPage() {
                 </div>
 
                 <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3 text-[11.5px] text-zinc-500">
-                  Shortcut Studio: Space (Putar/Jeda) • ←/→ (±1d) • [ / ] (Set Awal/Akhir) • Ctrl+S (Simpan)
+                  Pintasan: Spasi untuk putar/jeda, ← → untuk geser 1 detik, [ dan ] untuk titik awal/akhir, Ctrl+S untuk simpan.
                 </div>
               </div>
             )}

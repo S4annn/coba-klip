@@ -102,7 +102,7 @@ export function BillingPage() {
             <div>
               <div className="font-semibold">
                 {orderState.status === 'paid'
-                  ? `Pembayaran diterima — paket ${orderState.plan_name} aktif.`
+                  ? `Pembayaran diterima, paket ${orderState.plan_name} aktif.`
                   : orderState.status === 'pending'
                     ? 'Menunggu konfirmasi pembayaran…'
                     : 'Pembayaran tidak selesai.'}
@@ -122,8 +122,7 @@ export function BillingPage() {
               {user.credits_remaining.toFixed(1)} / {user.credits_minutes} menit tersisa
             </div>
             <div className="mt-1 text-xs text-zinc-500">
-              {user.planDetails.maxResolution} •{' '}
-              {user.planDetails.watermark ? 'Dengan watermark' : 'Tanpa watermark'}
+              Ekspor {user.planDetails.maxResolution}, {user.planDetails.watermark ? 'dengan watermark' : 'tanpa watermark'}
             </div>
           </div>
           <Link

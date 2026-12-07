@@ -12,7 +12,7 @@
   --font-display: 'Bricolage Grotesque', 'Figtree', ui-sans-serif, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --color-paper: #EEF0F4;
+  --color-paper: #F7F8FA;
   --color-ink: #14161C;
   --color-cut: #2E3BFF;
   --color-mark: #FF2E7E;
@@ -115,14 +115,13 @@
 .studio-dark ::-webkit-scrollbar-thumb { background: #262A33; }
 .studio-dark ::-webkit-scrollbar-thumb:hover { background: #3A3F4B; }
 
-/* Navbar di atas landing gelap */
-.dark-nav nav,
-.dark-nav nav a { color: #A3AABB; }
-.dark-nav nav a:hover { color: #FFFFFF; }
-.dark-nav a[href='/masuk'] { color: #C9CEDA; }
-.dark-nav a[href='/masuk']:hover { color: #FFFFFF; background: rgba(255,255,255,.08); }
-.dark-nav a[href='/daftar'] { background: #2E3BFF; border-color: #2E3BFF; }
-.dark-nav a[href='/daftar']:hover { background: #4552FF; }
-.dark-nav button { color: #C9CEDA; }
-.dark-nav a[href='/dashboard'] { background: #2E3BFF; }
-.dark-nav a[href='/dashboard']:hover { background: #4552FF; }
+/* R-39: semua kontrol yang bisa diklik menampilkan kursor tangan; yang nonaktif tidak */
+@layer base {
+  a[href], button:not(:disabled), summary, select, label[for],
+  input[type='checkbox'], input[type='radio'], [role='button'], [role='tab'], [role='switch'] {
+    cursor: pointer;
+  }
+  button:disabled, [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+}
