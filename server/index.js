@@ -93,6 +93,94 @@ function renderProgressFor(clipId) {
   };
 }
 
+// ======================= ANALISA DI LATAR BELAKANG =======================
+// Analisa video (baca YouTube, transkrip, pilih momen) bisa lebih dari 60 detik. Proxy Vercel memutus
+// permintaan setelah ~60 dtk (504), jadi analisa dijalankan di latar belakang dan klien memantau statusnya.
+const analysisQueue = createJobQueue(Math.max(1, Number(process.env.ANALYSIS_CONCURRENCY) || 2));
+/** Status analisa per proyek (memori): { kind, stage, startedAt, engine, aiError } */
+const projectJobs = new Map();
+
+const ANALYSIS_STAGE_LABEL = {
+  queued: 'Menunggu giliran',
+  reading: 'Membaca video',
+  transcribing: 'Mendengarkan audio',
+  choosing: 'Memilih momen terbaik',
+  saving: 'Menyimpan klip',
+};
+
+function projectJobFor(projectId) {
+  const j = projectJobs.get(projectId);
+  if (!j) return null;
+  return {
+    kind: j.kind,
+    stage: j.stage,
+    label: ANALYSIS_STAGE_LABEL[j.stage] || 'Menganalisa',
+    elapsedSec: Math.round((Date.now() - j.startedAt) / 1000),
+    engine: j.engine || null,
+    aiError: j.aiError || null,
+  };
+}
+
+function friendlyAnalysisError(raw) {
+  const msg = String(raw || '');
+  if (/dibatasi YouTube|Sign in to confirm|not a bot|403|429/i.test(msg)) {
+    return 'YouTube menolak permintaan server untuk video ini. Coba lagi beberapa menit lagi, atau unggah file MP4-nya.';
+  }
+  if (/private|tidak tersedia|unavailable|removed|dihapus/i.test(msg)) {
+    return 'Video tidak bisa dibuka (privat, dihapus, atau dibatasi wilayah). Periksa link-nya.';
+  }
+  if (/Invalid data found|moov atom|could not find codec/i.test(msg)) {
+    return 'File video rusak atau formatnya tidak didukung. Coba ekspor ulang sebagai MP4 (H.264).';
+  }
+  return msg && msg.length <= 160 ? msg : 'Analisa gagal karena kesalahan di server. Coba lagi sebentar lagi.';
+}
+
+/**
+ * Jalankan analisa proyek di latar belakang.
+ * fn(setStage) mengembalikan { engine, aiError } opsional.
+ * keepReadyOnFail: untuk analisa ulang, proyek tetap 'ready' (klip lama masih bisa dipakai) dan error disimpan.
+ */
+function runProjectJob(projectId, kind, fn, { keepReadyOnFail = false, onFail = null } = {}) {
+  const job = { kind, stage: 'queued', startedAt: Date.now() };
+  projectJobs.set(projectId, job);
+  const setStage = (stage) => {
+    job.stage = stage;
+  };
+  analysisQueue
+    .run(async () => {
+      setStage('reading');
+      return fn(setStage);
+    })
+    .then(async (note) => {
+      job.stage = 'done';
+      job.engine = note?.engine || null;
+      job.aiError = note?.aiError || null;
+      await dbRun("UPDATE projects SET status = 'ready', error_message = NULL WHERE id = ?", [projectId]);
+    })
+    .catch(async (err) => {
+      console.error('[CobaKlip Analisa] gagal', projectId, err?.message);
+      const friendly = friendlyAnalysisError(err?.message);
+      job.stage = 'failed';
+      job.aiError = friendly;
+      try {
+        if (onFail) await onFail(err);
+        await dbRun('UPDATE projects SET status = ?, error_message = ? WHERE id = ?', [
+          keepReadyOnFail ? 'ready' : 'failed',
+          friendly.slice(0, 300),
+          projectId,
+        ]);
+      } catch {
+        // abaikan
+      }
+    })
+    .finally(() => {
+      // Simpan ringkasan sebentar supaya klien sempat membacanya
+      setTimeout(() => {
+        if (projectJobs.get(projectId) === job) projectJobs.delete(projectId);
+      }, 10 * 60 * 1000).unref?.();
+    });
+}
+
 /** Ubah pesan teknis FFmpeg / yt-dlp menjadi penjelasan yang bisa ditindaklanjuti pengguna. */
 function friendlyRenderError(raw) {
   const msg = String(raw || '');
@@ -131,9 +219,10 @@ app.use(
   otpSendLimiter
 );
 // Batasi pekerjaan berat (AI / unduh YouTube) per IP
+const importLimiter = rateLimit({ key: 'import', windowMs: 60 * 60 * 1000, max: 30 });
 app.use(
-  ['/api/projects/youtube', '/api/projects/upload'],
-  rateLimit({ key: 'import', windowMs: 60 * 60 * 1000, max: 30 })
+  ['/api/projects/youtube', '/api/projects/upload', '/api/uploads/start'],
+  (req, res, next) => (req.method === 'POST' ? importLimiter(req, res, next) : next())
 );
 
 // Pastikan schema DB siap sebelum route API dijalankan (termasuk cold start serverless)
@@ -1184,11 +1273,108 @@ async function checkProjectLimit(user) {
   return null;
 }
 
+/** Analisa video unggahan: metadata, thumbnail, transkrip (Groq/Gemini bila ada), lalu pilih momen. */
+async function analyzeUploadedProject({ user, projectId, videoPath, title, clipLength, setStage }) {
+  const thumbFilename = `${projectId}.jpg`;
+  const thumbPath = path.join(THUMBS_DIR, thumbFilename);
+  const meta = await probeVideo(videoPath);
+  try {
+    await generateThumbnail(videoPath, thumbPath, Math.min(2, meta.durationSec / 4));
+  } catch {
+    // lanjut tanpa thumbnail jika gagal
+  }
+  await dbRun(
+    'UPDATE projects SET thumbnail_filename = ?, duration_sec = ?, width = ?, height = ?, file_size_bytes = ? WHERE id = ?',
+    [fs.existsSync(thumbPath) ? thumbFilename : null, meta.durationSec, meta.width, meta.height, meta.fileSizeBytes, projectId]
+  );
+
+  const effectiveGroq =
+    user.groq_api_key ||
+    (String(user.ai_api_key || '').startsWith('gsk_') ? user.ai_api_key : '') ||
+    process.env.GROQ_API_KEY ||
+    '';
+  const effectiveGemini =
+    (user.ai_api_key && !String(user.ai_api_key).startsWith('gsk_') && !String(user.ai_api_key).startsWith('sk-')
+      ? user.ai_api_key
+      : '') ||
+    process.env.GEMINI_API_KEY ||
+    '';
+  let drafts = [];
+  let engine = 'Lokal';
+  let aiError = null;
+
+  if ((effectiveGroq && meta.durationSec <= 2100) || (effectiveGemini && meta.durationSec <= 900)) {
+    try {
+      setStage('transcribing');
+      const sttRes = effectiveGroq
+        ? await transcribeWithGroqWhisper({ inputPath: videoPath, groqApiKey: effectiveGroq, language: 'auto' })
+        : await transcribeWithGeminiAudio({ inputPath: videoPath, apiKey: effectiveGemini, durationSec: meta.durationSec });
+      if (sttRes.lines.length >= 2) {
+        setStage('choosing');
+        const planRes = await buildYoutubeClipsPlan({
+          videoTitle: title,
+          durationSec: meta.durationSec,
+          transcript: sttRes.lines,
+          clipFocus: 'auto',
+          clipLength,
+          aiApiKey: user.ai_api_key || effectiveGroq || process.env.GEMINI_API_KEY || '',
+          aiProvider: user.ai_provider || 'gemini',
+        });
+        drafts = planRes.clips || [];
+        engine = planRes.engine || engine;
+        aiError = planRes.aiError || null;
+        await dbRun('UPDATE projects SET transcript_json = ?, analysis_json = ? WHERE id = ?', [
+          JSON.stringify(sttRes.lines.slice(0, 4000)),
+          JSON.stringify(planRes.analysis || {}),
+          projectId,
+        ]);
+      }
+    } catch (whErr) {
+      console.warn('[CobaKlip Upload STT skipped]:', whErr.message);
+    }
+  }
+
+  if (drafts.length === 0) {
+    setStage('choosing');
+    drafts = await analyzeVideoForClips(videoPath, meta.durationSec, clipLength);
+  }
+  setStage('saving');
+  await insertClipsForProject(projectId, user.id, drafts);
+  return { engine, aiError };
+}
+
+/** Buat baris proyek unggahan (status 'processing') lalu jalankan analisa di latar belakang. */
+async function startUploadProject({ user, videoFilename, title, clipLength }) {
+  const projectId = generateId('prj_');
+  const videoPath = path.join(UPLOADS_DIR, videoFilename);
+  const size = fs.existsSync(videoPath) ? fs.statSync(videoPath).size : 0;
+  await dbRun(
+    `INSERT INTO projects (
+      id, user_id, title, source_type, video_filename, thumbnail_filename,
+      duration_sec, width, height, file_size_bytes, status
+    ) VALUES (?, ?, ?, 'upload', ?, NULL, 0, 0, 0, ?, 'processing')`,
+    [projectId, user.id, title, videoFilename, size]
+  );
+  runProjectJob(
+    projectId,
+    'upload',
+    (setStage) => analyzeUploadedProject({ user, projectId, videoPath, title, clipLength, setStage }),
+    {
+      onFail: async () => {
+        // File rusak/tidak terbaca tidak perlu disimpan
+        try { if (fs.existsSync(videoPath)) fs.unlinkSync(videoPath); } catch { /* ignore */ }
+      },
+    }
+  );
+  return dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
+}
+
+const CLIP_LENGTHS = ['auto', 'short', 'medium', 'long', 'xl'];
+
 app.post('/api/projects/upload', requireAuth, async (req, res) => {
   if (IS_VERCEL) {
     return res.status(400).json({
-      error:
-        'Unggah file besar belum didukung pada hosting Vercel Serverless (batas 4,5 MB). Gunakan impor tautan YouTube instan di atas, atau jalankan server lokal (npm start) untuk unggah MP4 hingga 500MB.',
+      error: 'Unggah langsung belum didukung di hosting ini. Gunakan unggah bertahap dari halaman Dashboard.',
     });
   }
 
@@ -1202,120 +1388,116 @@ app.post('/api/projects/upload', requireAuth, async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ error: 'Pilih file video terlebih dahulu.' });
     }
-
-    const videoFilename = req.file.filename;
-    const videoPath = path.join(UPLOADS_DIR, videoFilename);
-    const projectId = generateId('prj_');
-    const thumbFilename = `${projectId}.jpg`;
-    const thumbPath = path.join(THUMBS_DIR, thumbFilename);
     const title =
       String(req.body?.title || '').trim() ||
       path.basename(req.file.originalname, path.extname(req.file.originalname)) ||
       'Proyek Video Baru';
-
+    const clipLength = CLIP_LENGTHS.includes(req.body?.clipLength) ? req.body.clipLength : 'auto';
     try {
-      const meta = await probeVideo(videoPath);
-      try {
-        await generateThumbnail(videoPath, thumbPath, Math.min(2, meta.durationSec / 4));
-      } catch {
-        // lanjut tanpa thumbnail jika gagal
-      }
-
-      await dbRun(
-        `INSERT INTO projects (
-          id, user_id, title, source_type, video_filename, thumbnail_filename,
-          duration_sec, width, height, file_size_bytes, status
-        ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, 'ready')`,
-        [
-          projectId,
-          req.user.id,
-          title,
-          videoFilename,
-          fs.existsSync(thumbPath) ? thumbFilename : null,
-          meta.durationSec,
-          meta.width,
-          meta.height,
-          meta.fileSizeBytes,
-        ]
-      );
-
-      const clipLength = ['auto', 'short', 'medium', 'long', 'xl'].includes(req.body?.clipLength)
-        ? req.body.clipLength
-        : 'auto';
-
-      const effectiveGroq =
-        req.user.groq_api_key ||
-        (String(req.user.ai_api_key || '').startsWith('gsk_') ? req.user.ai_api_key : '') ||
-        process.env.GROQ_API_KEY ||
-        '';
-      const effectiveGemini =
-        (req.user.ai_api_key && !String(req.user.ai_api_key).startsWith('gsk_') && !String(req.user.ai_api_key).startsWith('sk-')
-          ? req.user.ai_api_key
-          : '') ||
-        process.env.GEMINI_API_KEY ||
-        '';
-      let drafts = [];
-      let uploadTranscript = [];
-      let uploadAnalysis = null;
-
-      if ((effectiveGroq && meta.durationSec <= 2100) || (effectiveGemini && meta.durationSec <= 900)) {
-        try {
-          const sttRes = effectiveGroq
-            ? await transcribeWithGroqWhisper({
-                inputPath: videoPath,
-                groqApiKey: effectiveGroq,
-                language: 'auto',
-              })
-            : await transcribeWithGeminiAudio({
-                inputPath: videoPath,
-                apiKey: effectiveGemini,
-                durationSec: meta.durationSec,
-              });
-          if (sttRes.lines.length >= 2) {
-            uploadTranscript = sttRes.lines;
-            const planRes = await buildYoutubeClipsPlan({
-              videoTitle: title,
-              durationSec: meta.durationSec,
-              transcript: uploadTranscript,
-              clipFocus: 'auto',
-              clipLength,
-              aiApiKey: req.user.ai_api_key || effectiveGroq || process.env.GEMINI_API_KEY || '',
-              aiProvider: req.user.ai_provider || 'gemini',
-            });
-            drafts = planRes.clips || [];
-            uploadAnalysis = planRes.analysis || null;
-            await dbRun('UPDATE projects SET transcript_json = ?, analysis_json = ? WHERE id = ?', [
-              JSON.stringify(uploadTranscript.slice(0, 4000)),
-              JSON.stringify(uploadAnalysis || {}),
-              projectId,
-            ]);
-          }
-        } catch (whErr) {
-          console.warn('[CobaKlip Upload STT skipped]:', whErr.message);
-        }
-      }
-
-      if (drafts.length === 0) {
-        drafts = await analyzeVideoForClips(videoPath, meta.durationSec, clipLength);
-      }
-
-      const clips = await insertClipsForProject(projectId, req.user.id, drafts);
-      const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
-
-      res.status(201).json({
-        project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
-        clips,
-        whisperTranscribed: uploadTranscript.length > 0,
-      });
+      const project = await startUploadProject({ user: req.user, videoFilename: req.file.filename, title, clipLength });
+      res.status(202).json({ project: formatProjectRow({ ...project, clip_count: 0, rendered_count: 0 }), job: projectJobFor(project.id) });
     } catch (procErr) {
-      try {
-        fs.unlinkSync(videoPath);
-      } catch {
-        // ignore
-      }
       res.status(500).json({ error: `Gagal memproses video: ${procErr.message}` });
     }
   });
+});
+
+// ======================= UNGGAH BERTAHAP (lewat proxy Vercel, batas 4,5 MB per permintaan) =======================
+const UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+/** uploadId -> { userId, tempPath, size, received, nextIndex, ext, title, clipLength, updatedAt } */
+const chunkUploads = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, u] of chunkUploads) {
+    if (now - u.updatedAt > 60 * 60 * 1000) {
+      try { if (fs.existsSync(u.tempPath)) fs.unlinkSync(u.tempPath); } catch { /* ignore */ }
+      chunkUploads.delete(id);
+    }
+  }
+}, 10 * 60 * 1000).unref?.();
+
+app.post('/api/uploads/start', requireAuth, async (req, res) => {
+  if (IS_VERCEL) return res.status(501).json({ error: 'Unggah video butuh server dengan penyimpanan.' });
+  const limitErr = await checkProjectLimit(req.user);
+  if (limitErr) return res.status(403).json({ error: limitErr });
+  const fileName = String(req.body?.fileName || '').slice(0, 200);
+  const size = Math.floor(num(req.body?.size, 0));
+  const ext = path.extname(fileName).toLowerCase();
+  if (!ALLOWED_VIDEO_EXT.includes(ext)) {
+    return res.status(400).json({ error: `Format tidak didukung. Gunakan ${ALLOWED_VIDEO_EXT.join(', ')}.` });
+  }
+  if (size <= 0) return res.status(400).json({ error: 'File kosong.' });
+  if (size > MAX_UPLOAD_BYTES) return res.status(400).json({ error: 'Ukuran file maksimal 500 MB.' });
+  // Satu pengguna maksimal 2 unggahan bersamaan
+  const mine = [...chunkUploads.values()].filter((u) => u.userId === req.user.id);
+  if (mine.length >= 2) return res.status(429).json({ error: 'Selesaikan unggahan sebelumnya dulu.' });
+
+  const uploadId = generateId('upl_');
+  const tempPath = path.join(UPLOADS_DIR, `${uploadId}.part`);
+  fs.writeFileSync(tempPath, Buffer.alloc(0));
+  chunkUploads.set(uploadId, {
+    userId: req.user.id,
+    tempPath,
+    size,
+    received: 0,
+    nextIndex: 0,
+    ext,
+    title: String(req.body?.title || '').trim().slice(0, 200) || path.basename(fileName, ext) || 'Proyek Video Baru',
+    clipLength: CLIP_LENGTHS.includes(req.body?.clipLength) ? req.body.clipLength : 'auto',
+    updatedAt: Date.now(),
+  });
+  res.json({ uploadId, chunkSize: UPLOAD_CHUNK_BYTES });
+});
+
+app.put(
+  '/api/uploads/:uploadId/chunk',
+  requireAuth,
+  express.raw({ type: () => true, limit: UPLOAD_CHUNK_BYTES + 64 * 1024 }),
+  async (req, res) => {
+    const u = chunkUploads.get(req.params.uploadId);
+    if (!u || u.userId !== req.user.id) return res.status(404).json({ error: 'Sesi unggah tidak ditemukan. Ulangi unggah.' });
+    const index = Math.floor(num(req.query?.index, -1));
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (index === u.nextIndex - 1) {
+      // Potongan yang sama dikirim ulang (mis. jaringan putus setelah server menerima): abaikan
+      return res.json({ received: u.received });
+    }
+    if (index !== u.nextIndex) return res.status(409).json({ error: 'Urutan potongan tidak sesuai.', expected: u.nextIndex });
+    if (buf.length === 0) return res.status(400).json({ error: 'Potongan kosong.' });
+    if (u.received + buf.length > u.size) return res.status(400).json({ error: 'Ukuran file tidak sesuai.' });
+    fs.appendFileSync(u.tempPath, buf);
+    u.received += buf.length;
+    u.nextIndex += 1;
+    u.updatedAt = Date.now();
+    res.json({ received: u.received });
+  }
+);
+
+app.post('/api/uploads/:uploadId/finish', requireAuth, async (req, res) => {
+  const u = chunkUploads.get(req.params.uploadId);
+  if (!u || u.userId !== req.user.id) return res.status(404).json({ error: 'Sesi unggah tidak ditemukan. Ulangi unggah.' });
+  if (u.received !== u.size) {
+    return res.status(400).json({ error: `Unggahan belum lengkap (${u.received} dari ${u.size} byte).` });
+  }
+  chunkUploads.delete(req.params.uploadId);
+  const videoFilename = `vid_${crypto.randomBytes(8).toString('hex')}${u.ext}`;
+  fs.renameSync(u.tempPath, path.join(UPLOADS_DIR, videoFilename));
+  try {
+    const project = await startUploadProject({ user: req.user, videoFilename, title: u.title, clipLength: u.clipLength });
+    res.status(202).json({ project: formatProjectRow({ ...project, clip_count: 0, rendered_count: 0 }), job: projectJobFor(project.id) });
+  } catch (err) {
+    res.status(500).json({ error: `Gagal memproses video: ${err.message}` });
+  }
+});
+
+app.delete('/api/uploads/:uploadId', requireAuth, (req, res) => {
+  const u = chunkUploads.get(req.params.uploadId);
+  if (u && u.userId === req.user.id) {
+    try { if (fs.existsSync(u.tempPath)) fs.unlinkSync(u.tempPath); } catch { /* ignore */ }
+    chunkUploads.delete(req.params.uploadId);
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/projects/youtube', requireAuth, async (req, res) => {
@@ -1323,13 +1505,11 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
   if (limitErr) return res.status(403).json({ error: limitErr });
 
   const url = String(req.body?.url || '').trim();
-  const customTitle = String(req.body?.title || '').trim();
+  const customTitle = String(req.body?.title || '').trim().slice(0, 200);
   const clipFocus = ['auto', 'funny', 'informative', 'debate'].includes(req.body?.clipFocus)
     ? req.body.clipFocus
     : 'auto';
-  const clipLength = ['auto', 'short', 'medium', 'long', 'xl'].includes(req.body?.clipLength)
-    ? req.body.clipLength
-    : 'auto';
+  const clipLength = CLIP_LENGTHS.includes(req.body?.clipLength) ? req.body.clipLength : 'auto';
   const customPrompt = String(req.body?.customPrompt || '').trim();
   const scanStartSec = Math.max(0, Number(req.body?.scanStartSec) || 0);
   const scanEndSec = Math.max(0, Number(req.body?.scanEndSec) || 0);
@@ -1337,13 +1517,36 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
   if (!url) {
     return res.status(400).json({ error: 'Tempel link YouTube terlebih dahulu.' });
   }
+  const videoId = extractYoutubeId(url);
+  if (!videoId) {
+    return res.status(400).json({ error: 'Link YouTube tidak dikenali. Contoh: https://youtu.be/xxxxxxxxxxx' });
+  }
 
+  // Buat proyek segera, analisa berjalan di latar belakang (hindari batas waktu proxy 60 dtk)
   const projectId = generateId('prj_');
+  const canonical = `https://www.youtube.com/watch?v=${videoId}`;
+  await dbRun(
+    `INSERT INTO projects (
+      id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
+      duration_sec, width, height, file_size_bytes, channel_name, status
+    ) VALUES (?, ?, ?, 'youtube', ?, '', ?, 0, 1280, 720, 0, '', 'processing')`,
+    [projectId, req.user.id, customTitle || 'Video YouTube', canonical, `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`]
+  );
+  const user = req.user;
 
-  try {
+  runProjectJob(projectId, 'youtube', async (setStage) => {
+    setStage('reading');
     const info = await inspectYoutubeInstant(url);
     const title = customTitle || info.title || 'Import YouTube';
+    await dbRun('UPDATE projects SET title = ?, duration_sec = ?, channel_name = ?, thumbnail_filename = ? WHERE id = ?', [
+      title,
+      info.durationSec || 0,
+      info.channelName || '',
+      info.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      projectId,
+    ]);
 
+    setStage('choosing');
     const planResult = await buildYoutubeClipsPlan({
       videoUrl: info.canonicalUrl,
       videoTitle: title,
@@ -1360,47 +1563,35 @@ app.post('/api/projects/youtube', requireAuth, async (req, res) => {
       customPrompt,
       scanStartSec,
       scanEndSec,
-      aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
-      aiProvider: req.user.ai_provider || 'gemini',
+      aiApiKey: user.ai_api_key || process.env.GEMINI_API_KEY || '',
+      aiProvider: user.ai_provider || 'gemini',
     });
 
+    setStage('saving');
     const finalDuration = Math.max(info.durationSec, planResult.detectedDurationSec || 0);
-
     await dbRun(
-      `INSERT INTO projects (
-        id, user_id, title, source_type, source_url, video_filename, thumbnail_filename,
-        duration_sec, width, height, file_size_bytes, channel_name, analysis_json, transcript_json, status
-      ) VALUES (?, ?, ?, 'youtube', ?, '', ?, ?, ?, ?, 0, ?, ?, ?, 'ready')`,
+      `UPDATE projects SET source_url = ?, duration_sec = ?, width = ?, height = ?, channel_name = ?,
+         analysis_json = ?, transcript_json = ? WHERE id = ?`,
       [
-        projectId,
-        req.user.id,
-        title,
         info.canonicalUrl,
-        info.thumbnailUrl,
         finalDuration,
         info.width,
         info.height,
         info.channelName || planResult.analysis?.creator_name || '',
         JSON.stringify(planResult.analysis || {}),
         JSON.stringify((info.transcript || []).slice(0, 4000)),
+        projectId,
       ]
     );
+    await insertClipsForProject(projectId, user.id, planResult.clips);
+    return { engine: planResult.engine, aiError: planResult.aiError || null };
+  });
 
-    const clips = await insertClipsForProject(projectId, req.user.id, planResult.clips);
-    const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
-
-    res.status(201).json({
-      project: formatProjectRow({ ...project, clip_count: clips.length, rendered_count: 0 }),
-      clips,
-      analysis: planResult.analysis || null,
-      engine: planResult.engine,
-      aiError: planResult.aiError || null,
-      transcriptFound: info.transcript.length > 0,
-      heatmapFound: info.heatmap.length > 0,
-    });
-  } catch (err) {
-    res.status(400).json({ error: err.message || 'Gagal membaca tautan YouTube.' });
-  }
+  const project = await dbGet('SELECT * FROM projects WHERE id = ?', [projectId]);
+  res.status(202).json({
+    project: formatProjectRow({ ...project, clip_count: 0, rendered_count: 0 }),
+    job: projectJobFor(projectId),
+  });
 });
 
 app.get('/api/rendered-videos', requireAuth, async (req, res) => {
@@ -1518,7 +1709,7 @@ app.get('/api/projects/:id', requireAuth, async (req, res) => {
   ]);
   const clips = rows.map(parseClipRow);
 
-  res.json({ project: formatProjectRow(project, true), clips });
+  res.json({ project: formatProjectRow(project, true), clips, job: projectJobFor(project.id) });
 });
 
 app.patch('/api/projects/:id', requireAuth, async (req, res) => {
@@ -1640,7 +1831,13 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
   const scanStartSec = Math.max(0, Number(req.body?.scanStartSec) || 0);
   const scanEndSec = Math.max(0, Number(req.body?.scanEndSec) || 0);
   const replaceExisting = Boolean(req.body?.replaceExisting);
+  if (project.status === 'processing' || projectJobs.get(project.id)?.stage && !['done', 'failed'].includes(projectJobs.get(project.id).stage)) {
+    return res.status(409).json({ error: 'Analisa sebelumnya masih berjalan. Tunggu sebentar.' });
+  }
+  const reqUser = req.user;
+  await dbRun("UPDATE projects SET status = 'processing', error_message = NULL WHERE id = ?", [project.id]);
 
+  runProjectJob(project.id, 'reanalyze', async (setStage) => {
   let drafts = [];
   let engine = 'Lokal';
   let aiError = null;
@@ -1663,8 +1860,8 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
         customPrompt,
         scanStartSec,
         scanEndSec,
-        aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
-        aiProvider: req.user.ai_provider || 'gemini',
+        aiApiKey: reqUser.ai_api_key || process.env.GEMINI_API_KEY || '',
+        aiProvider: reqUser.ai_provider || 'gemini',
       });
       drafts = planResult.clips;
       engine = planResult.engine;
@@ -1691,8 +1888,8 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
       customPrompt,
       scanStartSec,
       scanEndSec,
-      aiApiKey: req.user.ai_api_key || process.env.GEMINI_API_KEY || '',
-      aiProvider: req.user.ai_provider || 'gemini',
+      aiApiKey: reqUser.ai_api_key || process.env.GEMINI_API_KEY || '',
+      aiProvider: reqUser.ai_provider || 'gemini',
     });
     drafts = planResult.clips;
     engine = planResult.engine;
@@ -1723,19 +1920,17 @@ app.post('/api/projects/:id/reanalyze', requireAuth, async (req, res) => {
     analysis = planResult.analysis || null;
   }
 
+  if (drafts.length === 0) throw new Error('Tidak ada momen yang ditemukan. Coba ubah fokus atau rentang menit.');
   if (replaceExisting) {
-    await dbRun("DELETE FROM clips WHERE project_id = ? AND status != 'rendered'", [project.id]);
+    await dbRun("DELETE FROM clips WHERE project_id = ? AND status NOT IN ('rendered', 'rendering')", [project.id]);
   }
 
-  const clips = await insertClipsForProject(project.id, req.user.id, drafts);
-  const updatedProject = await dbGet('SELECT * FROM projects WHERE id = ?', [project.id]);
-  res.status(201).json({
-    clips,
-    analysis,
-    project: formatProjectRow(updatedProject, true),
-    engine,
-    aiError,
-  });
+  setStage('saving');
+  await insertClipsForProject(project.id, reqUser.id, drafts);
+  return { engine, aiError };
+  }, { keepReadyOnFail: true });
+
+  res.status(202).json({ queued: true, job: projectJobFor(project.id) });
 });
 
 app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
@@ -2846,6 +3041,13 @@ if (!IS_VERCEL) {
   ensureDbReady()
     .then(async () => {
       // Render yang terputus karena server restart ditandai gagal agar tidak "berputar" selamanya
+      // Analisa yang terputus karena server restart: proyek baru ditandai gagal, analisa ulang kembali siap
+      await dbRun(
+        "UPDATE projects SET status = 'failed', error_message = 'Server dimulai ulang saat menganalisa. Hapus proyek ini lalu coba lagi.' WHERE status = 'processing' AND id NOT IN (SELECT DISTINCT project_id FROM clips)"
+      );
+      await dbRun(
+        "UPDATE projects SET status = 'ready', error_message = 'Analisa ulang terputus karena server dimulai ulang. Coba lagi.' WHERE status = 'processing'"
+      );
       // Kredit yang sudah dipesan untuk render itu dikembalikan.
       const stuck = await dbAll("SELECT id, user_id, start_sec, end_sec FROM clips WHERE status = 'rendering'");
       for (const c of stuck) {

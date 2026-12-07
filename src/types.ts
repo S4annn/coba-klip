@@ -91,6 +91,7 @@ export interface Project {
   height: number;
   file_size_bytes: number;
   status: 'ready' | 'processing' | 'failed';
+  error_message?: string | null;
   clip_count?: number;
   rendered_count?: number;
   transcript?: TranscriptCue[];
@@ -223,4 +224,14 @@ export interface Invoice {
   payment_method: string;
   status: 'paid' | 'pending' | 'expired' | 'failed' | 'refunded';
   created_at: string;
+}
+
+/** Status analisa proyek yang berjalan di latar belakang */
+export interface ProjectJob {
+  kind: 'youtube' | 'upload' | 'reanalyze';
+  stage: string;
+  label: string;
+  elapsedSec: number;
+  engine?: string | null;
+  aiError?: string | null;
 }

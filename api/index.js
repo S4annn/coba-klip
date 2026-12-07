@@ -145,6 +145,9 @@ export default async function handler(req, res) {
     for (const k of ['content-type', 'cookie', 'authorization', 'accept', 'accept-language']) {
       if (req.headers[k]) fwdHeaders[k] = req.headers[k];
     }
+    // IP asli pengunjung, supaya batas permintaan di backend berlaku per orang (bukan per IP Vercel bersama)
+    const clientIp = String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || '').trim();
+    if (clientIp) fwdHeaders['x-forwarded-for'] = clientIp;
 
     bodyBuf = hasBody ? await readRawBody(req) : undefined;
 
@@ -154,6 +157,14 @@ export default async function handler(req, res) {
       body: hasBody && bodyBuf?.length ? bodyBuf : undefined,
       redirect: 'manual',
       signal: AbortSignal.timeout(55000),
+    }).catch((err) => {
+      // Backend lambat: JANGAN ulangi permintaan di Vercel (bisa membuat proyek/render ganda)
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        const e = new Error('upstream-timeout');
+        e.upstreamTimeout = true;
+        throw e;
+      }
+      throw err;
     });
 
     // Jika Codespace / server backend eksternal sedang tidur, mati (404/502/503), atau port masih Private (302 login),
@@ -181,7 +192,17 @@ export default async function handler(req, res) {
 
     const outBuf = Buffer.from(await upstream.arrayBuffer());
     res.end(outBuf);
-  } catch {
+  } catch (err) {
+    if (err?.upstreamTimeout) {
+      res.statusCode = 504;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          error: 'Server butuh waktu lebih lama dari biasanya. Muat ulang halaman sebentar lagi; prosesnya tetap berjalan.',
+        })
+      );
+      return;
+    }
     return fallbackToVercelApp(req, res, bodyBuf, 'backend-unreachable');
   }
 }

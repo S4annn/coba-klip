@@ -38,7 +38,7 @@ import { useAuth } from '../context/AuthContext';
 import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
 import { UserMenu } from '../components/UserMenu';
 import { clipColor } from '../lib/clipColors';
-import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, SubtitleLine, TranscriptCue, User } from '../types';
+import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, ProjectJob, SubtitleLine, TranscriptCue, User } from '../types';
 
 const DEFAULT_FACECAM: FacecamBox = { x: 0.72, y: 0.66, w: 0.26, h: 0.3, camRatio: 0.38 };
 const DEFAULT_TEASER: HookTeaser = { enabled: false, startSec: 12, durationSec: 3.5, label: 'CUPLIKAN' };
@@ -444,27 +444,68 @@ export function StudioPage() {
     setTimeout(() => setToast(''), 3400);
   };
 
+  const [projectJob, setProjectJob] = useState<ProjectJob | null>(null);
+
+  /** Terapkan data proyek dari server. initial = pertama kali dibuka (pilih klip skor tertinggi). */
+  const applyProjectData = (res: { project: Project; clips: Clip[]; job?: ProjectJob | null }, initial: boolean) => {
+    setProject(res.project);
+    setProjectJob(res.job ?? null);
+    document.title = `${res.project.title.slice(0, 42)} · CobaKlip`;
+    setClips(res.clips);
+    res.clips.filter((c) => c.status === 'rendering').forEach((c) => resumeRender(c.id));
+    if (res.clips.length > 0 && (initial || !res.clips.some((c) => c.id === selectedClipId))) {
+      // Pilih klip skor tertinggi (urutan #1 di daftar Skor) saat pertama kali membuka Studio
+      const initialClip = [...res.clips].sort((a, b) => b.viral_score - a.viral_score)[0];
+      setSelectedClipId(initialClip.id);
+      setDraft(initialClip);
+      setCurrentTime(initialClip.start_sec);
+    }
+  };
+
   useEffect(() => {
     if (!projectId) return;
     setLoading(true);
     api
-      .get<{ project: Project; clips: Clip[] }>(`/api/projects/${projectId}`)
-      .then((res) => {
-        setProject(res.project);
-        document.title = `${res.project.title.slice(0, 42)} · CobaKlip`;
-        setClips(res.clips);
-        res.clips.filter((c) => c.status === 'rendering').forEach((c) => resumeRender(c.id));
-        if (res.clips.length > 0) {
-          // Pilih klip skor viral tertinggi (urutan #1 di daftar Skor) saat pertama kali membuka Studio!
-          const initialClip = [...res.clips].sort((a, b) => b.viral_score - a.viral_score)[0];
-          setSelectedClipId(initialClip.id);
-          setDraft(initialClip);
-          setCurrentTime(initialClip.start_sec);
-        }
-      })
+      .get<{ project: Project; clips: Clip[]; job?: ProjectJob | null }>(`/api/projects/${projectId}`)
+      .then((res) => applyProjectData(res, true))
       .catch((err: any) => setError(err.message || 'Gagal memuat proyek.'))
       .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
+
+  // Analisa berjalan di latar belakang: pantau sampai selesai
+  useEffect(() => {
+    if (!projectId || project?.status !== 'processing') return;
+    let stop = false;
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const res = await api.get<{ project: Project; clips: Clip[]; job?: ProjectJob | null }>(`/api/projects/${projectId}`);
+        if (stop) return;
+        if (res.project.status === 'processing') {
+          setProjectJob(res.job ?? null);
+        } else {
+          const hadClips = clips.length > 0;
+          applyProjectData(res, !hadClips);
+          if (res.project.status === 'ready') {
+            if (res.project.error_message) setError(res.project.error_message);
+            else if (res.job?.aiError) setError(`Pemilihan momen memakai mode dasar (${res.job.aiError}).`);
+            else showToast(`${res.clips.filter((c) => c.status !== 'rendered').length} momen siap diedit.`);
+          }
+          return;
+        }
+      } catch {
+        // jaringan putus sesaat
+      }
+      if (!stop) window.setTimeout(tick, 2500);
+    };
+    const t = window.setTimeout(tick, 2000);
+    return () => {
+      stop = true;
+      window.clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, project?.status]);
 
   // Sync local HTML5 video playbackRate with edit_config.speed
   useEffect(() => {
@@ -1017,14 +1058,10 @@ export function StudioPage() {
     setReanalyzing(true);
     setError('');
     try {
+      if (dirty) await handleSave();
       const sMin = Number(reanalyzeStartMin);
       const eMin = Number(reanalyzeEndMin);
-      const res = await api.post<{
-        clips: Clip[];
-        project?: Project;
-        engine?: string;
-        aiError?: string | null;
-      }>(`/api/projects/${project.id}/reanalyze`, {
+      const res = await api.post<{ job?: ProjectJob | null }>(`/api/projects/${project.id}/reanalyze`, {
         clipFocus: reanalyzeFocus,
         clipLength: reanalyzeLength,
         customPrompt: reanalyzePrompt.trim(),
@@ -1032,18 +1069,9 @@ export function StudioPage() {
         scanEndSec: Number.isFinite(eMin) && eMin > 0 ? eMin * 60 : 0,
         replaceExisting: true,
       });
-      if (res.project) {
-        setProject(res.project);
-      }
-      const renderedOnes = clips.filter((c) => c.status === 'rendered');
-      const merged = [...res.clips, ...renderedOnes];
-      setClips(merged);
-      if (res.clips.length > 0) selectClip(res.clips[0]);
-      if (res.aiError) {
-        setError(`AI Director gagal (${res.aiError}), sementara memakai ${res.engine || 'Mode Lokal'}.`);
-      } else {
-        showToast(`${res.clips.length} momen ditemukan oleh ${res.engine || 'AI Director'}.`);
-      }
+      // Analisa berjalan di server; efek pemantau di atas memuat klip baru saat selesai
+      setProjectJob(res.job ?? null);
+      setProject((prev) => (prev ? { ...prev, status: 'processing', error_message: null } : prev));
     } catch (err: any) {
       setError(err.message || 'Gagal menganalisis ulang.');
     } finally {
@@ -1888,6 +1916,76 @@ export function StudioPage() {
     );
   }
 
+  // Proyek baru: analisa belum selesai
+  if (project.status === 'processing' && clips.length === 0) {
+    const stages = project.source_type === 'youtube' ? ['reading', 'choosing', 'saving'] : ['reading', 'transcribing', 'choosing', 'saving'];
+    const cur = Math.max(0, stages.indexOf(projectJob?.stage || 'reading'));
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#14161C] p-6 text-center text-zinc-100">
+        <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
+        <h1 className="mt-4 max-w-md text-lg font-semibold">{project.title}</h1>
+        <p className="mt-1 text-sm text-zinc-400" aria-live="polite">
+          {projectJob?.label || 'Menganalisa video'}
+          {projectJob && projectJob.elapsedSec > 0 ? ` (${projectJob.elapsedSec} dtk)` : ''}
+        </p>
+        <ol className="mt-6 flex flex-wrap justify-center gap-2 text-[12px]">
+          {stages.map((st, i) => (
+            <li
+              key={st}
+              className={`rounded-full border px-3 py-1 ${
+                i < cur ? 'border-emerald-500/40 text-emerald-300' : i === cur ? 'border-orange-500/50 text-orange-200' : 'border-zinc-800 text-zinc-500'
+              }`}
+            >
+              {{ reading: 'Membaca video', transcribing: 'Mendengarkan audio', choosing: 'Memilih momen', saving: 'Menyiapkan klip' }[st]}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-6 max-w-sm text-[13px] leading-relaxed text-zinc-500">
+          Biasanya kurang dari 1 menit, video panjang bisa lebih lama. Halaman ini boleh ditutup; prosesnya tetap berjalan
+          dan proyek muncul di Dashboard.
+        </p>
+        <Link to="/dashboard" className="mt-5 rounded-lg border border-zinc-800 px-4 py-2 text-xs text-zinc-300 hover:text-white">
+          Ke Dashboard
+        </Link>
+      </div>
+    );
+  }
+
+  if (project.status === 'failed' && clips.length === 0) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#14161C] p-6 text-center text-zinc-100">
+        <h1 className="max-w-md text-lg font-semibold">Analisa video gagal</h1>
+        <p className="mt-2 max-w-md text-sm leading-relaxed text-rose-300">{project.error_message || 'Terjadi kesalahan saat menganalisa.'}</p>
+        <div className="mt-6 flex flex-wrap justify-center gap-2">
+          {project.source_type === 'youtube' && project.source_url && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await api.post<{ project: Project }>('/api/projects/youtube', { url: project.source_url, clipFocus: 'auto', clipLength: 'auto' });
+                  await api.delete(`/api/projects/${project.id}`).catch(() => {});
+                  window.location.href = `/studio/${res.project.id}`;
+                } catch (err: any) {
+                  setError(err.message || 'Gagal mencoba lagi.');
+                }
+              }}
+              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-medium text-white hover:bg-orange-500"
+            >
+              Coba lagi
+            </button>
+          )}
+          <Link to="/dashboard?upload=1" className="rounded-lg border border-zinc-700 px-4 py-2 text-xs text-zinc-200 hover:text-white">
+            Unggah MP4 saja
+          </Link>
+          <Link to="/dashboard" className="rounded-lg border border-zinc-800 px-4 py-2 text-xs text-zinc-400 hover:text-white">
+            Ke Dashboard
+          </Link>
+        </div>
+        {error && <p className="mt-4 text-xs text-rose-400">{error}</p>}
+      </div>
+    );
+  }
+
   const effectiveDuration = clipDuration / (editCfg.speed || 1);
   const breakdown = draft?.score_breakdown || {
     hook: draft?.viral_score || 85,
@@ -2125,11 +2223,11 @@ export function StudioPage() {
               <button
                 type="button"
                 onClick={handleReanalyze}
-                disabled={reanalyzing}
+                disabled={reanalyzing || project.status === 'processing'}
                 className="inline-flex shrink-0 items-center gap-1 rounded-md bg-orange-600 px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-orange-500 disabled:opacity-40"
               >
-                <RefreshCw className={`h-3 w-3 ${reanalyzing ? 'animate-spin' : ''}`} />
-                Cari ulang
+                <RefreshCw className={`h-3 w-3 ${reanalyzing || project.status === 'processing' ? 'animate-spin' : ''}`} />
+                {project.status === 'processing' ? 'Mencari…' : 'Cari ulang'}
               </button>
             </div>
             {/* Rentang Scan Menit (untuk livestream panjang) */}
@@ -2178,6 +2276,11 @@ export function StudioPage() {
                   {compiling ? <Loader2 className="h-3 w-3 animate-spin" /> : <Film className="h-3 w-3 text-orange-400" />}
                   Gabung ({clips.filter((c) => c.status === 'rendered').length})
                 </button>
+              </div>
+            )}
+            {project.status === 'processing' && (
+              <div className="rounded-md border border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 text-[12px] text-orange-200" aria-live="polite">
+                {projectJob?.label || 'Mencari momen baru'}… klip yang sudah dirender tidak terhapus.
               </div>
             )}
             {batchRenderProgress && (
