@@ -249,13 +249,50 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#EEF0F4] px-4 py-12 text-zinc-950">
+    <div className="grid min-h-screen bg-paper text-zinc-950 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      {/* Panel kiri: konteks produk (desktop saja) */}
+      <aside className="relative hidden flex-col justify-between overflow-hidden bg-night p-10 text-white lg:flex">
+        <Link to="/" className="inline-block">
+          <BrandMark tone="dark" />
+        </Link>
+        <div>
+          <p className="max-w-[16ch] font-display text-[44px] font-extrabold leading-[0.95] tracking-[-0.035em]" style={{ fontStretch: '78%' }}>
+            {mode === 'register' ? 'Klip pertamamu tinggal beberapa menit lagi.' : 'Lanjutkan memotong klipmu.'}
+          </p>
+          <ul className="mt-8 space-y-3 text-[15px] text-zinc-400">
+            {[
+              ['#FF5C9A', '30 menit render gratis setiap bulan'],
+              ['#35E0A8', 'Link YouTube atau unggah MP4 sampai 500 MB'],
+              ['#A99BFF', 'Ekspor MP4 1080×1920 dengan subtitle'],
+            ].map(([c, t]) => (
+              <li key={t} className="flex items-center gap-3">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: c }} />
+                {t}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="flex h-12 items-end gap-[3px] opacity-60" aria-hidden="true">
+          {Array.from({ length: 64 }).map((_, i) => (
+            <span
+              key={i}
+              className="flex-1 rounded-full"
+              style={{
+                height: `${20 + Math.abs(Math.sin(i * 1.7) * 80)}%`,
+                backgroundColor: i >= 10 && i < 18 ? '#FF5C9A' : i >= 30 && i < 37 ? '#35E0A8' : i >= 48 && i < 56 ? '#A99BFF' : 'rgba(255,255,255,.18)',
+              }}
+            />
+          ))}
+        </div>
+      </aside>
+
+      <div className="flex flex-col items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
-        <Link to="/" className="mb-8 inline-block">
+        <Link to="/" className="mb-8 inline-block lg:hidden">
           <BrandMark tone="light" />
         </Link>
 
-        <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-7">
+        <div className="rounded-2xl border border-zinc-200 bg-white p-6 sm:p-7">
           {step === 'otp' ? (
             <>
               <button
@@ -380,12 +417,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
             </>
           ) : (
             <>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-950">
+              <h1 className="font-display text-[28px] font-bold leading-tight tracking-[-0.03em] text-zinc-950">
                 {mode === 'login' ? 'Masuk' : mode === 'register' ? 'Buat akun' : 'Reset kata sandi'}
               </h1>
               <p className="mt-1 text-xs text-zinc-500">
                 {mode === 'login'
-                  ? 'Masuk ke studio CobaKlip untuk melanjutkan proyekmu.'
+                  ? 'Masuk untuk melanjutkan proyekmu.'
                   : mode === 'register'
                     ? 'Verifikasi emailmu untuk langsung dapat 30 menit kredit gratis.'
                     : 'Masukkan email terdaftar untuk menerima kode verifikasi 6 digit.'}
@@ -553,6 +590,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
             </>
           )}
         </p>
+      </div>
       </div>
     </div>
   );

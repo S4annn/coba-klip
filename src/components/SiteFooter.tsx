@@ -4,7 +4,7 @@ import { SITE } from '../lib/site';
 
 export function SiteFooter() {
   return (
-    <footer className="bg-ink text-white">
+    <footer className="border-t border-white/8 bg-night text-white">
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
         <div className="max-w-xs">
           <BrandMark tone="dark" />
