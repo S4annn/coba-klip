@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Clock, Download, Film, Loader2, Search, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
+import { uploadVideoChunked } from '../lib/upload';
 import { api, formatBytes, formatDateId, formatDurationShort } from '../lib/api';
 import type { Project, RenderedVideoItem } from '../types';
 
@@ -45,6 +46,16 @@ export function DashboardPage() {
     loadDashboardData();
   }, []);
 
+  // Selama ada proyek yang sedang dianalisa, segarkan daftar berkala
+  const hasProcessing = projects.some((p) => p.status === 'processing');
+  useEffect(() => {
+    if (!hasProcessing) return;
+    const t = window.setInterval(() => {
+      loadDashboardData();
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [hasProcessing]);
+
   const handleYoutubeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ytUrl.trim()) {
@@ -52,11 +63,7 @@ export function DashboardPage() {
       return;
     }
     setError('');
-    setBusyAction(
-      user?.has_ai_key
-        ? 'AI Director sedang menganalisa video & memilih momen terbaik...'
-        : 'Membaca metadata, heatmap, dan transkrip YouTube...'
-    );
+    setBusyAction('Membuat proyek…');
     try {
       const sMin = Number(scanStartMin);
       const eMin = Number(scanEndMin);
@@ -80,17 +87,16 @@ export function DashboardPage() {
   const handleFilePicked = async (file: File | null) => {
     if (!file) return;
     setError('');
-    setBusyAction(
-      user?.has_groq_key
-        ? `Mengunggah "${file.name}" (${formatBytes(file.size)}) & mentranskrip dengan Groq Whisper...`
-        : `Mengunggah "${file.name}" (${formatBytes(file.size)})...`
-    );
+    if (file.size > 500 * 1024 * 1024) {
+      setError('Ukuran file maksimal 500 MB.');
+      return;
+    }
+    setBusyAction(`Mengunggah "${file.name}" (${formatBytes(file.size)}): 0%`);
     try {
-      const form = new FormData();
-      form.append('video', file);
-      form.append('title', file.name.replace(/\.[^.]+$/, ''));
-      form.append('clipLength', clipLength);
-      const res = await api.post<{ project: Project }>('/api/projects/upload', form);
+      const res = await uploadVideoChunked(file, {
+        clipLength,
+        onProgress: (pct) => setBusyAction(`Mengunggah "${file.name}" (${formatBytes(file.size)}): ${pct}%`),
+      });
       await refreshUser();
       navigate(`/studio/${res.project.id}`);
     } catch (err: any) {
@@ -483,7 +489,17 @@ export function DashboardPage() {
                         )}
                         <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-zinc-500">
                           <span>
-                            {prj.clip_count || 0} klip{(prj.rendered_count || 0) > 0 ? `, ${prj.rendered_count} siap diunduh` : ''}
+                            {prj.status === 'processing' ? (
+                              <span className="font-medium text-orange-600">Sedang dianalisa…</span>
+                            ) : prj.status === 'failed' ? (
+                              <span className="font-medium text-rose-600" title={prj.error_message || ''}>
+                                Analisa gagal
+                              </span>
+                            ) : (
+                              <>
+                                {prj.clip_count || 0} klip{(prj.rendered_count || 0) > 0 ? `, ${prj.rendered_count} siap diunduh` : ''}
+                              </>
+                            )}
                           </span>
                           <span>{formatDateId(prj.created_at)}</span>
                         </div>
