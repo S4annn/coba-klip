@@ -1012,7 +1012,7 @@ app.post('/api/billing/checkout', requireAuth, async (req, res) => {
 
   if (!midtransEnabled()) {
     return res.status(503).json({
-      error: 'Pembayaran online belum dibuka. Paket berbayar akan tersedia segera — sementara gunakan paket Gratis.',
+      error: 'Pembayaran online belum dibuka. Paket berbayar akan tersedia segera. Sementara itu gunakan paket Gratis.',
     });
   }
 
@@ -1555,7 +1555,7 @@ app.post('/api/projects/:id/clips', requireAuth, async (req, res) => {
       enable_zoom: 0,
       subtitles: autoSubs,
       viral_score: 86,
-      viral_reason: autoSubs.length > 0 ? 'Dibuat dari transkrip — subtitle otomatis terisi.' : 'Klip kustom siap diatur.',
+      viral_reason: autoSubs.length > 0 ? 'Dibuat dari transkrip, subtitle otomatis terisi.' : 'Klip kustom siap diatur.',
     },
   ]);
 
@@ -1867,7 +1867,7 @@ app.post('/api/projects/:id/compile', requireAuth, async (req, res) => {
     await dbRun(
       `INSERT INTO compiled_videos (id, project_id, user_id, title, filename, clip_count)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [compId, project.id, req.user.id, `Kompilasi (${orderedFiles.length} klip) — ${project.title}`, outFile, orderedFiles.length]
+      [compId, project.id, req.user.id, `Kompilasi (${orderedFiles.length} klip): ${project.title}`, outFile, orderedFiles.length]
     );
     res.json({
       ok: true,

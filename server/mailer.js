@@ -107,10 +107,10 @@ export async function sendOtpEmail({ to, code, purpose = 'register', name = '', 
   const isReset = purpose === 'reset_password';
   const isLogin = purpose === 'login';
   const subject = isReset
-    ? `${code} — Kode Reset Kata Sandi CobaKlip`
+    ? `Kode reset kata sandi CobaKlip: ${code}`
     : isLogin
-      ? `${code} — Kode Masuk CobaKlip`
-      : `${code} — Kode Verifikasi Pendaftaran CobaKlip`;
+      ? `Kode masuk CobaKlip: ${code}`
+      : `Kode verifikasi CobaKlip: ${code}`;
   const text = isReset
     ? `Kode reset kata sandi CobaKlip kamu adalah: ${code} (berlaku ${expiresMinutes} menit).`
     : isLogin

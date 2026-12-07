@@ -35,7 +35,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     }
     if (!data && (res.status === 404 || res.status === 405)) {
       throw new Error(
-        `Server API belum aktif di hosting ini (${res.status}). CobaKlip adalah aplikasi full-stack — pastikan backend aktif.`
+        `Server API belum aktif di hosting ini (${res.status}). CobaKlip adalah aplikasi full-stack, pastikan backend aktif.`
       );
     }
     throw new Error(data?.error || `Permintaan gagal (${res.status})`);

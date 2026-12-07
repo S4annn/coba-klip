@@ -1,4 +1,4 @@
-/** Logo: bingkai 16:9 dengan potongan 9:16 kobalt di dalamnya — inti dari CobaKlip. */
+/** Logo: bingkai 16:9 dengan potongan 9:16 kobalt di dalamnya, inti dari CobaKlip. */
 export function BrandMark({ tone = 'light' }: { tone?: 'light' | 'dark' }) {
   const isDark = tone === 'dark';
   const ink = isDark ? '#EEF0F4' : '#14161C';

@@ -280,10 +280,10 @@ export function SettingsPage() {
             />
           </div>
 
-          {/* YouTube cookies.txt — opsional, disembunyikan untuk pengguna biasa */}
+          {/* YouTube cookies.txt (opsional), disembunyikan untuk pengguna biasa */}
           <details className="rounded-xl border border-zinc-200 bg-[#EEF0F4] p-3.5">
             <summary className="cursor-pointer text-xs font-medium text-zinc-600">
-              Pengaturan lanjutan (opsional) — tidak perlu diisi
+              Pengaturan lanjutan (opsional, tidak perlu diisi)
             </summary>
             <div className="mt-3">
             <div className="flex items-center justify-between gap-2">
@@ -326,7 +326,7 @@ export function SettingsPage() {
               </label>
               {ytCookies && (
                 <span className="font-mono text-[10.5px] text-emerald-700">
-                  File terbaca ({ytCookies.length} karakter) — klik Simpan
+                  File terbaca ({ytCookies.length} karakter). Klik Simpan
                 </span>
               )}
             </div>

@@ -1,189 +1,152 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Plus, Upload } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { PricingCards } from '../components/PricingCards';
 import { SiteFooter } from '../components/SiteFooter';
+import { CropMarks } from '../components/CropMarks';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
-import { CLIP_COLORS } from '../lib/clipColors';
 import type { Project } from '../types';
 
-/* ------------------------------------------------------------------ */
-/* Konten                                                              */
-/* ------------------------------------------------------------------ */
+/*
+  Keputusan desain (antislop R-31):
+  - Warna: putih dingin + tinta + satu aksen kobalt (#2E3BFF) untuk tombol utama & tanda potong.
+  - Motif: tanda potong (crop marks), karena produknya memotong bingkai lebar jadi vertikal.
+  - Huruf: Bricolage Grotesque untuk judul (karakter kreator), Figtree untuk isi (mudah dibaca).
+  - Gerak: MOTION 1, hanya hover. Tidak ada animasi otomatis.
+  - Foto klip: foto ilustrasi di /public/showcase, diberi keterangan "contoh" (tidak diklaim sebagai hasil pengguna).
+*/
 
-const FRAMES = ['/showcase/podcast.jpg', '/showcase/facecam.jpg', '/showcase/gameplay.jpg'];
+const CUT = '#2E3BFF';
 
-const CUTS = [
+const LAYOUTS = [
   {
-    left: 8,
-    width: 9,
     img: '/showcase/podcast.jpg',
-    pos: '38% 50%',
-    tc: '00:14:08',
-    dur: '41 dtk',
-    title: 'Kenapa usaha sering boncos di bulan ketiga',
-    words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG', 'ARUS KAS'],
+    pos: '30% 50%',
+    name: 'Podcast dua orang',
+    desc: 'Pembicara kiri di atas, kanan di bawah. Subtitle di tengah.',
+    words: ['YANG', 'BIKIN', 'BETAH', 'ITU', 'PEMBUKANYA'],
+    split: true,
   },
   {
-    left: 45,
-    width: 8,
-    img: '/showcase/facecam.jpg',
-    pos: '62% 40%',
-    tc: '01:12:40',
-    dur: '33 dtk',
-    title: 'Reaksi pas lorong rahasia kebuka',
-    words: ['GILA', 'INI', 'SERIUSAN', 'ADA', 'JALAN?'],
-  },
-  {
-    left: 76,
-    width: 10,
     img: '/showcase/gameplay.jpg',
     pos: '50% 50%',
-    tc: '02:41:15',
-    dur: '52 dtk',
-    title: 'Clutch satu lawan empat di menit terakhir',
-    words: ['TINGGAL', 'SATU', 'NYAWA', 'DAN', 'MENANG'],
+    name: 'Streaming game',
+    desc: 'Facecam di atas, gameplay di bawah, cuplikan klimaks di detik awal.',
+    words: ['TINGGAL', 'SATU', 'NYAWA'],
+    cam: '/showcase/facecam.jpg',
+  },
+  {
+    img: '/showcase/facecam.jpg',
+    pos: '60% 40%',
+    name: 'Satu pembicara',
+    desc: 'Bingkai mengikuti wajah, judul tetap di atas video.',
+    words: ['SIMPAN', 'POIN', 'KETIGA', 'INI'],
+    title: 'Tips ngonten tiap hari',
   },
 ];
 
 const STEPS = [
   {
-    title: 'Tempel link atau unggah video',
-    desc: 'Link YouTube dibaca tanpa mengunduh seluruh video, jadi siaran berjam-jam pun bisa. File MP4 dari laptop sampai 500 MB.',
+    title: 'Tempel link atau unggah MP4',
+    desc: 'Link YouTube dibaca tanpa mengunduh seluruh video, jadi siaran berjam-jam pun bisa. File dari laptop sampai 500 MB.',
   },
   {
-    title: 'Momen terbaik ditandai',
-    desc: 'Transkrip, bagian yang paling sering diputar ulang, dan bab video dipakai untuk memilih potongan dengan pembuka yang kuat.',
+    title: 'Cek momen yang ditandai',
+    desc: 'Setiap potongan punya alasan kenapa dipilih. Geser titik awal dan akhir kalau kurang pas.',
   },
   {
-    title: 'Rapikan di Studio',
-    desc: 'Geser titik awal dan akhir, pilih bingkai, susun facecam di atas gameplay, lalu edit subtitle kata per kata.',
+    title: 'Atur tampilan',
+    desc: 'Pilih gaya cepat sesuai jenis konten, lalu ubah bingkai, subtitle, atau judul seperlunya.',
   },
   {
-    title: 'Unduh MP4',
-    desc: 'Video 1080×1920 dengan subtitle tertanam, ditambah file .SRT dan caption siap tempel untuk TikTok, Reels, atau Shorts.',
-  },
-];
-
-const FEATURES = [
-  {
-    title: 'Gaya cepat per jenis konten',
-    desc: 'Podcast dua orang, streaming game, kelas, atau debat. Satu klik mengatur bingkai, subtitle, dan warna sekaligus.',
-  },
-  {
-    title: 'Subtitle yang menyala per kata',
-    desc: 'Kata yang sedang diucapkan disorot mengikuti suara. Teksnya bisa diedit, dirapikan AI, atau diterjemahkan.',
-  },
-  {
-    title: 'Facecam di atas, game di bawah',
-    desc: 'Tandai kotak webcam sekali, lalu terapkan ke semua klip dalam proyek yang sama.',
+    title: 'Ekspor dan unggah',
+    desc: 'MP4 1080×1920 dengan subtitle tertanam, file .SRT, dan caption siap tempel.',
   },
 ];
 
 const FAQS = [
   {
     q: 'Apakah video YouTube yang panjang harus diunduh dulu?',
-    a: 'Tidak. CobaKlip membaca judul, transkrip, dan bagian yang paling sering diputar ulang langsung dari YouTube. Hanya potongan detik yang kamu render yang diunduh.',
+    a: 'Tidak. Judul, transkrip, dan bagian yang paling sering diputar ulang dibaca langsung dari YouTube. Hanya potongan yang kamu render yang diunduh.',
   },
   {
     q: 'Apa yang dihitung sebagai menit render?',
-    a: 'Menit terpakai saat klip dirender jadi MP4, sesuai panjang klip. Klip 30 detik memakai 0,5 menit. Membuka proyek, menganalisa, dan mengedit tidak memakai menit. Kuota diisi ulang tiap bulan.',
+    a: 'Menit terpakai saat klip dirender jadi MP4, sesuai panjang klip. Klip 30 detik memakai 0,5 menit. Membuka proyek, menganalisa, dan mengedit gratis. Kuota diisi ulang tiap bulan.',
+  },
+  {
+    q: 'Kalau link YouTube tidak bisa diambil?',
+    a: 'Kadang YouTube membatasi akses dari server. Kalau itu terjadi, unggah file MP4-nya langsung. Semua fitur Studio tetap bisa dipakai.',
   },
   {
     q: 'Bisa pakai API key AI milik sendiri?',
     a: 'Bisa. Di Pengaturan kamu bisa memasukkan key Google Gemini (gratis dari AI Studio), Groq, atau OpenAI.',
   },
   {
-    q: 'Kalau link YouTube tidak bisa diambil?',
-    a: 'Kadang YouTube membatasi akses dari server. Kalau itu terjadi, unggah file MP4-nya langsung. Semua fitur Studio tetap sama.',
-  },
-  {
     q: 'Bagaimana cara membayar paket berbayar?',
-    a: 'Lewat Midtrans: QRIS (GoPay, OVO, DANA, ShopeePay), virtual account bank, atau kartu. Paket aktif begitu pembayaran terkonfirmasi, tanpa tagihan otomatis.',
+    a: 'Lewat Midtrans: QRIS, virtual account bank, atau kartu. Paket aktif begitu pembayaran terkonfirmasi, tanpa tagihan otomatis.',
   },
 ];
 
-function useWaveform(count: number) {
-  return useMemo(() => {
-    const out: number[] = [];
-    let seed = 7;
-    for (let i = 0; i < count; i++) {
-      seed = (seed * 9301 + 49297) % 233280;
-      const r = seed / 233280;
-      const swell = 0.45 + 0.55 * Math.abs(Math.sin(i / 9));
-      out.push(Math.max(0.12, Math.min(1, r * swell + 0.12)));
-    }
-    return out;
-  }, [count]);
-}
+const display: React.CSSProperties = { fontStretch: '78%' };
 
-/* ------------------------------------------------------------------ */
-/* Komponen                                                            */
-/* ------------------------------------------------------------------ */
-
-function VerticalClip({
-  img,
-  pos,
-  words,
-  tick,
-  accent,
-}: {
-  img: string;
-  pos: string;
-  words: readonly string[];
-  tick: number;
-  accent: string;
-}) {
-  const active = tick % words.length;
+function Subtitle({ words, active }: { words: readonly string[]; active: number }) {
   return (
-    <div className="relative aspect-[9/16] overflow-hidden rounded-[12px] bg-night-3">
-      <img src={img} alt="" className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: pos }} />
-      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 to-transparent" />
-      <div className="absolute inset-x-2.5 bottom-[20%] flex flex-wrap justify-center gap-x-1.5 text-center">
-        {words.map((w, i) => (
-          <span
-            key={`${w}-${i}`}
-            className="font-display text-[clamp(12px,1.45vw,19px)] font-extrabold leading-tight text-white transition-colors duration-150"
-            style={{ color: i === active ? accent : undefined, textShadow: '0 2px 0 rgba(0,0,0,.6)' }}
-          >
-            {w}
-          </span>
-        ))}
-      </div>
+    <div className="absolute inset-x-3 bottom-[18%] flex flex-wrap justify-center gap-x-1.5 text-center">
+      {words.map((w, i) => (
+        <span
+          key={`${w}-${i}`}
+          className="font-display text-[clamp(12px,1.35vw,18px)] font-extrabold leading-tight"
+          style={{ color: i === active ? '#FFE14D' : '#FFFFFF', textShadow: '0 2px 0 rgba(0,0,0,.55)' }}
+        >
+          {w}
+        </span>
+      ))}
     </div>
   );
 }
 
-const display: React.CSSProperties = { fontStretch: '76%' };
-
-/* ------------------------------------------------------------------ */
-/* Halaman                                                             */
-/* ------------------------------------------------------------------ */
+function LayoutClip({ l }: { l: (typeof LAYOUTS)[number] }) {
+  return (
+    <div className="relative aspect-[9/16] overflow-hidden rounded-[10px] bg-zinc-900">
+      {'split' in l && l.split ? (
+        <>
+          <img src={l.img} alt="" width={540} height={480} className="absolute inset-x-0 top-0 h-1/2 w-full object-cover" style={{ objectPosition: '22% 50%' }} />
+          <img src={l.img} alt="" width={540} height={480} className="absolute inset-x-0 bottom-0 h-1/2 w-full object-cover" style={{ objectPosition: '80% 50%' }} />
+        </>
+      ) : 'cam' in l && l.cam ? (
+        <>
+          <img src={l.cam} alt="" width={540} height={360} className="absolute inset-x-0 top-0 h-[36%] w-full object-cover" style={{ objectPosition: '55% 35%' }} />
+          <img src={l.img} alt="" width={540} height={600} className="absolute inset-x-0 bottom-0 h-[64%] w-full object-cover" style={{ objectPosition: l.pos }} />
+        </>
+      ) : (
+        <img src={l.img} alt="" width={540} height={960} className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: l.pos }} />
+      )}
+      {'title' in l && l.title && (
+        <div className="absolute inset-x-3 top-[9%] rounded-md bg-white px-2 py-1.5 text-center font-display text-[clamp(11px,1.1vw,15px)] font-bold leading-tight text-zinc-950">
+          {l.title}
+        </div>
+      )}
+      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
+      <Subtitle words={l.words} active={1} />
+    </div>
+  );
+}
 
 export function LandingPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-
   const [heroUrl, setHeroUrl] = useState('');
-  const [clipFocus, setClipFocus] = useState<'auto' | 'funny' | 'informative' | 'debate'>('auto');
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroErr, setHeroErr] = useState('');
-  const [tick, setTick] = useState(0);
-  const wave = useWaveform(150);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((n) => n + 1), 620);
-    return () => window.clearInterval(id);
-  }, []);
 
   const handleHeroSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const url = heroUrl.trim();
     setHeroErr('');
     if (!url) {
-      navigate(user ? '/dashboard' : '/daftar');
+      setHeroErr('Tempel link video YouTube dulu, atau pilih unggah MP4.');
       return;
     }
     if (!user) {
@@ -192,7 +155,7 @@ export function LandingPage() {
     }
     setHeroBusy(true);
     try {
-      const res = await api.post<{ project: Project }>('/api/projects/youtube', { url, clipFocus, clipLength: 'auto' });
+      const res = await api.post<{ project: Project }>('/api/projects/youtube', { url, clipFocus: 'auto', clipLength: 'auto' });
       navigate(`/studio/${res.project.id}`);
     } catch (err: any) {
       setHeroErr(err.message || 'Link YouTube tidak bisa dibaca. Periksa lagi tautannya.');
@@ -202,268 +165,247 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-night text-white">
+    <div className="min-h-screen bg-paper text-zinc-950">
       <Navbar />
 
-      {/* ============================== HERO ============================== */}
-      <section className="overflow-hidden">
-        <div className="mx-auto max-w-6xl px-4 pt-14 sm:px-6 lg:pt-20">
-          <h1
-            className="max-w-[13ch] font-display text-[clamp(46px,8.6vw,116px)] font-extrabold leading-[0.88] tracking-[-0.045em]"
-            style={display}
-          >
-            Video panjang masuk. Klip vertikal keluar.
-          </h1>
+      <main>
+        {/* ============================== HERO ============================== */}
+        <section className="mx-auto max-w-6xl px-4 pb-20 pt-12 sm:px-6 lg:pb-28 lg:pt-20">
+          <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:gap-16">
+            <div>
+              <h1
+                className="max-w-[11ch] font-display text-[clamp(46px,7.4vw,100px)] font-extrabold leading-[0.9] tracking-[-0.045em]"
+                style={display}
+              >
+                Satu video panjang, puluhan klip.
+              </h1>
+              <p className="mt-6 max-w-[42ch] text-[18px] leading-relaxed text-zinc-600">
+                Tempel link YouTube atau unggah MP4. CobaKlip menandai momen yang layak dipotong, memasang subtitle, dan
+                menyiapkan video vertikal untuk TikTok, Reels, dan Shorts.
+              </p>
 
-          <div className="mt-9 grid gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-end">
-            <p className="max-w-[44ch] text-[17px] leading-relaxed text-zinc-400">
-              Tempel link YouTube atau unggah MP4. CobaKlip menandai momen yang layak dipotong, memasang subtitle, lalu
-              mengekspor MP4 9:16 untuk TikTok, Reels, dan Shorts.
-            </p>
-
-            <form onSubmit={handleHeroSubmit}>
-              <label htmlFor="hero-url" className="sr-only">
-                Link video YouTube
-              </label>
-              <div className="flex flex-col gap-2 rounded-[16px] bg-white p-1.5 sm:flex-row">
-                <input
-                  id="hero-url"
-                  type="url"
-                  inputMode="url"
-                  value={heroUrl}
-                  onChange={(e) => setHeroUrl(e.target.value)}
-                  placeholder="https://youtube.com/watch?v=…"
-                  className="min-w-0 flex-1 rounded-xl bg-transparent px-3.5 py-3 text-[15px] text-ink outline-none placeholder:text-zinc-400"
-                />
-                <button
-                  type="submit"
-                  disabled={heroBusy}
-                  className="inline-flex items-center justify-center gap-2 rounded-[11px] bg-cut px-5 py-3 text-[15px] font-semibold text-white transition hover:bg-orange-500 disabled:opacity-60"
-                >
-                  {heroBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Cari momen
-                </button>
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-                <div role="radiogroup" aria-label="Jenis momen" className="flex flex-wrap gap-1">
-                  {(
-                    [
-                      ['auto', 'Semua'],
-                      ['funny', 'Lucu'],
-                      ['informative', 'Informatif'],
-                      ['debate', 'Opini'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      role="radio"
-                      aria-checked={clipFocus === id}
-                      onClick={() => setClipFocus(id)}
-                      className={`rounded-full px-3 py-1 font-medium transition ${
-                        clipFocus === id ? 'bg-white text-ink' : 'text-zinc-400 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <Link
-                  to={user ? '/dashboard' : '/daftar'}
-                  className="inline-flex items-center gap-1.5 font-medium text-zinc-300 underline decoration-white/25 underline-offset-4 hover:text-white"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  atau unggah MP4
-                </Link>
-              </div>
-              {heroErr && (
-                <p role="alert" className="mt-3 rounded-lg bg-rose-500/15 px-3 py-2 text-[13px] text-rose-200">
-                  {heroErr}
-                </p>
-              )}
-            </form>
-          </div>
-        </div>
-
-        {/* Timeline — elemen khas halaman */}
-        <div className="mx-auto mt-16 max-w-6xl px-4 sm:px-6" aria-hidden="true">
-          <div className="rounded-[20px] border border-white/8 bg-night-2 p-3 pb-11 sm:p-4 sm:pb-12">
-            <div className="mb-3 flex items-center justify-between px-1 text-[12px] text-zinc-500">
-              <span>podcast-episode-47.mp4</span>
-              <span className="font-mono">02:58:12</span>
-            </div>
-            <div className="relative">
-              <div className="grid h-[60px] grid-cols-8 gap-[3px] overflow-hidden rounded-[9px] sm:h-[84px] sm:grid-cols-12">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <img
-                    key={i}
-                    src={FRAMES[i % FRAMES.length]}
-                    alt=""
-                    className={`h-full w-full object-cover opacity-45 ${i >= 8 ? 'hidden sm:block' : ''}`}
-                    style={{ objectPosition: `${(i * 37) % 100}% 50%` }}
+              <form onSubmit={handleHeroSubmit} className="mt-8 max-w-[520px]" noValidate>
+                <label htmlFor="hero-url" className="mb-2 block text-[14px] font-medium text-zinc-800">
+                  Link video YouTube
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="hero-url"
+                    type="url"
+                    inputMode="url"
+                    value={heroUrl}
+                    onChange={(e) => setHeroUrl(e.target.value)}
+                    placeholder="https://youtu.be/…"
+                    aria-invalid={Boolean(heroErr)}
+                    aria-describedby={heroErr ? 'hero-err' : undefined}
+                    className="min-h-12 min-w-0 flex-1 rounded-[10px] border border-zinc-300 bg-white px-4 text-[16px] outline-none transition placeholder:text-zinc-400 focus:border-zinc-950"
                   />
-                ))}
-              </div>
-              <div className="mt-2 flex h-[36px] items-center gap-[2px]">
-                {wave.map((v, i) => (
-                  <span key={i} className="flex-1 rounded-full bg-white/18" style={{ height: `${v * 100}%` }} />
-                ))}
-              </div>
-              <div className="anim-playhead pointer-events-none absolute -top-1 bottom-0 w-px bg-white/60">
-                <span className="absolute -left-[4px] -top-1 h-2 w-[9px] rounded-sm bg-white" />
-              </div>
-              {CUTS.map((c, i) => (
-                <div
-                  key={c.tc}
-                  className="anim-cut absolute -top-1.5 bottom-[-6px] rounded-[8px] border-[2.5px]"
-                  style={
-                    {
-                      left: `${c.left}%`,
-                      width: `${c.width}%`,
-                      borderColor: CLIP_COLORS[i].hex,
-                      backgroundColor: `${CLIP_COLORS[i].hex}2E`,
-                      animationDelay: `${250 + i * 220}ms`,
-                      '--from': `${-60 - i * 40}%`,
-                    } as React.CSSProperties
-                  }
-                >
-                  <span
-                    className="absolute left-0 top-[calc(100%+8px)] whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink"
-                    style={{ backgroundColor: CLIP_COLORS[i].hex }}
+                  <button
+                    type="submit"
+                    disabled={heroBusy}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-[16px] font-semibold text-white transition hover:brightness-110 active:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
+                    style={{ backgroundColor: CUT }}
                   >
-                    {c.tc}
-                  </span>
+                    {heroBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                    {heroBusy ? 'Membaca video…' : 'Cari momen'}
+                  </button>
                 </div>
-              ))}
+                {heroErr ? (
+                  <p id="hero-err" role="alert" className="mt-2.5 text-[14px] text-rose-700">
+                    {heroErr}
+                  </p>
+                ) : (
+                  <p className="mt-2.5 text-[14px] text-zinc-500">
+                    Gratis 30 menit render per bulan.{' '}
+                    <Link
+                      to={user ? '/dashboard' : '/daftar'}
+                      className="inline-flex items-center gap-1 font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:decoration-zinc-800"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Unggah MP4
+                    </Link>
+                  </p>
+                )}
+              </form>
             </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-3 px-[3%] pt-8 sm:gap-6 sm:px-[10%] lg:px-[15%]">
-            {CUTS.map((c, i) => (
-              <figure key={c.tc} className="anim-rise" style={{ animationDelay: `${1100 + i * 140}ms` }}>
-                <div className="rounded-[16px] p-[5px]" style={{ backgroundColor: CLIP_COLORS[i].hex }}>
-                  <VerticalClip img={c.img} pos={c.pos} words={c.words} tick={tick + i * 2} accent={CLIP_COLORS[i].hex} />
+            {/* Visual: bingkai lebar 16:9 dengan area potong 9:16, lalu hasilnya */}
+            <figure className="relative" aria-label="Ilustrasi: bingkai video lebar dipotong menjadi klip vertikal">
+              <div className="relative overflow-hidden rounded-[14px] bg-zinc-900">
+                <img
+                  src="/showcase/podcast.jpg"
+                  alt="Contoh video podcast format lebar"
+                  width={1280}
+                  height={720}
+                  fetchPriority="high"
+                  className="block aspect-[16/9] w-full object-cover"
+                />
+                {/* Area di luar potongan diredupkan */}
+                <div className="absolute inset-y-0 left-0 w-[19%] bg-white/55" />
+                <div className="absolute inset-y-0 left-[50.6%] right-0 bg-white/55" />
+                <div className="absolute inset-y-0 left-[19%] w-[31.6%]">
+                  <CropMarks color={CUT} size={22} weight={4} inset={0} />
                 </div>
-                <figcaption className="mt-3 hidden sm:block">
-                  <div className="text-[14px] font-semibold leading-snug text-white">{c.title}</div>
-                  <div className="mt-1 text-[13px] text-zinc-500">
-                    <span className="font-mono">{c.tc}</span>, {c.dur}
-                  </div>
-                </figcaption>
-              </figure>
-            ))}
+                <span className="absolute left-[19%] top-3 ml-2 rounded px-1.5 py-0.5 font-mono text-[12px] font-semibold text-white" style={{ backgroundColor: CUT }}>
+                  14:08
+                </span>
+              </div>
+
+              <div className="relative -mt-[30%] ml-auto mr-[4%] w-[34%] rounded-[14px] bg-white p-1.5 shadow-[0_24px_48px_-24px_rgba(20,22,28,.45)]">
+                <div className="relative aspect-[9/16] overflow-hidden rounded-[10px] bg-zinc-900">
+                  <img
+                    src="/showcase/podcast.jpg"
+                    alt="Hasil potongan vertikal dengan subtitle"
+                    width={540}
+                    height={960}
+                    className="absolute inset-0 h-full w-full object-cover"
+                    style={{ objectPosition: '30% 50%' }}
+                  />
+                  <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
+                  <Subtitle words={['BANYAK', 'YANG', 'SALAH', 'HITUNG']} active={2} />
+                </div>
+              </div>
+              <figcaption className="mt-3 text-[13px] text-zinc-500">Foto ilustrasi.</figcaption>
+            </figure>
           </div>
-        </div>
+        </section>
 
-        <p className="mx-auto mt-12 max-w-6xl px-4 pb-24 text-[14px] text-zinc-500 sm:px-6">
-          Dari tiga jam podcast, tiga potongan ditandai dan langsung jadi klip vertikal. Gratis 30 menit render setiap
-          bulan, tanpa kartu kredit.
-        </p>
-      </section>
-
-      {/* ============================== STUDIO ============================== */}
-      <section id="studio" className="border-t border-white/8">
-        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] lg:items-end">
-            <h2 className="max-w-[14ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
-              Satu layar untuk memotong, merapikan, dan mengekspor.
-            </h2>
-            <p className="max-w-[46ch] text-[16px] leading-relaxed text-zinc-400">
-              Daftar klip di kiri, pratinjau 9:16 di tengah, pengaturan di kanan. Semua yang kamu ubah langsung terlihat
-              sebelum dirender.
-            </p>
+        {/* ============================== CONTOH TATA LETAK ============================== */}
+        <section id="studio" className="border-t border-zinc-200 bg-white">
+          <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
+            <div className="grid gap-12 lg:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)] lg:items-center">
+              <div>
+                <h2 className="max-w-[13ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+                  Bingkai yang pas untuk tiap jenis video.
+                </h2>
+                <p className="mt-5 max-w-[40ch] text-[16px] leading-relaxed text-zinc-600">
+                  Podcast, siaran game, atau kelas online butuh potongan yang berbeda. Pilih gaya cepatnya, lalu ubah
+                  detailnya di Studio.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-5 sm:gap-6">
+                {LAYOUTS.map((l, i) => (
+                  <figure key={l.name} className={i === 1 ? 'sm:-translate-y-8' : ''}>
+                    <div className="relative">
+                      <LayoutClip l={l} />
+                      <CropMarks color="#14161C" size={12} weight={2.5} inset={-6} />
+                    </div>
+                    <figcaption className="mt-4">
+                      <div className="text-[14px] font-semibold sm:text-[15px]">{l.name}</div>
+                      <p className="mt-1 hidden text-[14px] leading-snug text-zinc-500 sm:block">{l.desc}</p>
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            </div>
+            <p className="mt-10 text-[13px] text-zinc-500">Contoh tata letak dengan foto ilustrasi.</p>
           </div>
+        </section>
 
-          <div className="mt-12 overflow-hidden rounded-[18px] border border-white/10 bg-night-2">
+        {/* ============================== STUDIO ============================== */}
+        <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
+          <h2 className="max-w-[18ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+            Semua pengaturan di satu layar Studio.
+          </h2>
+          <div className="relative mt-10">
             <img
               src="/showcase/studio.jpg"
-              alt="Tampilan Studio CobaKlip: daftar klip, pratinjau video vertikal dengan subtitle, dan panel pengaturan"
-              className="block w-full"
+              alt="Studio CobaKlip: daftar klip di kiri, pratinjau video vertikal di tengah, pengaturan tampilan di kanan"
+              width={2160}
+              height={1290}
               loading="lazy"
+              className="block w-full rounded-[12px] border border-zinc-200"
             />
+            <CropMarks color={CUT} size={22} weight={3} inset={-10} />
           </div>
+          <dl className="mt-10 grid gap-x-10 gap-y-6 text-[15px] sm:grid-cols-3">
+            <div>
+              <dt className="font-semibold">Daftar klip</dt>
+              <dd className="mt-1 text-zinc-600">Diurutkan dari skor tertinggi, lengkap dengan alasan kenapa dipilih.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">Pratinjau 9:16</dt>
+              <dd className="mt-1 text-zinc-600">Subtitle, judul, dan bingkai terlihat persis seperti hasil MP4.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">Panel tampilan</dt>
+              <dd className="mt-1 text-zinc-600">Dikelompokkan dari yang paling sering dipakai, sisanya bisa dilipat.</dd>
+            </div>
+          </dl>
+        </section>
 
-          <div className="mt-12 grid gap-10 sm:grid-cols-3">
-            {FEATURES.map((f, i) => (
-              <div key={f.title}>
-                <span className="block h-1 w-10 rounded-full" style={{ backgroundColor: CLIP_COLORS[i].hex }} />
-                <h3 className="mt-4 font-display text-[20px] font-bold leading-snug">{f.title}</h3>
-                <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">{f.desc}</p>
-              </div>
-            ))}
+        {/* ============================== CARA KERJA ============================== */}
+        <section id="cara-kerja" className="border-y border-zinc-200 bg-white">
+          <div className="mx-auto grid max-w-6xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
+            <h2 className="max-w-[12ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
+              Dari link sampai MP4.
+            </h2>
+            <ol className="divide-y divide-zinc-200 border-y border-zinc-200">
+              {STEPS.map((s, i) => (
+                <li key={s.title} className="grid grid-cols-[48px_minmax(0,1fr)] gap-4 py-6">
+                  <span className="font-display text-[28px] font-bold leading-none text-zinc-500" style={display}>
+                    {i + 1}
+                  </span>
+                  <div>
+                    <h3 className="text-[18px] font-semibold">{s.title}</h3>
+                    <p className="mt-1.5 max-w-[58ch] text-[15px] leading-relaxed text-zinc-600">{s.desc}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* ============================== CARA KERJA ============================== */}
-      <section id="cara-kerja" className="bg-night-2">
-        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
-          <h2 className="max-w-[16ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
-            Dari tautan sampai file MP4.
-          </h2>
-          <ol className="mt-14 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-4">
-            {STEPS.map((s, i) => (
-              <li key={s.title} className="border-t border-white/12 pt-5">
-                <span className="font-display text-[44px] font-extrabold leading-none text-zinc-600" style={display}>
-                  {i + 1}
-                </span>
-                <h3 className="mt-5 font-display text-[20px] font-bold leading-snug">{s.title}</h3>
-                <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">{s.desc}</p>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </section>
-
-      {/* ============================== HARGA ============================== */}
-      <section id="harga" className="bg-paper text-ink">
-        <div className="mx-auto max-w-6xl px-4 py-24 sm:px-6 lg:py-32">
+        {/* ============================== HARGA ============================== */}
+        <section id="harga" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
           <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <h2 className="max-w-[14ch] font-display text-[clamp(34px,5vw,64px)] font-bold leading-[0.95]" style={display}>
+            <h2 className="max-w-[14ch] font-display text-[clamp(32px,4.4vw,56px)] font-bold leading-[0.95] tracking-[-0.035em]" style={display}>
               Bayar sesuai menit yang kamu render.
             </h2>
             <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">
-              Mulai gratis dengan 30 menit per bulan. Semua fitur editor ada di setiap paket, tanpa tagihan otomatis.
+              Semua fitur Studio ada di setiap paket. Bedanya hanya jumlah menit, jumlah proyek, dan watermark.
             </p>
           </div>
           <PricingCards />
-        </div>
-      </section>
+        </section>
 
-      {/* ============================== FAQ ============================== */}
-      <section id="faq">
-        <div className="mx-auto grid max-w-6xl gap-10 px-4 py-24 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-32">
-          <h2 className="font-display text-[clamp(30px,3.8vw,48px)] font-bold leading-[1]" style={display}>
-            Pertanyaan yang sering masuk
-          </h2>
-          <div className="divide-y divide-white/10 border-y border-white/10">
-            {FAQS.map((f, i) => (
-              <details key={f.q} className="group" open={i === 0}>
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
-                  {f.q}
-                  <Plus className="h-5 w-5 shrink-0 text-zinc-500 transition-transform group-open:rotate-45" />
-                </summary>
-                <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-zinc-400">{f.a}</p>
-              </details>
-            ))}
+        {/* ============================== FAQ ============================== */}
+        <section id="faq" className="border-t border-zinc-200 bg-white">
+          <div className="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
+            <h2 className="font-display text-[clamp(28px,3.4vw,44px)] font-bold leading-[1] tracking-[-0.03em]" style={display}>
+              Pertanyaan yang sering masuk
+            </h2>
+            <div className="divide-y divide-zinc-200 border-y border-zinc-200">
+              {FAQS.map((f, i) => (
+                <details key={f.q} className="group" open={i === 0}>
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
+                    {f.q}
+                    <Plus className="h-5 w-5 shrink-0 text-zinc-500 transition-transform group-open:rotate-45" aria-hidden="true" />
+                  </summary>
+                  <p className="max-w-[62ch] pb-6 text-[15px] leading-relaxed text-zinc-600">{f.a}</p>
+                </details>
+              ))}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* ============================== CTA ============================== */}
-      <section className="px-4 pb-24 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[24px] bg-cut px-6 py-12 sm:px-10 lg:flex-row lg:items-center lg:py-16">
-          <h2 className="max-w-[17ch] font-display text-[clamp(30px,4.4vw,56px)] font-bold leading-[0.95]" style={display}>
-            Arsip video panjangmu sudah berisi puluhan klip.
-          </h2>
-          <Link
-            to={user ? '/dashboard' : '/daftar'}
-            className="shrink-0 rounded-xl bg-white px-6 py-3.5 text-[15px] font-semibold text-ink transition hover:bg-zinc-100"
-          >
-            {user ? 'Buka proyek saya' : 'Buat akun gratis'}
-          </Link>
-        </div>
-      </section>
+        {/* ============================== PENUTUP ============================== */}
+        <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-24">
+          <div className="relative flex flex-col items-start justify-between gap-6 px-2 py-6 sm:flex-row sm:items-center sm:px-8 sm:py-10">
+            <CropMarks color={CUT} size={26} weight={4} inset={0} />
+            <h2 className="max-w-[20ch] font-display text-[clamp(26px,3.4vw,42px)] font-bold leading-[1] tracking-[-0.03em]" style={display}>
+              Coba potong satu video hari ini.
+            </h2>
+            <Link
+              to={user ? '/dashboard' : '/daftar'}
+              className="inline-flex min-h-12 shrink-0 items-center rounded-[10px] px-6 text-[16px] font-semibold text-white transition hover:brightness-110"
+              style={{ backgroundColor: CUT }}
+            >
+              {user ? 'Buka proyek saya' : 'Buat akun gratis'}
+            </Link>
+          </div>
+        </section>
+      </main>
 
       <SiteFooter />
     </div>
