@@ -11,7 +11,7 @@ export function BrandMark({ tone = 'light' }: { tone?: 'light' | 'dark' }) {
       </svg>
       <span
         className="font-display text-[17px] font-bold tracking-[-0.04em]"
-        style={{ color: ink, fontStretch: '90%' }}
+        style={{ color: ink }}
       >
         cobaklip
       </span>

@@ -158,7 +158,7 @@ export function LegalPage({ doc }: { doc: Doc }) {
     <div className="min-h-screen bg-white text-ink">
       <Navbar />
       <main className="mx-auto max-w-[720px] px-4 pb-24 pt-14 sm:px-6">
-        <h1 className="font-display text-[clamp(34px,5vw,52px)] font-extrabold leading-[1]" style={{ fontStretch: '82%' }}>
+        <h1 className="font-display text-[clamp(34px,5vw,52px)] font-extrabold leading-[1]" >
           {TITLES[doc]}
         </h1>
         <p className="mt-4 text-[14px] text-zinc-500">Terakhir diperbarui {SITE.updated}</p>

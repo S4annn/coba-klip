@@ -127,7 +127,7 @@ export function DashboardPage() {
       <div className="mx-auto max-w-5xl space-y-8">
         <div className="flex flex-col justify-between gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end">
           <div>
-            <h1 className="font-display text-[32px] font-bold leading-none tracking-[-0.03em] text-zinc-950" style={{ fontStretch: '82%' }}>
+            <h1 className="font-display text-[32px] font-bold leading-none tracking-[-0.03em] text-zinc-950" >
               Proyek
             </h1>
             <p className="mt-2.5 text-[14px] text-zinc-500">

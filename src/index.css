@@ -8,8 +8,8 @@
     (Studio, Dashboard, dll) ikut memakai palet yang sama.
 */
 @theme {
-  --font-sans: 'Figtree', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-display: 'Bricolage Grotesque', 'Figtree', ui-sans-serif, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
   --color-paper: #F7F8FA;
@@ -55,13 +55,11 @@
     background-color: var(--color-paper);
     color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
-    font-feature-settings: 'ss01';
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
-    letter-spacing: -0.025em;
-    font-optical-sizing: auto;
+    letter-spacing: -0.03em;
   }
 
   /* Dulu serif editorial; kini memakai display yang sama agar tidak ada aksen satu kata */
