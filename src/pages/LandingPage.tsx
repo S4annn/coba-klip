@@ -19,7 +19,7 @@ import type { Project } from '../types';
   - Foto: ilustrasi di /public/showcase, diberi keterangan.
 */
 
-const CUT = '#2E3BFF';
+const CUT = '#D23A21';
 
 const STRIPS = [
   { img: '/showcase/podcast.jpg', pos: '28% 50%', rot: -5, label: 'podcast', words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG'] },

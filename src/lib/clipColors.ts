@@ -5,8 +5,8 @@
 export const CLIP_COLORS = [
   { name: 'pink', hex: '#FF5C9A' },
   { name: 'mint', hex: '#35E0A8' },
-  { name: 'lilac', hex: '#A99BFF' },
-  { name: 'sky', hex: '#5CC8FF' },
+  { name: 'orchid', hex: '#E08BFF' },
+  { name: 'amber', hex: '#FFB547' },
   { name: 'coral', hex: '#FF8A5C' },
   { name: 'lime', hex: '#B5E655' },
 ] as const;
