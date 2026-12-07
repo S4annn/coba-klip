@@ -151,6 +151,12 @@ export interface EditConfig {
   facecamBox?: FacecamBox;
   hookTeaser?: HookTeaser;
   removeSilence?: boolean;
+  /** Subtitle sudah diedit/terjemahkan pengguna: render tidak menimpanya dengan transkrip ulang */
+  subsEdited?: boolean;
+  /** Rentang klip dilebarkan melewati subtitle hasil dengar audio: perlu transkrip ulang saat render */
+  subsStale?: boolean;
+  /** Bagian yang dibuang pengguna lewat transkrip (detik relatif terhadap awal klip) */
+  cutRanges?: { start: number; end: number }[];
   vignette?: boolean;
   progressBar?: boolean;
   letterbox?: boolean;
