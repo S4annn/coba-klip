@@ -11,30 +11,34 @@
   --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-display: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-hand: 'Kalam', 'Comic Sans MS', cursive;
+  --color-mat: #2F6B4F;
+  --color-mat-dark: #245840;
+  --color-sheet: #FDFCF8;
 
   --color-paper: #F7F8FA;
   --color-ink: #14161C;
-  --color-cut: #2E3BFF;
+  --color-cut: #D23A21;
   --color-mark: #FF2E7E;
   --color-night: #0D0F14;
   --color-night-2: #151821;
   --color-night-3: #1D2130;
   --color-pink: #FF5C9A;
   --color-mint: #35E0A8;
-  --color-lilac: #A99BFF;
+  --color-lilac: #E08BFF;
   --color-sun: #FFD23F;
 
-  --color-orange-50: #EEF0FF;
-  --color-orange-100: #DFE2FF;
-  --color-orange-200: #C2C7FF;
-  --color-orange-300: #9BA3FF;
-  --color-orange-400: #7A84FF;
-  --color-orange-500: #4552FF;
-  --color-orange-600: #2E3BFF;
-  --color-orange-700: #2129D6;
-  --color-orange-800: #1D24A8;
-  --color-orange-900: #1C2283;
-  --color-orange-950: #11144D;
+  --color-orange-50: #FDF0ED;
+  --color-orange-100: #FBDDD6;
+  --color-orange-200: #F6B9AC;
+  --color-orange-300: #F08E79;
+  --color-orange-400: #E9664C;
+  --color-orange-500: #E0452B;
+  --color-orange-600: #D23A21;
+  --color-orange-700: #AE2E19;
+  --color-orange-800: #8C2717;
+  --color-orange-900: #722316;
+  --color-orange-950: #3E0F08;
 
   --color-zinc-50: #F6F7F9;
   --color-zinc-100: #ECEEF2;
@@ -123,3 +127,30 @@
     cursor: not-allowed;
   }
 }
+
+/* ---------- Alas potong (landing) ----------
+   Grid 1 cm (garis tipis) + 5 cm (garis tegas) + garis sudut 45 derajat,
+   meniru alas potong sungguhan. Alasan: produk ini "menggunting" video. */
+.mat {
+  background-color: var(--color-mat);
+  background-image:
+    linear-gradient(rgba(255,255,255,.22) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.22) 1px, transparent 1px),
+    linear-gradient(rgba(255,255,255,.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.09) 1px, transparent 1px);
+  background-size: 200px 200px, 200px 200px, 40px 40px, 40px 40px;
+  background-position: -1px -1px;
+}
+.mat-diagonal {
+  background-image: repeating-linear-gradient(45deg, transparent 0 279px, rgba(255,255,255,.08) 279px 280px);
+}
+.font-hand { font-family: var(--font-hand); }
+.tape {
+  background: rgba(240, 228, 186, .85);
+  box-shadow: 0 1px 2px rgba(0,0,0,.12);
+  clip-path: polygon(0 8%, 3% 0, 97% 4%, 100% 0, 99% 50%, 100% 100%, 96% 94%, 2% 100%, 0 92%, 2% 50%);
+}
+.paper-shadow { box-shadow: 0 1px 0 rgba(0,0,0,.06), 0 18px 36px -22px rgba(0,0,0,.55); }
+.lift { transition: transform .2s ease, box-shadow .2s ease; }
+.lift:hover { transform: translateY(-4px) rotate(var(--rot, 0deg)); box-shadow: 0 1px 0 rgba(0,0,0,.06), 0 28px 44px -22px rgba(0,0,0,.6); }
+@media (max-width: 640px) { .rot-sm-0 { transform: none !important; } }

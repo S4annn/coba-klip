@@ -263,7 +263,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
             {[
               ['#FF5C9A', '30 menit render gratis setiap bulan'],
               ['#35E0A8', 'Link YouTube atau unggah MP4 sampai 500 MB'],
-              ['#A99BFF', 'Ekspor MP4 1080×1920 dengan subtitle'],
+              ['#E08BFF', 'Ekspor MP4 1080×1920 dengan subtitle'],
             ].map(([c, t]) => (
               <li key={t} className="flex items-center gap-3">
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: c }} />
@@ -279,7 +279,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' }) {
               className="flex-1 rounded-full"
               style={{
                 height: `${20 + Math.abs(Math.sin(i * 1.7) * 80)}%`,
-                backgroundColor: i >= 10 && i < 18 ? '#FF5C9A' : i >= 30 && i < 37 ? '#35E0A8' : i >= 48 && i < 56 ? '#A99BFF' : 'rgba(255,255,255,.18)',
+                backgroundColor: i >= 10 && i < 18 ? '#FF5C9A' : i >= 30 && i < 37 ? '#35E0A8' : i >= 48 && i < 56 ? '#E08BFF' : 'rgba(255,255,255,.18)',
               }}
             />
           ))}

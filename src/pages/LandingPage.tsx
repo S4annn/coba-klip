@@ -1,70 +1,37 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Plus, Upload } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { PricingCards } from '../components/PricingCards';
 import { SiteFooter } from '../components/SiteFooter';
-import { CropMarks } from '../components/CropMarks';
-import { ScrollRuler } from '../components/ScrollRuler';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { Project } from '../types';
 
 /*
-  Konsep: halaman depan berbentuk layar editor video (antislop R-31).
-  - Judul duduk di jalur subtitle (T1), foto di jalur video (V1), gelombang di jalur audio (A1).
-    Alasan: pengguna CobaKlip adalah orang yang mengedit video; mereka mengenali bahasa visual ini.
-  - Warna: putih + tinta + kobalt #2E3BFF (bingkai potong, aksen) + merah playhead #FF2E5F.
-    Merah hanya dipakai untuk playhead, seperti di editor sungguhan.
-  - Label jalur (T1, V1, A1) dan timecode memakai font mono karena memang data waktu/jalur editor.
-  - Huruf: Plus Jakarta Sans (dibuat untuk identitas Jakarta; bersih, profesional).
-  - Gerak: hanya playhead di penggaris atas yang mengikuti gulir. Tidak ada animasi otomatis.
-  - Foto: ilustrasi dari /public/showcase, diberi keterangan.
+  Konsep "alas potong" (antislop R-31):
+  - Latar: alas potong hijau dengan grid 1 cm / 5 cm dan garis 45 derajat. Alasan: CobaKlip "menggunting"
+    video, jadi meja kerja kreator adalah metafora utamanya (bukan pola dekorasi).
+  - Bahan: kertas putih, selotip, foto cetak. Bayangan tipis hanya untuk menandai benda di atas alas.
+  - Warna: hijau alas, putih kertas, tinta, dan biru kobalt dari logo untuk tombol utama.
+  - Huruf: Plus Jakarta Sans (isi & judul); Kalam (tulisan tangan) khusus untuk catatan kecil di meja.
+  - Gerak: hanya hover (kertas sedikit terangkat). Tidak ada animasi otomatis.
+  - Foto: ilustrasi di /public/showcase, diberi keterangan.
 */
 
-const CUT = '#2E3BFF';
-const FRAMES = ['/showcase/podcast.jpg', '/showcase/facecam.jpg', '/showcase/gameplay.jpg'];
+const CUT = '#D23A21';
 
-const CLIPS = [
-  {
-    tc: '00:41',
-    at: 13,
-    width: 8.5,
-    img: '/showcase/podcast.jpg',
-    pos: '30% 50%',
-    name: 'Podcast',
-    note: 'Bingkai mengikuti pembicara, subtitle menyala per kata.',
-    words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG'],
-  },
-  {
-    tc: '01:58',
-    at: 46,
-    width: 7.5,
-    img: '/showcase/facecam.jpg',
-    pos: '58% 40%',
-    name: 'Reaksi streamer',
-    note: 'Wajah di tengah, judul tetap terlihat di atas.',
-    words: ['GILA', 'INI', 'BENERAN', 'ADA'],
-    title: 'Pintu rahasianya kebuka',
-  },
-  {
-    tc: '02:44',
-    at: 75,
-    width: 10,
-    img: '/showcase/gameplay.jpg',
-    pos: '50% 50%',
-    name: 'Gameplay + facecam',
-    note: 'Facecam di atas, permainan di bawah.',
-    words: ['TINGGAL', 'SATU', 'NYAWA'],
-    cam: '/showcase/facecam.jpg',
-  },
+const STRIPS = [
+  { img: '/showcase/podcast.jpg', pos: '28% 50%', rot: -5, label: 'podcast', words: ['BANYAK', 'YANG', 'SALAH', 'HITUNG'] },
+  { img: '/showcase/facecam.jpg', pos: '58% 40%', rot: 3, label: 'reaksi', words: ['GILA', 'INI', 'BENERAN'] },
+  { img: '/showcase/gameplay.jpg', pos: '50% 50%', rot: -2, label: 'game + facecam', words: ['TINGGAL', 'SATU', 'NYAWA'], cam: '/showcase/facecam.jpg' },
 ];
 
 const STEPS = [
-  { title: 'Tempel link atau unggah MP4', desc: 'Link YouTube dibaca tanpa mengunduh seluruh video. File dari laptop sampai 500 MB.', grow: 2 },
-  { title: 'Momen ditandai', desc: 'Setiap potongan punya alasan kenapa dipilih. Geser titik awal dan akhir kalau kurang pas.', grow: 3 },
-  { title: 'Atur tampilan', desc: 'Gaya cepat per jenis konten, lalu ubah bingkai, subtitle, atau judul seperlunya.', grow: 4 },
-  { title: 'Ekspor MP4', desc: '1080×1920 dengan subtitle tertanam, file .SRT, dan caption siap tempel.', grow: 2.5 },
+  { title: 'Tempel link atau unggah MP4', desc: 'Link YouTube dibaca tanpa mengunduh seluruh video. File dari laptop sampai 500 MB.', rot: -1.5 },
+  { title: 'Momen ditandai', desc: 'Setiap potongan punya alasan kenapa dipilih. Geser titik awal dan akhir kalau kurang pas.', rot: 1 },
+  { title: 'Atur tampilan', desc: 'Gaya cepat per jenis konten, lalu ubah bingkai, subtitle, atau judul seperlunya.', rot: -0.8 },
+  { title: 'Ekspor MP4', desc: '1080×1920 dengan subtitle tertanam, file .SRT, dan caption siap tempel.', rot: 1.6 },
 ];
 
 const FAQS = [
@@ -90,36 +57,51 @@ const FAQS = [
   },
 ];
 
-function TrackLabel({ children }: { children: React.ReactNode }) {
+/* ---------------- Bahan-bahan di meja ---------------- */
+
+function Tape({ className = '', style }: { className?: string; style?: React.CSSProperties }) {
+  return <span aria-hidden="true" className={`tape absolute h-7 w-28 ${className}`} style={style} />;
+}
+
+/** Penggaris sentimeter di tepi atas alas */
+function RulerEdge() {
   return (
-    <span className="hidden w-10 shrink-0 self-center font-mono text-[12px] font-semibold text-zinc-400 sm:block" aria-hidden="true">
-      {children}
-    </span>
+    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 hidden h-6 overflow-hidden sm:block">
+      <div className="flex h-full" style={{ width: 'max(100%, 2400px)' }}>
+        {Array.from({ length: 60 }).map((_, i) => (
+          <div key={i} className="relative w-10 shrink-0 border-l border-white/40">
+            {i % 5 === 0 && <span className="absolute left-1 top-0.5 font-mono text-[10px] text-white/70">{i}</span>}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
-function Waveform({ count = 160 }: { count?: number }) {
-  const bars = useMemo(() => {
-    const out: number[] = [];
-    for (let i = 0; i < count; i++) out.push(0.15 + Math.abs(Math.sin(i * 0.37) * Math.cos(i * 0.11)) * 0.85);
-    return out;
-  }, [count]);
+/** Catatan tulisan tangan dengan panah melengkung */
+function Note({ children, className = '', arrow = 'down-left' }: { children: React.ReactNode; className?: string; arrow?: 'down-left' | 'down-right' | 'left' }) {
+  const paths = {
+    'down-left': 'M60 6 C 40 10, 20 22, 12 44 M12 44 L 6 34 M12 44 L 22 40',
+    'down-right': 'M6 6 C 26 10, 46 22, 54 44 M54 44 L 60 34 M54 44 L 44 40',
+    left: 'M62 20 C 44 8, 24 10, 8 22 M8 22 L 18 26 M8 22 L 14 12',
+  };
   return (
-    <div className="flex h-12 flex-1 items-center gap-[2px] sm:h-14">
-      {bars.map((v, i) => (
-        <span key={i} className="flex-1 rounded-[1px] bg-zinc-300" style={{ height: `${v * 100}%` }} />
-      ))}
+    <div aria-hidden="true" className={`pointer-events-none absolute flex items-start gap-1 text-white ${className}`}>
+      <span className="font-hand text-[22px] leading-tight">{children}</span>
+      <svg width="66" height="50" viewBox="0 0 66 50" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="shrink-0">
+        <path d={paths[arrow]} />
+      </svg>
     </div>
   );
 }
 
 function Subtitle({ words }: { words: readonly string[] }) {
   return (
-    <div className="absolute inset-x-3 bottom-[17%] flex flex-wrap justify-center gap-x-1.5 text-center">
+    <div className="absolute inset-x-2 bottom-[16%] flex flex-wrap justify-center gap-x-1 text-center">
       {words.map((w, i) => (
         <span
           key={`${w}-${i}`}
-          className="text-[clamp(11px,1.5vw,20px)] font-extrabold leading-tight"
+          className="text-[clamp(10px,1.2vw,16px)] font-extrabold leading-tight"
           style={{ color: i === 1 ? '#FFE14D' : '#FFFFFF', textShadow: '0 2px 0 rgba(0,0,0,.55)' }}
         >
           {w}
@@ -129,29 +111,30 @@ function Subtitle({ words }: { words: readonly string[] }) {
   );
 }
 
-function ResultClip({ c }: { c: (typeof CLIPS)[number] }) {
+function Strip({ s, className = '' }: { s: (typeof STRIPS)[number]; className?: string }) {
   return (
-    <div className="relative aspect-[9/16] overflow-hidden rounded-[12px] bg-zinc-900">
-      {'cam' in c && c.cam ? (
-        <>
-          <img src={c.cam} alt="" width={540} height={346} className="absolute inset-x-0 top-0 h-[36%] w-full object-cover" style={{ objectPosition: '55% 35%' }} />
-          <img src={c.img} alt="" width={540} height={614} className="absolute inset-x-0 bottom-0 h-[64%] w-full object-cover" style={{ objectPosition: c.pos }} />
-        </>
-      ) : (
-        <img src={c.img} alt="" width={540} height={960} className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: c.pos }} />
-      )}
-      {'title' in c && c.title && (
-        <div className="absolute inset-x-3 top-[8%] rounded-md bg-white px-2 py-1.5 text-center text-[clamp(10px,1.2vw,16px)] font-bold leading-tight text-zinc-950">
-          {c.title}
-        </div>
-      )}
-      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
-      <Subtitle words={c.words} />
-    </div>
+    <figure
+      className={`lift rot-sm-0 relative bg-white p-[6px] paper-shadow ${className}`}
+      style={{ transform: `rotate(${s.rot}deg)`, ['--rot' as string]: `${s.rot}deg` }}
+    >
+      <div className="relative aspect-[9/16] overflow-hidden bg-zinc-900">
+        {'cam' in s && s.cam ? (
+          <>
+            <img src={s.cam} alt="" width={300} height={190} className="absolute inset-x-0 top-0 h-[36%] w-full object-cover" style={{ objectPosition: '55% 35%' }} />
+            <img src={s.img} alt="" width={300} height={340} className="absolute inset-x-0 bottom-0 h-[64%] w-full object-cover" style={{ objectPosition: s.pos }} />
+          </>
+        ) : (
+          <img src={s.img} alt="" width={300} height={533} className="absolute inset-0 h-full w-full object-cover" style={{ objectPosition: s.pos }} />
+        )}
+        <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/70 to-transparent" />
+        <Subtitle words={s.words} />
+      </div>
+      <figcaption className="font-hand px-1 pt-1.5 text-center text-[16px] leading-none text-zinc-700">{s.label}</figcaption>
+    </figure>
   );
 }
 
-const h2 = 'text-[clamp(32px,4.4vw,56px)] font-extrabold leading-[1] tracking-[-0.04em]';
+/* ---------------- Halaman ---------------- */
 
 export function LandingPage() {
   const { user } = useAuth();
@@ -184,207 +167,181 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FBFBFC] text-zinc-950">
+    <div className="mat min-h-screen text-zinc-950">
       <Navbar />
-      <ScrollRuler />
 
-      <main>
-        {/* ============================== HERO: LAYAR EDITOR ============================== */}
-        <section className="mx-auto max-w-6xl px-4 pb-16 pt-10 sm:px-6 lg:pb-24 lg:pt-14">
-          {/* T1: jalur subtitle berisi judul */}
-          <div className="flex gap-2">
-            <TrackLabel>T1</TrackLabel>
-            <h1 className="flex flex-1 flex-wrap gap-2 text-[clamp(40px,7.2vw,96px)] font-extrabold leading-none tracking-[-0.045em]">
-              <span className="rounded-[12px] bg-zinc-950 px-[0.32em] pb-[0.2em] pt-[0.14em] text-white">Potong</span>
-              <span className="rounded-[12px] px-[0.32em] pb-[0.2em] pt-[0.14em] text-white" style={{ backgroundColor: CUT }}>
-                video panjang
-              </span>
-              <span className="flex-1 whitespace-nowrap rounded-[12px] bg-[#E9EBF0] px-[0.32em] pb-[0.2em] pt-[0.14em]">jadi klip.</span>
-            </h1>
-          </div>
+      <main className="mat-diagonal">
+        {/* ============================== HERO ============================== */}
+        <section className="relative overflow-hidden">
+          <RulerEdge />
+          <div className="mx-auto grid max-w-6xl gap-14 px-4 pb-10 pt-12 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:gap-10 lg:pb-16 lg:pt-20">
+            {/* Lembar kertas berisi judul + form */}
+            <div className="relative self-start bg-sheet p-7 paper-shadow sm:p-10 lg:-rotate-[1.2deg]">
+              <Tape className="-top-3.5 left-1/2 -translate-x-1/2 rotate-[2deg]" />
+              <h1 className="max-w-[13ch] text-[clamp(40px,5.6vw,74px)] font-extrabold leading-[0.98] tracking-[-0.045em]">
+                Gunting video panjangmu jadi klip.
+              </h1>
+              <p className="mt-5 max-w-[44ch] text-[17px] leading-relaxed text-zinc-600">
+                Tempel link YouTube atau unggah MP4. CobaKlip menandai bagian terbaik, memasang subtitle, lalu
+                menyiapkan potongan vertikal untuk TikTok, Reels, dan Shorts.
+              </p>
 
-          {/* V1 + A1 dengan bingkai potong */}
-          <div className="relative mt-4" aria-hidden="true">
-            <div className="flex gap-2">
-              <TrackLabel>V1</TrackLabel>
-              <div className="grid h-[72px] flex-1 grid-cols-6 gap-[3px] overflow-hidden rounded-[10px] sm:h-[104px] sm:grid-cols-10">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <img
-                    key={i}
-                    src={FRAMES[i % 3]}
-                    alt=""
-                    width={160}
-                    height={104}
-                    className={`h-full w-full object-cover ${i >= 6 ? 'hidden sm:block' : ''}`}
-                    style={{ objectPosition: `${(i * 41) % 100}% 50%` }}
+              <form onSubmit={handleHeroSubmit} className="mt-7" noValidate>
+                <label htmlFor="hero-url" className="mb-2 block text-[14px] font-semibold text-zinc-800">
+                  Link video YouTube
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="hero-url"
+                    type="url"
+                    inputMode="url"
+                    value={heroUrl}
+                    onChange={(e) => setHeroUrl(e.target.value)}
+                    placeholder="https://youtu.be/…"
+                    aria-invalid={Boolean(heroErr)}
+                    aria-describedby={heroErr ? 'hero-err' : undefined}
+                    className="min-h-12 min-w-0 flex-1 rounded-[8px] border-[1.5px] border-zinc-400 bg-white px-4 text-[16px] outline-none transition placeholder:text-zinc-400 focus:border-zinc-950"
                   />
+                  <button
+                    type="submit"
+                    disabled={heroBusy}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-[8px] px-6 text-[16px] font-bold text-white transition hover:brightness-110 active:brightness-95 disabled:opacity-60"
+                    style={{ backgroundColor: CUT }}
+                  >
+                    {heroBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                    {heroBusy ? 'Membaca video…' : 'Gunting sekarang'}
+                  </button>
+                </div>
+                {heroErr ? (
+                  <p id="hero-err" role="alert" className="mt-2.5 text-[14px] text-rose-700">
+                    {heroErr}
+                  </p>
+                ) : (
+                  <p className="mt-2.5 text-[14px] text-zinc-500">
+                    Gratis 30 menit render per bulan.{' '}
+                    <Link
+                      to={user ? '/dashboard' : '/daftar'}
+                      className="inline-flex items-center gap-1 font-semibold text-zinc-800 underline decoration-zinc-400 underline-offset-4 hover:decoration-zinc-800"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Unggah MP4
+                    </Link>
+                  </p>
+                )}
+              </form>
+            </div>
+
+            {/* Foto cetak + potongan */}
+            <div className="relative" aria-label="Ilustrasi: foto video lebar digunting menjadi tiga potongan vertikal" role="img">
+              <div className="relative bg-white p-2 paper-shadow sm:p-2.5 lg:mt-4 lg:rotate-[1.6deg]">
+                <Tape className="-left-6 -top-2 -rotate-[28deg]" />
+                <Tape className="-bottom-2 -right-6 -rotate-[24deg]" />
+                <div className="relative aspect-[16/9] overflow-hidden">
+                  <img src="/showcase/podcast.jpg" alt="" width={1280} height={720} fetchPriority="high" className="h-full w-full object-cover" />
+                  {/* garis gunting */}
+                  <span className="absolute inset-y-0 left-[18%] border-l-[3px] border-dashed border-white" />
+                  <span className="absolute inset-y-0 left-[49%] border-l-[3px] border-dashed border-white" />
+                  <span className="absolute left-[18%] top-[-2px] -translate-x-1/2 text-[22px] leading-none text-white drop-shadow" aria-hidden="true">✂</span>
+                </div>
+              </div>
+              <Note className="-top-12 left-[8%] hidden lg:flex" arrow="down-right">
+                potong di sini
+              </Note>
+
+              <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-6 lg:mt-10 lg:px-6">
+                {STRIPS.map((s, i) => (
+                  <Strip key={s.label} s={s} className={['', 'lg:mt-8', 'lg:-mt-2'][i]} />
                 ))}
               </div>
+              <p className="mt-6 text-right text-[12px] text-white/75">Foto ilustrasi.</p>
             </div>
-            <div className="mt-2 flex gap-2">
-              <TrackLabel>A1</TrackLabel>
-              <Waveform />
-            </div>
-
-            {/* Bingkai potong di atas V1 + A1 */}
-            <div className="pointer-events-none absolute -bottom-1.5 -top-1.5 left-0 right-0 sm:left-12">
-              {CLIPS.map((c) => (
-                <div
-                  key={c.tc}
-                  className="absolute inset-y-0 rounded-[10px] border-[3px]"
-                  style={{ left: `${c.at}%`, width: `${c.width}%`, borderColor: CUT, backgroundColor: 'rgba(46,59,255,.14)' }}
-                >
-                  <span className="absolute left-0 top-[calc(100%+6px)] font-mono text-[12px] font-semibold" style={{ color: CUT }}>
-                    {c.tc}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Penjelasan + form */}
-          <div className="mt-14 grid gap-8 sm:pl-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
-            <p className="max-w-[46ch] text-[18px] leading-relaxed text-zinc-600">
-              Tempel link YouTube atau unggah MP4. CobaKlip menandai momen yang layak dipotong, memasang subtitle, dan
-              menyiapkan video 9:16 untuk TikTok, Reels, dan Shorts.
-            </p>
-            <form onSubmit={handleHeroSubmit} noValidate>
-              <label htmlFor="hero-url" className="mb-2 block text-[14px] font-semibold text-zinc-800">
-                Link video YouTube
-              </label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="hero-url"
-                  type="url"
-                  inputMode="url"
-                  value={heroUrl}
-                  onChange={(e) => setHeroUrl(e.target.value)}
-                  placeholder="https://youtu.be/…"
-                  aria-invalid={Boolean(heroErr)}
-                  aria-describedby={heroErr ? 'hero-err' : undefined}
-                  className="min-h-12 min-w-0 flex-1 rounded-[10px] border-[1.5px] border-zinc-300 bg-white px-4 text-[16px] outline-none transition placeholder:text-zinc-400 focus:border-zinc-950"
-                />
-                <button
-                  type="submit"
-                  disabled={heroBusy}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-[16px] font-bold text-white transition hover:brightness-110 active:brightness-95 disabled:opacity-60"
-                  style={{ backgroundColor: CUT }}
-                >
-                  {heroBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                  {heroBusy ? 'Membaca video…' : 'Potong jadi klip'}
-                </button>
-              </div>
-              {heroErr ? (
-                <p id="hero-err" role="alert" className="mt-2.5 text-[14px] text-rose-700">
-                  {heroErr}
-                </p>
-              ) : (
-                <p className="mt-2.5 text-[14px] text-zinc-500">
-                  Gratis 30 menit render per bulan.{' '}
-                  <Link
-                    to={user ? '/dashboard' : '/daftar'}
-                    className="inline-flex items-center gap-1 font-semibold text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:decoration-zinc-800"
-                  >
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    Unggah MP4
-                  </Link>
-                </p>
-              )}
-            </form>
           </div>
         </section>
 
-        {/* ============================== HASIL POTONGAN ============================== */}
-        <section id="contoh" className="border-t border-zinc-200 bg-white">
-          <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
-              <h2 className={`max-w-[14ch] ${h2}`}>Tiga tanda biru, tiga klip vertikal.</h2>
-              <p className="max-w-[44ch] text-[16px] leading-relaxed text-zinc-600">
-                Setiap potongan di timeline langsung punya versi 9:16, lengkap dengan bingkai dan subtitle yang sesuai
-                jenis kontennya.
-              </p>
-            </div>
-            <div className="mt-14 grid grid-cols-3 gap-5 sm:gap-8">
-              {CLIPS.map((c, i) => (
-                <figure key={c.tc} className={['', 'sm:mt-16', 'sm:mt-6'][i]}>
-                  <div className="mb-3 flex items-center gap-2 font-mono text-[12px] font-semibold" style={{ color: CUT }}>
-                    <span className="hidden h-[3px] w-6 rounded-full sm:inline-block" style={{ backgroundColor: CUT }} />
-                    {c.tc}
-                  </div>
-                  <div className="relative">
-                    <ResultClip c={c} />
-                    <CropMarks color={CUT} size={14} weight={3} inset={-6} />
-                  </div>
-                  <figcaption className="mt-4">
-                    <div className="text-[14px] font-bold sm:text-[16px]">{c.name}</div>
-                    <p className="mt-1 hidden text-[14px] leading-snug text-zinc-500 sm:block">{c.note}</p>
-                  </figcaption>
-                </figure>
-              ))}
-            </div>
-            <p className="mt-10 text-[13px] text-zinc-500">Foto ilustrasi.</p>
-          </div>
-        </section>
-
-        {/* ============================== CARA KERJA: SATU JALUR ============================== */}
-        <section id="cara-kerja" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
-          <h2 className={`max-w-[16ch] ${h2}`}>Dari link sampai MP4, dalam satu jalur.</h2>
-          <ol className="mt-12 flex flex-col gap-2 lg:flex-row">
-            {STEPS.map((s, i) => {
-              const dark = i === 0 || i === 3;
-              return (
+        {/* ============================== CARA KERJA: POTONGAN KERTAS ============================== */}
+        <section id="cara-kerja" className="relative">
+          <div className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:py-24">
+            <h2 className="max-w-[16ch] text-[clamp(32px,4.4vw,56px)] font-extrabold leading-[1] tracking-[-0.04em] text-white">
+              Dari link sampai MP4.
+            </h2>
+            <ol className="mt-14 grid gap-8 sm:grid-cols-2 lg:grid-cols-4 lg:gap-6">
+              {STEPS.map((s, i) => (
                 <li
                   key={s.title}
-                  className={`rounded-[12px] p-5 lg:min-h-[220px] ${i === 0 ? 'bg-zinc-950' : i === 3 ? '' : 'bg-[#E9EBF0]'} ${dark ? 'text-white' : ''}`}
-                  style={{ flexGrow: s.grow, flexBasis: 0, backgroundColor: i === 3 ? CUT : undefined }}
+                  className="lift rot-sm-0 relative bg-sheet p-6 pt-8 paper-shadow"
+                  style={{ transform: `rotate(${s.rot}deg)`, ['--rot' as string]: `${s.rot}deg` }}
                 >
-                  <span className={`font-mono text-[12px] font-semibold ${dark ? 'text-white/75' : 'text-zinc-600'}`}>Langkah {i + 1}</span>
-                  <h3 className="mt-3 text-[19px] font-bold leading-snug tracking-[-0.02em]">{s.title}</h3>
-                  <p className={`mt-2 text-[15px] leading-relaxed ${dark ? 'text-white/85' : 'text-zinc-600'}`}>{s.desc}</p>
+                  <Tape className="-top-3 left-6 h-6 w-20 -rotate-[4deg]" />
+                  <span className="font-hand text-[34px] font-bold leading-none" style={{ color: CUT }}>
+                    {i + 1}.
+                  </span>
+                  <h3 className="mt-3 text-[18px] font-bold leading-snug tracking-[-0.02em]">{s.title}</h3>
+                  <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">{s.desc}</p>
                 </li>
-              );
-            })}
-          </ol>
+              ))}
+            </ol>
+          </div>
         </section>
 
-        {/* ============================== STUDIO ============================== */}
-        <section id="studio" className="border-y border-zinc-200 bg-white">
+        {/* ============================== STUDIO: FOTO CETAK DENGAN ANOTASI ============================== */}
+        <section id="studio" className="relative">
           <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
-              <h2 className={`max-w-[14ch] ${h2}`}>Semua pengaturan di satu layar.</h2>
-              <p className="max-w-[44ch] text-[16px] leading-relaxed text-zinc-600">
+              <h2 className="max-w-[14ch] text-[clamp(32px,4.4vw,56px)] font-extrabold leading-[1] tracking-[-0.04em] text-white">
+                Semua pengaturan di satu layar.
+              </h2>
+              <p className="max-w-[44ch] text-[16px] leading-relaxed text-white/85">
                 Daftar klip di kiri, pratinjau 9:16 di tengah, pengaturan di kanan. Yang kamu ubah langsung terlihat
                 sebelum dirender.
               </p>
             </div>
-            <div className="relative mt-12">
-              <img
-                src="/showcase/studio.jpg"
-                alt="Studio CobaKlip: daftar klip di kiri, pratinjau video vertikal di tengah, pengaturan tampilan di kanan"
-                width={2160}
-                height={1290}
-                loading="lazy"
-                className="block w-full rounded-[12px] border border-zinc-200"
-              />
-              <CropMarks color={CUT} size={24} weight={3} inset={-10} />
+            <div className="relative mt-20">
+              <Note className="-top-14 left-[3%] hidden md:flex" arrow="down-right">
+                daftar klip
+              </Note>
+              <Note className="-top-14 left-[40%] hidden md:flex" arrow="down-right">
+                pratinjau 9:16
+              </Note>
+              <Note className="-top-14 right-[8%] hidden md:flex" arrow="down-left">
+                pengaturan
+              </Note>
+              <div className="relative bg-white p-2 paper-shadow sm:p-3 lg:-rotate-[0.6deg]">
+                <Tape className="-top-3 left-[12%] rotate-[3deg]" />
+                <Tape className="-top-3 right-[12%] -rotate-[3deg]" />
+                <img
+                  src="/showcase/studio.jpg"
+                  alt="Studio CobaKlip: daftar klip di kiri, pratinjau video vertikal di tengah, pengaturan tampilan di kanan"
+                  width={2160}
+                  height={1290}
+                  loading="lazy"
+                  className="block w-full"
+                />
+              </div>
             </div>
           </div>
         </section>
 
-        {/* ============================== HARGA ============================== */}
-        <section id="harga" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-28">
-          <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <h2 className={`max-w-[14ch] ${h2}`}>Bayar sesuai menit yang kamu render.</h2>
-            <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">
-              Semua fitur Studio ada di setiap paket. Bedanya hanya jumlah menit, jumlah proyek, dan watermark.
-            </p>
+        {/* ============================== HARGA: LEMBAR BERSIH ============================== */}
+        <section id="harga" className="px-3 py-10 sm:px-6 lg:py-16">
+          <div className="relative mx-auto max-w-6xl bg-sheet px-4 py-14 paper-shadow sm:px-10 lg:py-20">
+            <Tape className="-top-3 left-10 -rotate-[3deg]" />
+            <Tape className="-top-3 right-10 rotate-[3deg]" />
+            <div className="mb-10 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+              <h2 className="max-w-[14ch] text-[clamp(32px,4.4vw,56px)] font-extrabold leading-[1] tracking-[-0.04em]">
+                Bayar sesuai menit yang kamu render.
+              </h2>
+              <p className="max-w-[44ch] text-[15px] leading-relaxed text-zinc-600">
+                Semua fitur Studio ada di setiap paket. Bedanya hanya jumlah menit, jumlah proyek, dan watermark.
+              </p>
+            </div>
+            <PricingCards />
           </div>
-          <PricingCards />
         </section>
 
         {/* ============================== FAQ ============================== */}
-        <section id="faq" className="border-t border-zinc-200 bg-white">
-          <div className="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:py-28">
+        <section id="faq" className="px-3 py-10 sm:px-6 lg:py-16">
+          <div className="relative mx-auto grid max-w-6xl gap-10 bg-sheet px-4 py-14 paper-shadow sm:px-10 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:rotate-[0.4deg] lg:py-20">
+            <Tape className="-top-3 left-1/2 -translate-x-1/2 rotate-[1deg]" />
             <h2 className="text-[clamp(28px,3.4vw,44px)] font-extrabold leading-[1.05] tracking-[-0.035em]">Pertanyaan yang sering masuk</h2>
             <div className="divide-y divide-zinc-200 border-y border-zinc-200">
               {FAQS.map((f, i) => (
@@ -400,21 +357,23 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* ============================== PENUTUP: KLIP TERAKHIR DI JALUR ============================== */}
-        <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-24">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-            <div className="flex-[3] rounded-[14px] bg-zinc-950 p-7 text-white sm:p-10">
-              <h2 className="max-w-[18ch] text-[clamp(28px,3.6vw,46px)] font-extrabold leading-[1] tracking-[-0.04em]">
-                Coba potong satu video hari ini.
-              </h2>
+        {/* ============================== PENUTUP ============================== */}
+        <section className="px-4 py-20 sm:px-6 lg:py-28">
+          <div className="mx-auto flex max-w-6xl flex-col items-start gap-8 lg:flex-row lg:items-center lg:justify-between">
+            <h2 className="max-w-[16ch] text-[clamp(32px,4.6vw,60px)] font-extrabold leading-[0.98] tracking-[-0.045em] text-white">
+              Siapkan guntingnya. Klip pertamamu menunggu.
+            </h2>
+            <div className="relative bg-sheet p-6 paper-shadow lg:rotate-[2deg]">
+              <Tape className="-top-3 left-1/2 h-6 w-20 -translate-x-1/2" />
+              <Link
+                to={user ? '/dashboard' : '/daftar'}
+                className="inline-flex min-h-14 items-center rounded-[8px] px-8 text-[18px] font-bold text-white transition hover:brightness-110"
+                style={{ backgroundColor: CUT }}
+              >
+                {user ? 'Buka proyek saya' : 'Buat akun gratis'}
+              </Link>
+              <p className="font-hand mt-3 text-center text-[17px] text-zinc-600">gratis, tanpa kartu kredit</p>
             </div>
-            <Link
-              to={user ? '/dashboard' : '/daftar'}
-              className="flex min-h-16 flex-1 items-center justify-center rounded-[14px] px-6 py-6 text-[18px] font-bold text-white transition hover:brightness-110"
-              style={{ backgroundColor: CUT }}
-            >
-              {user ? 'Buka proyek saya' : 'Buat akun gratis'}
-            </Link>
           </div>
         </section>
       </main>

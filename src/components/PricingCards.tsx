@@ -76,13 +76,13 @@ export function PricingCards() {
             <div
               key={plan.id}
               className={`flex flex-col rounded-2xl border p-6 transition ${
-                isPopular ? 'border-2 border-[#2E3BFF] bg-white text-zinc-950' : 'border-zinc-200 bg-white text-zinc-950'
+                isPopular ? 'border-2 border-[#D23A21] bg-white text-zinc-950' : 'border-zinc-200 bg-white text-zinc-950'
               }`}
             >
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-[20px] font-bold">{plan.name}</h3>
                 {isPopular && (
-                  <span className="text-[13px] font-semibold text-[#2E3BFF]">Untuk upload harian</span>
+                  <span className="text-[13px] font-semibold text-[#D23A21]">Untuk upload harian</span>
                 )}
               </div>
 
