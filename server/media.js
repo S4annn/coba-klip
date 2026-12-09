@@ -3,7 +3,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DATA_DIR, SUBS_DIR } from './db.js';
+import {
+  emphasisWindows,
+  keywordIndexOfLine,
+  normalizeWord,
+  pickEmphasisMoments,
+  stripEmphasisMarks,
+  timedWordsOf,
+} from '../shared/emphasis.js';
+
+// Font subtitle (Poppins, Anton, Bebas Neue — lisensi OFL) ikut repo agar hasil render sama di semua server.
+export const FONTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public/fonts');
 
 function resolveBinary(name) {
   const wingetBase = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
@@ -3287,7 +3299,7 @@ function stripEmoji(text) {
 }
 
 function cleanSubtitleDisplayText(text) {
-  let s = stripEmoji(text)
+  let s = stripEmoji(stripEmphasisMarks(text))
     .replace(/^[,.;:!? ]+/, '')
     .replace(/[,;]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -3532,8 +3544,11 @@ function buildProClipperAssFile({
   clipDuration,
   teaserDuration = 0,
   teaserLabel = '',
+  emphasis = null,
 }) {
   const isVertical = height > width;
+  const cardWins = Array.isArray(emphasis?.windows?.cards) ? emphasis.windows.cards : [];
+  const keywordSet = new Set((emphasis?.moments || []).map((m) => normalizeWord(m.word)).filter(Boolean));
   const subScale = Math.max(0.75, Math.min(1.35, Number(editConfig.subScale) || 1));
   const titleFontSize = Math.round(width * (isVertical ? 0.056 : 0.044));
   const subFontSize = Math.round(width * (isVertical ? 0.058 : 0.046) * subScale);
@@ -3584,6 +3599,27 @@ function buildProClipperAssFile({
 
   const boldFont = process.platform === 'win32' ? 'Swis721 Blk BT' : 'DejaVu Sans';
   const cleanFont = process.platform === 'win32' ? 'Futura Md BT' : 'Liberation Sans';
+  // Pilihan font pengguna (dibundel di public/fonts). Bold=0 karena berat huruf sudah ada di nama keluarga.
+  const FONT_CHOICES = {
+    poppins: { name: 'Poppins ExtraBold', bold: 0, scale: 0.92 },
+    anton: { name: 'Anton', bold: 0, scale: 1.08 },
+    bebas: { name: 'Bebas Neue', bold: 0, scale: 1.22 },
+    classic: { name: boldFont, bold: -1, scale: 1 },
+  };
+  const fontPick = FONT_CHOICES[editConfig.subFont] || null;
+  const sizedFont = (style, size) => {
+    if (!fontPick || style === 'keyword' || style === 'cinematic') return null;
+    return { name: fontPick.name, bold: fontPick.bold, size: Math.round(size * fontPick.scale) };
+  };
+  const applyFont = (line, size) => {
+    const f = sizedFont(subtitleStyle, size);
+    if (!f) return line;
+    const parts = line.split(',');
+    parts[1] = f.name;
+    parts[2] = String(f.size);
+    parts[7] = String(f.bold);
+    return parts.join(',');
+  };
 
   let mainStyleLine = '';
   if (subtitleStyle === 'podcast_clean') {
@@ -3596,9 +3632,27 @@ function buildProClipperAssFile({
     mainStyleLine = `Style: Main,${boldFont},${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H66000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,1.8,4,5,80,80,0,1`;
   } else if (subtitleStyle === 'pov' || subtitleStyle === 'minimal') {
     mainStyleLine = `Style: Main,${cleanFont},${subFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.4,0,1,2.6,3,5,76,76,0,1`;
+  } else if (subtitleStyle === 'bounce') {
+    mainStyleLine = `Style: Main,Anton,${Math.round(width * (isVertical ? 0.118 : 0.075) * subScale)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,0,0,0,0,100,100,1,0,1,7,5,5,60,60,0,1`;
+  } else if (subtitleStyle === 'cinematic') {
+    mainStyleLine = `Style: Main,Poppins SemiBold,${Math.round(width * (isVertical ? 0.047 : 0.036) * subScale)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8A000000,0,0,0,0,100,100,0.6,0,1,0,2.2,5,80,80,0,1`;
+  } else if (subtitleStyle === 'keyword') {
+    mainStyleLine = `Style: Main,Poppins SemiBold,${Math.round(width * (isVertical ? 0.05 : 0.036) * subScale)},&H00FFFFFF,&H00FFFFFF,&H64000000,&H70000000,0,0,0,0,100,100,0.2,0,1,1.2,2.4,2,70,70,0,1`;
   } else {
     mainStyleLine = `Style: Main,${boldFont},${boldSubSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0.5,0,1,5.5,3.5,5,70,70,0,1`;
   }
+  mainStyleLine = applyFont(mainStyleLine, Number(mainStyleLine.split(',')[2]) || boldSubSize);
+
+  // Gaya tambahan: kata kunci besar & kartu sorotan
+  const kwBigSize = Math.round(width * (isVertical ? 0.104 : 0.07) * subScale);
+  const hlPrimary = chosenHighlightHex.replace(/&$/, '');
+  const kwBigStyleLine = `Style: KwBig,Poppins ExtraBold,${kwBigSize},${hlPrimary},${hlPrimary},&H50000000,&H70000000,0,0,0,0,100,100,0,0,1,1.6,3,8,60,60,0,1`;
+  const darkCard = emphasis?.cardTheme === 'dark';
+  const cardInk = darkCard ? '&H00FFFFFF' : '&H00383A2F';
+  const cardSub = darkCard ? '&H00B4B4B4' : '&H00555555';
+  const cardSmallStyleLine = `Style: CardSmall,Poppins SemiBold,${Math.round(width * 0.047)},${cardSub},${cardSub},&H00000000,&H00000000,0,0,0,0,100,100,0.3,0,1,0,0,2,80,80,0,1`;
+  const cardBigStyleLine = `Style: CardBig,Poppins ExtraBold,${Math.round(width * 0.1)},${cardInk},${cardInk},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,8,60,60,0,1`;
+  const ringStyleLine = `Style: Ring,Poppins SemiBold,20,&HFF000000,&HFF000000,${darkCard ? '&H00303030' : '&H00E6E6E6'},&H00000000,0,0,0,0,100,100,0,0,1,6,0,5,0,0,0,1`;
 
   const povStyleLine = `Style: TopTitle,${cleanFont},${titleFontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.3,0,1,2.8,3.5,5,76,76,0,1`;
   const handleStyleLine = `Style: Handle,${boldFont},${Math.round(wmFontSize * 1.32)},&H22FFFFFF,&H22FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0.8,0,1,2.4,1.8,5,32,32,0,1`;
@@ -3607,6 +3661,26 @@ function buildProClipperAssFile({
 
   const events = [];
   const centerX = Math.round(width / 2);
+
+  // Teks biasa disembunyikan selama kartu sorotan tampil (kartu punya teksnya sendiri)
+  const pushTimed = (layer, st, en, style, text) => {
+    let segs = [{ start: st, end: en }];
+    for (const w of cardWins) {
+      const next = [];
+      for (const sg of segs) {
+        if (w.end <= sg.start || w.start >= sg.end) next.push(sg);
+        else {
+          if (w.start - sg.start > 0.06) next.push({ start: sg.start, end: w.start });
+          if (sg.end - w.end > 0.06) next.push({ start: w.end, end: sg.end });
+        }
+      }
+      segs = next;
+    }
+    for (const sg of segs) {
+      events.push(`Dialogue: ${layer},${formatAssTime(sg.start)},${formatAssTime(sg.end)},${style},,0,0,0,,${text}`);
+    }
+  };
+  const pushSub = (st, en, text) => pushTimed(1, st, en, 'Main', text);
 
   // 0) Tag Teaser Hook (jika aktif)
   if (teaserDuration > 0.5) {
@@ -3627,9 +3701,7 @@ function buildProClipperAssFile({
       .join('\\N');
     const titleStartSec = teaserDuration > 0.5 ? teaserDuration : 0;
     const titleEndSec = titleTiming === 'hook3s' ? Math.min(clipDuration, titleStartSec + 3.6) : clipDuration;
-    events.push(
-      `Dialogue: 2,${formatAssTime(titleStartSec)},${formatAssTime(titleEndSec)},TopTitle,,0,0,0,,{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(160,280)}${escapedTitle}`
-    );
+    pushTimed(2, titleStartSec, titleEndSec, 'TopTitle', `{\\an5\\pos(${centerX},${titleY})\\blur0.7\\fad(160,280)}${escapedTitle}`);
   }
 
   // 2) Custom Creator Handle / Top CTA Header — bebas dari tabrakan subtitle di semua layout!
@@ -3642,9 +3714,7 @@ function buildProClipperAssFile({
           ? Math.round(height * 0.68)
           : Math.round(height * 0.075)
       : Math.round(height * 0.93);
-    events.push(
-      `Dialogue: 2,${formatAssTime(0)},${formatAssTime(clipDuration)},Handle,,0,0,0,,{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`
-    );
+    pushTimed(2, 0, clipDuration, 'Handle', `{\\an5\\pos(${centerX},${handleY})\\blur0.4}${escapeAssText(cleanHandle)}`);
   }
 
   // 3) Subtitles (mendukung Karaoke Word-by-Word dari Whisper / auto-distribute!)
@@ -3656,6 +3726,77 @@ function buildProClipperAssFile({
     const end = sub.end;
     const rawText = cleanSubtitleDisplayText(sub.text);
     if (!rawText || end <= start + 0.08) continue;
+
+    // === Gaya baru: Kata Kunci / Pop 1 Kata / Sinematik ===
+    if (subtitleStyle === 'keyword' || subtitleStyle === 'bounce' || subtitleStyle === 'cinematic') {
+      const tw = timedWordsOf(sub)
+        .map((wd) => ({ ...wd, word: stripEmoji(wd.word).replace(/^[,.;:]+|[,;:]+$/g, '') }))
+        .filter((wd) => wd.word);
+      if (tw.length === 0) continue;
+      for (let i = 1; i < tw.length; i++) {
+        if (tw[i].start <= tw[i - 1].start) tw[i].start = tw[i - 1].start + 0.05;
+      }
+      const kIdx = keywordIndexOfLine(sub);
+
+      if (subtitleStyle === 'bounce') {
+        for (let i = 0; i < tw.length; i++) {
+          const st = tw[i].start;
+          const nx = i === tw.length - 1 ? end : tw[i + 1].start;
+          const en = Math.max(st + 0.12, Math.min(nx, st + 1.3));
+          const isKey = i === kIdx || keywordSet.has(normalizeWord(tw[i].word));
+          const col = isKey ? `\\1c${chosenHighlightHex}` : '';
+          const tilt = isKey ? (i % 2 === 0 ? '\\frz-3' : '\\frz3') : '';
+          pushSub(
+            st,
+            en,
+            `{\\an5\\pos(${centerX},${subY})${col}${tilt}\\fscx62\\fscy62\\t(0,85,\\fscx114\\fscy114)\\t(85,150,\\fscx100\\fscy100)}${escapeAssText(tw[i].word.toUpperCase())}`
+          );
+        }
+        continue;
+      }
+
+      if (subtitleStyle === 'cinematic') {
+        const parts = tw.map((wd, i) =>
+          i === kIdx ? `{\\1c${chosenHighlightHex}}${escapeAssText(wd.word.toLowerCase())}{\\1c&H00FFFFFF&}` : escapeAssText(wd.word.toLowerCase())
+        );
+        // Bungkus 2 baris seimbang berdasarkan panjang kata
+        const plain = tw.map((wd) => wd.word.toLowerCase()).join(' ');
+        const wrapped = balanceWrapLines(plain, isVertical ? 26 : 40);
+        let lineBreakAt = -1;
+        if (wrapped.includes('\\N')) lineBreakAt = wrapped.split('\\N')[0].split(' ').length;
+        const txt = parts.map((p, i) => (i === lineBreakAt ? `\\N${p}` : i === 0 ? p : ` ${p}`)).join('').replace(/ \\N/g, '\\N');
+        pushSub(start, end, `{\\an5\\pos(${centerX},${subY})\\blur0.8\\fad(140,160)}${txt}`);
+        continue;
+      }
+
+      // keyword: kata biasa kecil muncul bertahap, kata kunci tampil BESAR di bawahnya
+      const smallY = subY - Math.round(kwBigSize * 0.15);
+      const bigY = subY - Math.round(kwBigSize * 0.08);
+      const kStart = kIdx >= 0 ? tw[kIdx].start : Infinity;
+      const marks = [...new Set([start, ...tw.map((wd) => wd.start)])].filter((t) => t >= start && t < end).sort((x, y) => x - y);
+      for (let m = 0; m < marks.length; m++) {
+        const a = marks[m];
+        const b = m === marks.length - 1 ? end : marks[m + 1];
+        if (b - a < 0.03) continue;
+        const shown = tw.filter((wd, i) => i !== kIdx && wd.start <= a + 0.01).map((wd) => wd.word.toLowerCase());
+        if (shown.length === 0) continue;
+        const smallTxt = balanceWrapLines(shown.join(' '), isVertical ? 28 : 44)
+          .split('\\N')
+          .map((x) => escapeAssText(x))
+          .join('\\N');
+        pushSub(a, b, `{\\an2\\pos(${centerX},${smallY})\\blur0.4}${smallTxt}`);
+      }
+      if (kIdx >= 0 && kStart < end) {
+        pushTimed(
+          1,
+          kStart,
+          end,
+          'KwBig',
+          `{\\an8\\pos(${centerX},${bigY})\\fscx70\\fscy70\\t(0,110,\\fscx106\\fscy106)\\t(110,190,\\fscx100\\fscy100)}${escapeAssText(tw[kIdx].word.toLowerCase())}`
+        );
+      }
+      continue;
+    }
 
     if (subtitleStyle === 'podcast') {
       const allWords = rawText.split(/\s+/).filter(Boolean);
@@ -3678,9 +3819,7 @@ function buildProClipperAssFile({
           })
           .join('\\N');
 
-        events.push(
-          `Dialogue: 1,${formatAssTime(lStart)},${formatAssTime(lEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${podY})\\blur0.6}${stacked}`
-        );
+        pushSub(lStart, lEnd, `{\\an5\\pos(${centerX},${podY})\\blur0.6}${stacked}`);
       }
       continue;
     }
@@ -3692,7 +3831,7 @@ function buildProClipperAssFile({
         Array.isArray(sub.words) && sub.words.length > 0
           ? sub.words
               .map((w) => ({
-                word: stripEmoji(String(w.word || '')),
+                word: stripEmoji(stripEmphasisMarks(String(w.word || ''))),
                 start: Math.max(start, Number(w.start) || start),
                 end: Math.min(end, Math.max((Number(w.start) || start) + 0.06, Number(w.end) || end)),
               }))
@@ -3736,9 +3875,7 @@ function buildProClipperAssFile({
               return safeWord;
             })
             .join(' ');
-          events.push(
-            `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(safeEnd)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.5}${renderedLine}`
-          );
+          pushSub(wStart, safeEnd, `{\\an5\\pos(${centerX},${subY})\\blur0.5}${renderedLine}`);
         }
       }
       continue;
@@ -3749,9 +3886,7 @@ function buildProClipperAssFile({
         .split('\\N')
         .map((part) => escapeAssText(part))
         .join('\\N');
-      events.push(
-        `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.4\\fscx97\\fscy97\\t(0,55,\\fscx100\\fscy100)}${balanced}`
-      );
+      pushSub(start, end, `{\\an5\\pos(${centerX},${subY})\\blur0.4\\fscx97\\fscy97\\t(0,55,\\fscx100\\fscy100)}${balanced}`);
       continue;
     }
 
@@ -3759,9 +3894,35 @@ function buildProClipperAssFile({
       .split('\\N')
       .map((part) => escapeAssText(part))
       .join('\\N');
-    events.push(
-      `Dialogue: 1,${formatAssTime(start)},${formatAssTime(end)},Main,,0,0,0,,{\\an5\\pos(${centerX},${subY})\\blur0.6\\fscx95\\fscy95\\t(0,65,\\fscx100\\fscy100)}${balanced}`
-    );
+    pushSub(start, end, `{\\an5\\pos(${centerX},${subY})\\blur0.6\\fscx95\\fscy95\\t(0,65,\\fscx100\\fscy100)}${balanced}`);
+  }
+
+  // Kartu sorotan: teks konteks di atas lingkaran wajah, kata kunci besar di bawahnya
+  if (cardWins.length > 0) {
+    const geo = emphasis.cardGeometry;
+    const r = Math.round(geo.d / 2);
+    const k = Math.round(r * 0.5523);
+    // Lingkaran dengan koordinat positif (0..2r) lalu ditempatkan dari sudut kiri-atas agar presisi
+    const P = (x, y) => `${x + r} ${y + r}`;
+    const ring = `m ${P(0, -r)} b ${P(k, -r)} ${P(r, -k)} ${P(r, 0)} b ${P(r, k)} ${P(k, r)} ${P(0, r)} b ${P(-k, r)} ${P(-r, k)} ${P(-r, 0)} b ${P(-r, -k)} ${P(-k, -r)} ${P(0, -r)}`;
+    for (const cw of cardWins) {
+      const kw = escapeAssText(stripEmoji(String(cw.word || '')).toLowerCase().slice(0, 24));
+      const lineWords = stripEmoji(String(cw.line || '')).toLowerCase().split(/\s+/).filter(Boolean);
+      const ki = lineWords.findIndex((x) => normalizeWord(x) === normalizeWord(cw.word));
+      const ctxWords = (ki > 0 ? lineWords.slice(Math.max(0, ki - 6), ki) : lineWords.filter((x) => normalizeWord(x) !== normalizeWord(cw.word)).slice(0, 6));
+      const ctx = escapeAssText(ctxWords.join(' ').slice(0, 42));
+      const a = formatAssTime(cw.start);
+      const b = formatAssTime(cw.end);
+      events.push(`Dialogue: 4,${a},${b},Ring,,0,0,0,,{\\an7\\pos(${centerX - r},${geo.cy - r})\\p1}${ring}{\\p0}`);
+      if (ctx) {
+        events.push(
+          `Dialogue: 4,${a},${b},CardSmall,,0,0,0,,{\\an2\\pos(${centerX},${geo.cy - r - Math.round(height * 0.028)})\\fad(90,0)}${ctx}`
+        );
+      }
+      events.push(
+        `Dialogue: 4,${a},${b},CardBig,,0,0,0,,{\\an8\\pos(${centerX},${geo.cy + r + Math.round(height * 0.022)})\\fscx78\\fscy78\\t(0,120,\\fscx104\\fscy104)\\t(120,200,\\fscx100\\fscy100)}${kw}`
+      );
+    }
   }
 
   if (watermark) {
@@ -3787,6 +3948,10 @@ ${povStyleLine}
 ${handleStyleLine}
 ${wmStyleLine}
 ${teaserStyleLine}
+${kwBigStyleLine}
+${cardSmallStyleLine}
+${cardBigStyleLine}
+${ringStyleLine}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -3804,6 +3969,15 @@ function getColorFilterExpr(preset) {
       return 'eq=contrast=1.05:saturation=1.08:brightness=0.01,unsharp=5:5:0.55';
     case 'bw':
       return 'hue=s=0,eq=contrast=1.15';
+    case 'teal':
+      // Teal & orange: bayangan kehijauan-biru, kulit tetap hangat (gaya editor sinematik TikTok)
+      return 'colorbalance=rs=-0.08:gs=0.02:bs=0.07:rm=-0.02:bm=0.02:rh=0.07:gh=0.01:bh=-0.05,eq=contrast=1.1:saturation=1.06:brightness=-0.02,unsharp=5:5:0.4';
+    case 'moody':
+      return 'eq=contrast=1.16:saturation=0.74:brightness=-0.05:gamma=0.96,colorbalance=bs=0.04:bm=0.02:rh=0.02,unsharp=5:5:0.35';
+    case 'warm':
+      return 'colorbalance=rs=0.06:gs=0.01:bs=-0.05:rm=0.04:bm=-0.04:rh=0.03:bh=-0.03,eq=contrast=1.04:saturation=1.12:brightness=0.01';
+    case 'film':
+      return "eq=contrast=0.94:saturation=0.82:brightness=0.02,curves=all='0/0.07 0.5/0.52 1/0.93',colorbalance=rs=0.03:bs=-0.02:rh=0.02";
     case 'natural':
     default:
       return 'eq=contrast=1.02:saturation=1.04';
@@ -4411,7 +4585,32 @@ function buildDynamicCropExpr(keyframes, targetW, targetH) {
     faceXExpr = `if(lt(t,${clean[i].end.toFixed(2)}),${valExprs[i]},${faceXExpr})`;
   }
 
-  return `crop=${targetW}:${targetH}:x='clip(iw*(${faceXExpr})-ow/2,0,iw-ow)':y='(ih-${targetH})/2'`;
+  // Potong langsung di resolusi sumber (posisi wajah dalam persen lebar, jadi hasilnya sama persis)
+  const ar = (targetW / targetH).toFixed(6);
+  return `crop=w='trunc(min(iw,ih*${ar})/2)*2':h='trunc(min(ih,iw/${ar})/2)*2':x='clip(iw*(${faceXExpr})-ow/2,0,iw-ow)':y='(ih-oh)/2'`;
+}
+
+/** Topeng lingkaran (putih di dalam, hitam di luar) untuk wajah di kartu sorotan. Dibuat sekali lalu dipakai ulang. */
+async function ensureCircleMask(d) {
+  const p = path.join(SUBS_DIR, `circle_mask_${d}.png`);
+  if (fs.existsSync(p)) return p;
+  const r = d / 2;
+  const tmp = `${p}.${crypto.randomBytes(3).toString('hex')}.png`;
+  // Tepi sedikit lembut (anti-alias 1.5 px)
+  await runProcess(FFMPEG_BIN, [
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=black:s=${d}x${d}:d=1`,
+    '-vf',
+    `format=gray,geq=lum='255*clip((${(r - 1).toFixed(1)}-hypot(X-${r},Y-${r}))/1.5+0.5,0,1)'`,
+    '-frames:v',
+    '1',
+    tmp,
+  ]);
+  fs.renameSync(tmp, p);
+  return p;
 }
 
 export async function renderClipVideo({
@@ -4438,9 +4637,13 @@ export async function renderClipVideo({
   const { w, h } = getTargetDimensions(aspectRatio);
 
   let hasAudio = true;
+  let srcW = 1920;
+  let srcH = 1080;
   try {
     const meta = await probeVideo(inputPath);
     hasAudio = meta.hasAudio;
+    srcW = meta.width || srcW;
+    srcH = meta.height || srcH;
   } catch {
     hasAudio = true;
   }
@@ -4593,6 +4796,32 @@ export async function renderClipVideo({
       }))
       .filter((s) => s.end > s.start + 0.08 && s.start < outDuration);
 
+    // Momen Sorotan: zoom kata kunci, kartu kata kunci, kilat hitam-putih (ala editan CapCut manual)
+    const wantZoom = editConfig.emphasisZoom === true || editConfig.cameraStyle === 'smart_zoom';
+    const singleFrame = !['split', 'gaming_split'].includes(cropMode) && editConfig.cameraStyle !== 'auto_podcast';
+    const wantCards = Boolean(editConfig.keywordCards) && singleFrame && h >= w;
+    const wantBw = Boolean(editConfig.bwMoments);
+    let emphasis = null;
+    if ((wantZoom || wantCards || wantBw) && speedSyncedSubs.length > 0) {
+      const moments = pickEmphasisMoments(speedSyncedSubs, {
+        duration: outDuration,
+        level: ['low', 'medium', 'high'].includes(editConfig.emphasisLevel) ? editConfig.emphasisLevel : 'medium',
+        zoom: wantZoom,
+        cards: wantCards,
+        bw: wantBw,
+        skipBefore: teaserDurationOut + 0.5,
+      });
+      if (moments.length > 0) {
+        const d = Math.round((w * 0.5) / 2) * 2;
+        emphasis = {
+          moments,
+          windows: emphasisWindows(moments),
+          cardTheme: editConfig.cardTheme === 'dark' ? 'dark' : 'light',
+          cardGeometry: { d, cy: Math.round(h * 0.46) },
+        };
+      }
+    }
+
     const assContent = buildProClipperAssFile({
       subtitles: speedSyncedSubs,
       subtitleStyle,
@@ -4605,15 +4834,19 @@ export async function renderClipVideo({
       clipDuration: outDuration,
       teaserDuration: teaserDurationOut,
       teaserLabel: ht?.label || 'CUPLIKAN',
+      emphasis,
     });
 
     let assFilePath = null;
     if (assContent) {
-      assFilePath = path.join(SUBS_DIR, `${clipId}.ass`);
+      // Nama unik per render: pratinjau & render penuh klip yang sama tidak saling menimpa
+      assFilePath = path.join(SUBS_DIR, `${clipId}_${crypto.randomBytes(4).toString('hex')}.ass`);
       fs.writeFileSync(assFilePath, assContent, 'utf8');
+      tempFiles.push(assFilePath);
     }
 
-    const assFilter = assFilePath ? `ass='${escapeFfmpegFilterPath(assFilePath)}'` : null;
+    const fontsOpt = fs.existsSync(FONTS_DIR) ? `:fontsdir='${escapeFfmpegFilterPath(FONTS_DIR)}'` : '';
+    const assFilter = assFilePath ? `ass='${escapeFfmpegFilterPath(assFilePath)}'${fontsOpt}` : null;
     const colorGrade = getColorFilterExpr(editConfig.colorPreset || 'crisp');
     const mirrorFilter = editConfig.mirror ? ',hflip' : '';
     const speedFilter = speed !== 1 ? `,setpts=PTS/${speed.toFixed(3)}` : '';
@@ -4627,7 +4860,19 @@ export async function renderClipVideo({
         : '';
 
     const cameraStyle = editConfig.cameraStyle || (enableZoom ? 'punch_zoom' : 'static');
+    const zoomWins = (emphasis?.windows.zoom || []).slice(0, 40);
+    const zoomAmt = editConfig.emphasisLevel === 'high' ? 0.16 : editConfig.emphasisLevel === 'low' ? 0.09 : 0.12;
+    // z(t) = 1 + amt * envelope; masuk cepat 0.08 dtk (punch), keluar halus 0.18 dtk
+    const smartZoomFactor = zoomWins.length
+      ? `(1+${zoomAmt}*(${zoomWins
+          .map((z) => `between(t,${z.start.toFixed(2)},${z.end.toFixed(2)})*min(min(1,(t-${z.start.toFixed(2)})/0.08),min(1,(${z.end.toFixed(2)}-t)/0.18))`)
+          .join('+')}))`
+      : null;
     const motionZoomExpr = (tw, th) => {
+      if (smartZoomFactor) {
+        // Fokus sedikit di atas tengah agar wajah tetap di bingkai saat di-zoom
+        return `,scale=w='trunc(iw*${smartZoomFactor}/2)*2':h='trunc(ih*${smartZoomFactor}/2)*2':eval=frame,crop=${tw}:${th}:(iw-${tw})/2:(ih-${th})*0.42`;
+      }
       if (cameraStyle === 'ken_burns') {
         return `,scale=w='trunc(iw*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':h='trunc(ih*(1+0.07*min(t/${outDuration.toFixed(2)},1))/2)*2':eval=frame,crop=${tw}:${th}`;
       }
@@ -4645,7 +4890,8 @@ export async function renderClipVideo({
       cyan: '0x38BDF8',
     };
     const barColor = barHexMap[editConfig.highlightColor] || '0xEA580C';
-    const postChain = `${speedFilter}${vignetteFilter}${letterboxFilter}${fadeFilter}${assFilter ? `,${assFilter}` : ''}`;
+    const grainFilter = editConfig.grain ? ',noise=alls=7:allf=t' : '';
+    const postChain = `${speedFilter}${vignetteFilter}${grainFilter}${letterboxFilter}${fadeFilter}`;
 
     const args = ['-y'];
     if (!effectiveSliced) {
@@ -4654,6 +4900,11 @@ export async function renderClipVideo({
       args.push('-t', String(rawDuration));
     }
     args.push('-i', effectiveInput);
+    let cardMaskPath = null;
+    if (emphasis?.windows.cards.length) {
+      cardMaskPath = await ensureCircleMask(emphasis.cardGeometry.d);
+      args.push('-loop', '1', '-framerate', '30', '-t', outDuration.toFixed(2), '-i', cardMaskPath);
+    }
 
     let baseGraph = '';
     if (cropMode === 'gaming_split' && h > w) {
@@ -4669,8 +4920,8 @@ export async function renderClipVideo({
 
       baseGraph = [
         `[0:v]split=2[vcam][vgame]`,
-        `[vcam]crop=w='trunc(iw*${bw.toFixed(4)}/2)*2':h='trunc(ih*${bh.toFixed(4)}/2)*2':x='trunc(iw*${bx.toFixed(4)})':y='trunc(ih*${by.toFixed(4)})',scale=${w}:${camH}:force_original_aspect_ratio=increase,crop=${w}:${camH},${colorGrade}${mirrorFilter}[gcam]`,
-        `[vgame]scale=${w}:${gameH}:force_original_aspect_ratio=increase,crop=${w}:${gameH},${colorGrade}${mirrorFilter}[ggame]`,
+        `[vcam]crop=w='trunc(iw*${bw.toFixed(4)}/2)*2':h='trunc(ih*${bh.toFixed(4)}/2)*2':x='trunc(iw*${bx.toFixed(4)})':y='trunc(ih*${by.toFixed(4)})',${colorGrade}${mirrorFilter},scale=${w}:${camH}:force_original_aspect_ratio=increase,crop=${w}:${camH}[gcam]`,
+        `[vgame]${colorGrade}${mirrorFilter},scale=${w}:${gameH}:force_original_aspect_ratio=increase,crop=${w}:${gameH}[ggame]`,
         `[gcam][ggame]vstack=inputs=2,drawbox=x=0:y=${camH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`,
       ].join(';');
     } else if (cameraStyle === 'auto_podcast' && h > w) {
@@ -4692,14 +4943,14 @@ export async function renderClipVideo({
       baseGraph = `[0:v]split=2[bg][fg];[bg]scale=${bgW}:${bgH}:force_original_aspect_ratio=increase,crop=${bgW}:${bgH},boxblur=10:4,scale=${w}:${h}:flags=bilinear,eq=brightness=-0.10:saturation=0.90${mirrorFilter}[bgblur];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease,${colorGrade}${mirrorFilter}[fgcard];[bgblur][fgcard]overlay=(W-w)/2:(H-h)/2${motionZoomExpr(w, h)}${postChain}[vpre]`;
     } else if (cropMode === 'split' && h > w) {
       const halfH = Math.floor(h / 2 / 2) * 2;
-      baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH},${colorGrade}${mirrorFilter}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2,drawbox=x=0:y=${halfH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`;
+      baseGraph = `[0:v]split=2[vleft][vright];[vleft]crop=iw/2:ih:0:0,${colorGrade}${mirrorFilter},scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH}${motionZoomExpr(w, halfH)}[top];[vright]crop=iw/2:ih:iw/2:0,${colorGrade}${mirrorFilter},scale=${w}:${halfH}:force_original_aspect_ratio=increase,crop=${w}:${halfH}${motionZoomExpr(w, halfH)}[bot];[top][bot]vstack=inputs=2,drawbox=x=0:y=${halfH - 2}:w=${w}:h=4:color=black@0.88:t=fill${postChain}[vpre]`;
     } else {
       const dynamicCropExpr =
         cameraStyle === 'auto_track' && workingKeyframes.length > 0
           ? buildDynamicCropExpr(workingKeyframes, w, h)
           : null;
       if (dynamicCropExpr) {
-        baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${dynamicCropExpr},${colorGrade}${mirrorFilter}${postChain}[vpre]`;
+        baseGraph = `[0:v]${dynamicCropExpr},${colorGrade}${mirrorFilter},scale=${w}:${h},setsar=1${smartZoomFactor ? motionZoomExpr(w, h) : ''}${postChain}[vpre]`;
       } else {
         const hasCustomFocal = Number.isFinite(Number(editConfig.focalX));
         const focalPct = hasCustomFocal
@@ -4709,17 +4960,63 @@ export async function renderClipVideo({
             : cropMode === 'right'
               ? 1
               : 0.5;
-        const cropExpr = `crop=${w}:${h}:(iw-${w})*${focalPct.toFixed(4)}:(ih-${h})/2`;
-        baseGraph = `[0:v]scale=${w}:${h}:force_original_aspect_ratio=increase,${cropExpr},${colorGrade}${mirrorFilter}${motionZoomExpr(w, h)}${postChain}[vpre]`;
+        // Potong area sumber dulu baru diperbesar: warna diproses di resolusi asli (2–6x lebih sedikit piksel)
+        const ar = (w / h).toFixed(6);
+        const cropExpr = `crop=w='trunc(min(iw,ih*${ar})/2)*2':h='trunc(min(ih,iw/${ar})/2)*2':x='(iw-ow)*${focalPct.toFixed(4)}':y='(ih-oh)/2'`;
+        baseGraph = `[0:v]${cropExpr},${colorGrade}${mirrorFilter},scale=${w}:${h},setsar=1${motionZoomExpr(w, h)}${postChain}[vpre]`;
       }
     }
 
     let graph = baseGraph;
     let outLabel = 'vpre';
+    const betweenSum = (wins) => wins.map((x) => `between(t,${x.start.toFixed(2)},${x.end.toFixed(2)})`).join('+');
+
+    // Sorotan hitam-putih sesaat
+    const bwWins = (emphasis?.windows.bw || []).slice(0, 12);
+    if (bwWins.length) {
+      graph = `${graph};[${outLabel}]hue=s='if(${betweenSum(bwWins)},0,1)'[vbw]`;
+      outLabel = 'vbw';
+    }
+
+    // Kartu kata kunci: latar polos + wajah dalam lingkaran (teks dari file .ass)
+    const cardWins = (emphasis?.windows.cards || []).slice(0, 12);
+    if (cardWins.length && cardMaskPath) {
+      const { d, cy } = emphasis.cardGeometry;
+      const fgH = cropMode === 'fit' ? Math.floor(Math.min(h, (w * srcH) / Math.max(1, srcW)) / 2) * 2 : h;
+      const sq = Math.max(64, Math.floor(Math.min(w * 0.8, fgH * 0.92) / 2) * 2);
+      const srcCy = cropMode === 'fit' ? Math.round(h / 2) : Math.round(h * 0.42);
+      const cropY = Math.max(0, Math.min(h - sq, srcCy - sq / 2));
+      const bg = emphasis.cardTheme === 'dark' ? '0x101012' : '0xF7F7F5';
+      graph = [
+        graph,
+        `[${outLabel}]split=2[cm][cf]`,
+        `[cf]crop=${sq}:${sq}:${Math.round((w - sq) / 2)}:${cropY},scale=${d}:${d},format=yuva420p[cface]`,
+        `[1:v]scale=${d}:${d},format=gray[cmask]`,
+        `[cface][cmask]alphamerge[ccirc]`,
+        `color=c=${bg}:s=${w}x${h}:r=30:d=${outDuration.toFixed(2)}[cbg]`,
+        `[cbg][ccirc]overlay=x=${Math.round((w - d) / 2)}:y=${Math.round(cy - d / 2)}:shortest=1[ccard]`,
+        `[cm][ccard]overlay=0:0:enable='${betweenSum(cardWins)}'[vcard]`,
+      ].join(';');
+      outLabel = 'vcard';
+      if (editConfig.flashTransition !== false) {
+        const flashes = cardWins.flatMap((c) => [
+          { start: c.start, end: c.start + 0.07 },
+          { start: c.end, end: c.end + 0.06 },
+        ]);
+        graph = `${graph};[${outLabel}]drawbox=x=0:y=0:w=iw:h=ih:color=white@0.75:t=fill:enable='${betweenSum(flashes)}'[vflash]`;
+        outLabel = 'vflash';
+      }
+    }
+
     if (editConfig.progressBar) {
       const barH = Math.max(6, Math.round(h * 0.005));
-      graph = `${graph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[vpre][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
+      graph = `${graph};color=c=${barColor}@0.92:s=${w}x${barH}:d=${outDuration.toFixed(2)}:r=30[pbar];[${outLabel}][pbar]overlay=x='-W+(W*min(t/${outDuration.toFixed(2)},1))':y=0:shortest=1[vout]`;
       outLabel = 'vout';
+    }
+    if (assFilter) {
+      // Subtitle paling akhir agar selalu di atas kartu, bar, dan efek
+      graph = `${graph};[${outLabel}]${assFilter}[vsub]`;
+      outLabel = 'vsub';
     }
     if (previewLowRes) {
       // Pratinjau cepat: setengah resolusi, cukup untuk mengecek subtitle, bingkai & warna
@@ -4728,6 +5025,7 @@ export async function renderClipVideo({
     }
     args.push('-filter_complex', graph, '-map', `[${outLabel}]`);
     if (hasAudio) args.push('-map', '0:a?');
+    args.push('-t', outDuration.toFixed(2));
 
     // Pengaturan encoder menyesuaikan mesin: RAM kecil -> thread dibatasi & preset tercepat agar tidak OOM.
     // FFMPEG_THREADS hanya dipakai bila diisi angka > 1; selain itu FFmpeg memakai semua inti.
@@ -4822,13 +5120,22 @@ export async function compileClipsVideo({ inputPaths, outputPath, metaAuthor = '
     args.push('-i', p);
   }
 
+  // Ukuran kompilasi mengikuti klip pertama (dulu selalu 1080x1920 -> klip 16:9 jadi berbingkai hitam tebal).
+  // Klip tanpa trek audio diberi audio hening agar concat tidak gagal.
+  const metas = await Promise.all(validPaths.map((p) => probeVideo(p).catch(() => null)));
+  const outW = Math.floor((metas[0]?.width || 1080) / 2) * 2;
+  const outH = Math.floor((metas[0]?.height || 1920) / 2) * 2;
   const fParts = [];
   const concatRefs = [];
   validPaths.forEach((_, idx) => {
     fParts.push(
-      `[${idx}:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,format=yuv420p,setsar=1[v${idx}]`
+      `[${idx}:v]scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,format=yuv420p,setsar=1[v${idx}]`
     );
-    fParts.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo[a${idx}]`);
+    if (metas[idx]?.hasAudio === false) {
+      fParts.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${Math.max(0.1, metas[idx]?.durationSec || 1).toFixed(2)}[a${idx}]`);
+    } else {
+      fParts.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo[a${idx}]`);
+    }
     concatRefs.push(`[v${idx}][a${idx}]`);
   });
   fParts.push(`${concatRefs.join('')}concat=n=${validPaths.length}:v=1:a=1[vout][aout]`);

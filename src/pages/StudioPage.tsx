@@ -39,6 +39,14 @@ import { YoutubePreviewPlayer } from '../components/YoutubePreviewPlayer';
 import { UserMenu } from '../components/UserMenu';
 import { clipColor } from '../lib/clipColors';
 import type { BrandKit, Clip, EditConfig, FacecamBox, HookTeaser, Project, SubtitleLine, TranscriptCue, User } from '../types';
+import {
+  emphasisWindows,
+  keywordIndexOfLine,
+  pickEmphasisMoments,
+  stripEmphasisMarks,
+  timedWordsOf,
+  zoomAt,
+} from '../../shared/emphasis.js';
 
 const DEFAULT_FACECAM: FacecamBox = { x: 0.72, y: 0.66, w: 0.26, h: 0.3, camRatio: 0.38 };
 const DEFAULT_TEASER: HookTeaser = { enabled: false, startSec: 12, durationSec: 3.5, label: 'CUPLIKAN' };
@@ -67,15 +75,136 @@ const DEFAULT_EDIT_CONFIG: EditConfig = {
   mirror: false,
   fadeInOut: true,
   voiceBoost: true,
+  subFont: 'auto',
+  emphasisZoom: false,
+  keywordCards: false,
+  bwMoments: false,
+  flashTransition: true,
+  emphasisLevel: 'medium',
+  cardTheme: 'light',
+  grain: false,
 };
+
+/** Efek yang dimatikan dulu setiap kali gaya cepat dipilih, agar sisa gaya sebelumnya tidak terbawa. */
+const PRESET_EFFECT_RESET: Partial<EditConfig> = {
+  emphasisZoom: false,
+  keywordCards: false,
+  bwMoments: false,
+  grain: false,
+  subFont: 'auto',
+  karaokeMode: false,
+};
+
+/** Pengaturan yang hanya berlaku untuk satu klip (waktu relatif klip itu) — tidak ikut Brand Kit / salin gaya. */
+const PER_CLIP_KEYS: (keyof EditConfig)[] = ['cameraKeyframes', 'cutRanges', 'subsEdited', 'subsStale', 'subOffsetSec', 'focalX'];
+function styleOnly(cfg: Partial<EditConfig>): Partial<EditConfig> {
+  const out: Partial<EditConfig> = { ...cfg };
+  for (const k of PER_CLIP_KEYS) delete out[k];
+  if (out.hookTeaser) {
+    const { startSec: _drop, ...rest } = out.hookTeaser;
+    out.hookTeaser = rest as HookTeaser;
+  }
+  return out;
+}
 
 const SMART_PRESETS: Array<{
   id: string;
   label: string;
   sub: string;
+  badge?: string;
   patch: Partial<Clip>;
   edit: Partial<EditConfig>;
 }> = [
+  {
+    id: 'sinematik_kata',
+    label: 'Sinematik kata kunci',
+    sub: 'Teal, kata besar, kartu wajah',
+    badge: 'Baru',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'keyword', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'hidden',
+      titlePosition: 'hidden',
+      subPosition: 'bottom',
+      highlightColor: 'yellow',
+      colorPreset: 'teal',
+      vignette: true,
+      progressBar: false,
+      letterbox: false,
+      emphasisZoom: true,
+      keywordCards: true,
+      bwMoments: true,
+      cardTheme: 'light',
+      emphasisLevel: 'medium',
+      speed: 1,
+    },
+  },
+  {
+    id: 'explainer_kartu',
+    label: 'Explainer edukasi',
+    sub: 'Sorot merah, kartu putih',
+    badge: 'Baru',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'keyword', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'hook3s',
+      titlePosition: 'auto',
+      subPosition: 'middle',
+      highlightColor: 'red',
+      colorPreset: 'crisp',
+      vignette: false,
+      progressBar: true,
+      letterbox: false,
+      emphasisZoom: true,
+      keywordCards: true,
+      cardTheme: 'light',
+      emphasisLevel: 'high',
+      speed: 1.05,
+    },
+  },
+  {
+    id: 'pop_kata',
+    label: 'Pop 1 kata',
+    sub: 'Kata muncul satu-satu + zoom',
+    badge: 'Baru',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'bounce', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'hook3s',
+      titlePosition: 'auto',
+      subPosition: 'middle',
+      highlightColor: 'yellow',
+      colorPreset: 'vivid',
+      vignette: false,
+      progressBar: false,
+      letterbox: false,
+      emphasisZoom: true,
+      emphasisLevel: 'high',
+      speed: 1.05,
+    },
+  },
+  {
+    id: 'film_mood',
+    label: 'Film / mood',
+    sub: 'Teks halus, grain, bar hitam',
+    badge: 'Baru',
+    patch: { aspect_ratio: '9:16', crop_mode: 'center', subtitle_style: 'cinematic', enable_zoom: 0 },
+    edit: {
+      cameraStyle: 'static',
+      titleTiming: 'hidden',
+      titlePosition: 'hidden',
+      subPosition: 'bottom',
+      highlightColor: 'yellow',
+      colorPreset: 'film',
+      vignette: true,
+      progressBar: false,
+      letterbox: true,
+      grain: true,
+      bwMoments: true,
+      emphasisLevel: 'low',
+      speed: 1,
+    },
+  },
   {
     id: 'podcast_pro',
     label: 'Podcast 2 orang',
@@ -209,7 +338,44 @@ const COLOR_FILTERS: Record<EditConfig['colorPreset'], string> = {
   vivid: 'contrast(1.12) saturate(1.32) brightness(1.03)',
   cinema: 'contrast(1.16) saturate(0.88) brightness(0.97) sepia(0.08)',
   bw: 'grayscale(1) contrast(1.18)',
+  teal: 'contrast(1.1) saturate(1.05) hue-rotate(-10deg) brightness(0.97)',
+  moody: 'contrast(1.16) saturate(0.72) brightness(0.92)',
+  warm: 'contrast(1.04) saturate(1.12) sepia(0.12)',
+  film: 'contrast(0.92) saturate(0.82) sepia(0.1) brightness(1.03)',
 };
+
+const COLOR_OPTIONS: Array<{ id: EditConfig['colorPreset']; label: string }> = [
+  { id: 'natural', label: 'Natural' },
+  { id: 'crisp', label: 'Crisp' },
+  { id: 'vivid', label: 'Vivid' },
+  { id: 'cinema', label: 'Cinema' },
+  { id: 'teal', label: 'Teal' },
+  { id: 'moody', label: 'Moody' },
+  { id: 'warm', label: 'Hangat' },
+  { id: 'film', label: 'Film' },
+  { id: 'bw', label: 'B&W' },
+];
+
+const SUBTITLE_STYLE_OPTIONS: Array<{ id: Clip['subtitle_style']; label: string; isNew?: boolean }> = [
+  { id: 'keyword', label: 'Kata Kunci', isNew: true },
+  { id: 'bounce', label: 'Pop 1 Kata', isNew: true },
+  { id: 'cinematic', label: 'Sinematik', isNew: true },
+  { id: 'podcast_clean', label: 'Podcast Clean' },
+  { id: 'podcast', label: 'Podcast Kinetic' },
+  { id: 'hormozi', label: 'Hormozi Bold' },
+  { id: 'neon', label: 'CapCut Pop' },
+  { id: 'pov', label: 'Meme / POV' },
+  { id: 'minimal', label: 'Subtitle bersih' },
+  { id: 'none', label: 'Tanpa teks' },
+];
+
+const FONT_OPTIONS: Array<{ id: NonNullable<EditConfig['subFont']>; label: string; family: string }> = [
+  { id: 'auto', label: 'Bawaan', family: 'inherit' },
+  { id: 'poppins', label: 'Poppins', family: "'Poppins ExtraBold', sans-serif" },
+  { id: 'anton', label: 'Anton', family: "'Anton', sans-serif" },
+  { id: 'bebas', label: 'Bebas', family: "'Bebas Neue', sans-serif" },
+  { id: 'classic', label: 'Klasik', family: "'DejaVu Sans', Verdana, sans-serif" },
+];
 
 const HIGHLIGHT_HEX: Record<EditConfig['highlightColor'], string> = {
   yellow: '#FFE600',
@@ -1107,7 +1273,7 @@ export function StudioPage() {
         aspect_ratio: draft.aspect_ratio,
         crop_mode: draft.crop_mode,
         subtitle_style: draft.subtitle_style,
-        edit_config: editCfg,
+        edit_config: styleOnly(editCfg),
       });
       setClips(res.clips);
       const updatedCurrent = res.clips.find((c) => c.id === draft.id);
@@ -1132,7 +1298,7 @@ export function StudioPage() {
         aspect_ratio: draft.aspect_ratio,
         crop_mode: draft.crop_mode,
         subtitle_style: draft.subtitle_style,
-        edit_config: editCfg,
+        edit_config: styleOnly(editCfg),
       };
       const nextKits = [newKit, ...(user?.brand_kits || [])].slice(0, 10);
       const res = await api.put<{ user: User }>('/api/account/brand-kits', { brand_kits: nextKits });
@@ -1156,7 +1322,16 @@ export function StudioPage() {
             aspect_ratio: kit.aspect_ratio,
             crop_mode: kit.crop_mode,
             subtitle_style: kit.subtitle_style,
-            edit_config: { ...mergeEditConfig(prev.edit_config), ...(kit.edit_config || {}) },
+            edit_config: (() => {
+              const base = mergeEditConfig(prev.edit_config);
+              const kitCfg = styleOnly(kit.edit_config || {});
+              return {
+                ...base,
+                ...kitCfg,
+                // Detik cuplikan teaser tetap milik klip ini
+                hookTeaser: kitCfg.hookTeaser ? { ...kitCfg.hookTeaser, startSec: base.hookTeaser?.startSec ?? DEFAULT_TEASER.startSec } : base.hookTeaser,
+              };
+            })(),
           }
         : prev
     );
@@ -1479,17 +1654,39 @@ export function StudioPage() {
       }
     }
     if (!hit) return null;
+    const hitText = stripEmphasisMarks(hit.text);
+    const inHitNow = relTime >= hit.start && relTime <= hit.end;
+
+    // Gaya baru: Kata Kunci / Pop 1 Kata / Sinematik
+    if (draft.subtitle_style === 'keyword' || draft.subtitle_style === 'bounce' || draft.subtitle_style === 'cinematic') {
+      const tw = timedWordsOf(hit);
+      if (tw.length === 0) return null;
+      const kIdx = keywordIndexOfLine(hit);
+      if (draft.subtitle_style === 'bounce') {
+        let idx = tw.findIndex((w, i) => relTime >= w.start && relTime < (tw[i + 1]?.start ?? hit.end));
+        if (idx < 0) idx = kIdx >= 0 ? kIdx : 0;
+        return { mode: 'bounce' as const, lines: [tw[idx].word], activeIndex: idx === kIdx ? 0 : -1, isSamplePreview };
+      }
+      if (draft.subtitle_style === 'cinematic') {
+        return { mode: 'cinematic' as const, lines: tw.map((w) => w.word.toLowerCase()), activeIndex: kIdx, isSamplePreview };
+      }
+      const shown = tw
+        .filter((w, i) => i !== kIdx && (!inHitNow || w.start <= relTime + 0.01))
+        .map((w) => w.word.toLowerCase());
+      const big = kIdx >= 0 && (!inHitNow || relTime >= tw[kIdx].start) ? tw[kIdx].word.toLowerCase() : '';
+      return { mode: 'keyword' as const, lines: [shown.join(' '), big], activeIndex: 0, isSamplePreview };
+    }
 
     const useKaraoke = Boolean(editCfg.karaokeMode) || draft.subtitle_style === 'hormozi' || draft.subtitle_style === 'neon';
 
     if (!useKaraoke && (draft.subtitle_style === 'minimal' || draft.subtitle_style === 'pov')) {
-      return { mode: 'line' as const, lines: [hit.text], activeIndex: 0, isSamplePreview };
+      return { mode: 'line' as const, lines: [hitText], activeIndex: 0, isSamplePreview };
     }
     if (!useKaraoke && draft.subtitle_style === 'podcast_clean') {
-      return { mode: 'podcast_clean' as const, lines: [hit.text.toUpperCase()], activeIndex: 0, isSamplePreview };
+      return { mode: 'podcast_clean' as const, lines: [hitText.toUpperCase()], activeIndex: 0, isSamplePreview };
     }
 
-    const allWords = hit.text.trim().split(/\s+/).filter(Boolean);
+    const allWords = hitText.trim().split(/\s+/).filter(Boolean);
     if (allWords.length === 0) return null;
     const dur = Math.max(0.2, hit.end - hit.start);
     const inHit = relTime >= hit.start && relTime <= hit.end;
@@ -1512,7 +1709,7 @@ export function StudioPage() {
       const activeGlobal = wIdxFound >= 0 ? wIdxFound : hit.words.length - 1;
       const groupSize = hit.words.length <= 4 ? hit.words.length : 3;
       const gStart = Math.floor(activeGlobal / groupSize) * groupSize;
-      const slice = hit.words.slice(gStart, gStart + groupSize).map((w) => w.word);
+      const slice = hit.words.slice(gStart, gStart + groupSize).map((w) => stripEmphasisMarks(w.word));
       return { mode: 'karaoke' as const, lines: slice, activeIndex: activeGlobal - gStart, isSamplePreview };
     }
 
@@ -1526,6 +1723,46 @@ export function StudioPage() {
   const relClipTime = draft ? Math.max(0, currentTime - draft.start_sec) : 0;
   const clipDuration = draft ? Math.max(0.5, draft.end_sec - draft.start_sec) : 0;
   const clipProgressPct = Math.max(0, Math.min(100, (relClipTime / Math.max(0.5, clipDuration)) * 100));
+
+  // Momen Sorotan (sama dengan logika render di server)
+  const emphasisPreview = useMemo(() => {
+    const empty = { moments: [] as ReturnType<typeof pickEmphasisMoments>, windows: emphasisWindows([]), cardsAllowed: false };
+    if (!draft) return empty;
+    const cardsAllowed =
+      !['split', 'gaming_split'].includes(draft.crop_mode) &&
+      editCfg.cameraStyle !== 'auto_podcast' &&
+      ['9:16', '4:5', '1:1'].includes(draft.aspect_ratio);
+    const on = editCfg.emphasisZoom || editCfg.keywordCards || editCfg.bwMoments;
+    if (!on || draft.subtitles.length === 0 || draft.subtitle_style === 'none') return { ...empty, cardsAllowed };
+    const moments = pickEmphasisMoments(draft.subtitles, {
+      duration: clipDuration,
+      level: editCfg.emphasisLevel || 'medium',
+      zoom: Boolean(editCfg.emphasisZoom),
+      cards: Boolean(editCfg.keywordCards) && cardsAllowed,
+      bw: Boolean(editCfg.bwMoments),
+      skipBefore: 0.5,
+    });
+    return { moments, windows: emphasisWindows(moments), cardsAllowed };
+  }, [
+    draft?.subtitles,
+    draft?.crop_mode,
+    draft?.aspect_ratio,
+    draft?.subtitle_style,
+    clipDuration,
+    editCfg.emphasisZoom,
+    editCfg.keywordCards,
+    editCfg.bwMoments,
+    editCfg.emphasisLevel,
+    editCfg.cameraStyle,
+  ]);
+  const relSubTime = relClipTime - (Number(editCfg.subOffsetSec) || 0);
+  const activeCard = emphasisPreview.windows.cards.find((c) => relSubTime >= c.start && relSubTime <= c.end) || null;
+  const emphasisZoomNow = zoomAt(
+    relSubTime,
+    emphasisPreview.windows.zoom,
+    editCfg.emphasisLevel === 'high' ? 0.16 : editCfg.emphasisLevel === 'low' ? 0.09 : 0.12
+  );
+  const bwNow = emphasisPreview.windows.bw.some((b) => relSubTime >= b.start && relSubTime <= b.end);
 
   const effectiveTitleTiming =
     editCfg.titleTiming || (editCfg.titlePosition === 'hidden' ? 'hidden' : 'full');
@@ -1593,6 +1830,7 @@ export function StudioPage() {
   }, [editCfg.cameraStyle, draft?.enable_zoom, draft?.aspect_ratio, draft?.crop_mode, relClipTime, clipDuration, autoTrackLive]);
 
   const applySmartPreset = (preset: (typeof SMART_PRESETS)[number]) => {
+    pushHistory(draft);
     setDraft((prev) => {
       if (!prev) return prev;
       return {
@@ -1600,6 +1838,7 @@ export function StudioPage() {
         ...preset.patch,
         edit_config: {
           ...mergeEditConfig(prev.edit_config),
+          ...PRESET_EFFECT_RESET,
           ...preset.edit,
         },
       };
@@ -1868,6 +2107,14 @@ export function StudioPage() {
   }, [editCfg.highlightColor, draft?.subtitle_style]);
 
   const previewFilterCss = COLOR_FILTERS[editCfg.colorPreset] || 'none';
+  const baseFilterOrUndef = previewFilterCss !== 'none' ? previewFilterCss : undefined;
+  const livePreviewFilter = bwNow ? `${baseFilterOrUndef ? `${baseFilterOrUndef} ` : ''}grayscale(1) contrast(1.08)` : baseFilterOrUndef;
+  const previewZoom = liveCameraMode.zoom * emphasisZoomNow;
+  const zoomTransition = emphasisPreview.windows.zoom.length > 0 ? '90ms' : undefined;
+  const subFontFamily =
+    editCfg.subFont && editCfg.subFont !== 'auto' && !['keyword', 'bounce', 'cinematic'].includes(draft?.subtitle_style || '')
+      ? FONT_OPTIONS.find((f) => f.id === editCfg.subFont)?.family
+      : undefined;
 
   if (loading) {
     return (
@@ -2441,7 +2688,10 @@ export function StudioPage() {
                     {isYoutubeStream && project.youtube_id ? (
                       <div
                         className="h-full w-full transition-transform duration-300"
-                        style={{ transform: liveCameraMode.zoom !== 1 ? `scale(${liveCameraMode.zoom})` : undefined }}
+                        style={{
+                          transform: previewZoom !== 1 ? `scale(${previewZoom})` : undefined,
+                          transitionDuration: zoomTransition,
+                        }}
                       >
                         <YoutubePreviewPlayer
                           videoId={project.youtube_id}
@@ -2450,7 +2700,7 @@ export function StudioPage() {
                           playing={playing}
                           muted={muted}
                           speed={editCfg.speed}
-                          filterCss={previewFilterCss !== 'none' ? previewFilterCss : undefined}
+                          filterCss={livePreviewFilter}
                           mirror={editCfg.mirror}
                           focalX={effectiveFocalX}
                           smoothPan={autoTrackLive ? autoTrackLive.smoothPan : true}
@@ -2480,10 +2730,11 @@ export function StudioPage() {
                           }}
                           onClick={togglePlay}
                           style={{
-                            filter: previewFilterCss !== 'none' ? previewFilterCss : undefined,
+                            filter: livePreviewFilter,
+                            transitionDuration: zoomTransition,
                             objectPosition:
                               liveCameraMode.crop !== 'fit' ? `${effectiveFocalX}% 50%` : undefined,
-                            transform: `${editCfg.mirror ? 'scaleX(-1) ' : ''}${liveCameraMode.zoom !== 1 ? `scale(${liveCameraMode.zoom})` : ''}`.trim() || undefined,
+                            transform: `${editCfg.mirror ? 'scaleX(-1) ' : ''}${previewZoom !== 1 ? `scale(${previewZoom})` : ''}`.trim() || undefined,
                           }}
                           className={`cursor-pointer transition-transform duration-300 ${
                             liveCameraMode.crop === 'fit'
@@ -2617,7 +2868,52 @@ export function StudioPage() {
                       </div>
                     )}
 
-                    {karaokeCue && draft.subtitle_style !== 'none' && (
+                    {activeCard && (
+                      <div
+                        className={`pointer-events-none absolute inset-0 z-[19] ${
+                          editCfg.cardTheme === 'dark' ? 'bg-[#101012]' : 'bg-[#F7F7F5]'
+                        }`}
+                      >
+                        <div className="absolute left-1/2 top-[46%] w-1/2 -translate-x-1/2 -translate-y-1/2">
+                          <p
+                            className={`mb-2 truncate text-center text-[10px] font-semibold ${
+                              editCfg.cardTheme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'
+                            }`}
+                            style={{ fontFamily: "'Poppins SemiBold', sans-serif" }}
+                          >
+                            {(() => {
+                              const words = (activeCard.line || '').toLowerCase().split(/\s+/).filter(Boolean);
+                              const ki = words.findIndex((x) => x.replace(/[^\p{L}\p{N}]/gu, '') === (activeCard.word || '').toLowerCase());
+                              return (ki > 0 ? words.slice(Math.max(0, ki - 6), ki) : words.slice(0, 6)).join(' ');
+                            })()}
+                          </p>
+                          <div
+                            className={`aspect-square w-full overflow-hidden rounded-full border-[3px] ${
+                              editCfg.cardTheme === 'dark' ? 'border-zinc-800' : 'border-zinc-200'
+                            }`}
+                          >
+                            {project.thumbnail_url ? (
+                              <img src={project.thumbnail_url} alt="" className="h-full w-full object-cover" style={{ filter: baseFilterOrUndef }} />
+                            ) : (
+                              <div className="h-full w-full bg-zinc-400" />
+                            )}
+                          </div>
+                          <p
+                            className={`kw-pop mt-2 text-center text-[22px] leading-none ${
+                              editCfg.cardTheme === 'dark' ? 'text-white' : 'text-[#2F3A38]'
+                            }`}
+                            style={{ fontFamily: "'Poppins ExtraBold', sans-serif" }}
+                          >
+                            {(activeCard.word || '').toLowerCase()}
+                          </p>
+                        </div>
+                        <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] text-white">
+                          Kartu sorotan
+                        </span>
+                      </div>
+                    )}
+
+                    {karaokeCue && draft.subtitle_style !== 'none' && !activeCard && (
                       <div
                         className={`absolute inset-x-3 z-20 text-center ${
                           karaokeCue.isSamplePreview || activeSubIndex < 0 ? 'pointer-events-none' : 'cursor-text'
@@ -2625,6 +2921,7 @@ export function StudioPage() {
                         style={{
                           top: `${subtitleTopPct}%`,
                           transform: `translateY(-50%) scale(${editCfg.subScale || 1})`,
+                          fontFamily: subFontFamily,
                         }}
                         title={karaokeCue.isSamplePreview ? undefined : 'Klik untuk memperbaiki teks ini'}
                         onClick={(e) => {
@@ -2638,7 +2935,58 @@ export function StudioPage() {
                             Preview gaya subtitle (belum ada teks)
                           </div>
                         )}
-                        {karaokeCue.mode === 'stack' ? (
+                        {karaokeCue.mode === 'keyword' ? (
+                          <div className="flex flex-col items-center leading-tight">
+                            {karaokeCue.lines[0] && (
+                              <span
+                                className="max-w-[240px] text-balance text-[12px] text-white"
+                                style={{ fontFamily: "'Poppins SemiBold', sans-serif", textShadow: '0 1px 4px rgba(0,0,0,0.85)' }}
+                              >
+                                {karaokeCue.lines[0]}
+                              </span>
+                            )}
+                            {karaokeCue.lines[1] && (
+                              <span
+                                key={karaokeCue.lines[1]}
+                                className="kw-pop text-[26px] leading-none"
+                                style={{
+                                  fontFamily: "'Poppins ExtraBold', sans-serif",
+                                  color: activeHighlightColor,
+                                  textShadow: '0 2px 8px rgba(0,0,0,0.6)',
+                                }}
+                              >
+                                {karaokeCue.lines[1]}
+                              </span>
+                            )}
+                          </div>
+                        ) : karaokeCue.mode === 'bounce' ? (
+                          <span className="inline-block" style={{ transform: karaokeCue.activeIndex === 0 ? 'rotate(-3deg)' : undefined }}>
+                            <span
+                              key={karaokeCue.lines[0]}
+                              className="kw-pop text-[34px] uppercase leading-none"
+                              style={{
+                                fontFamily: "'Anton', sans-serif",
+                                color: karaokeCue.activeIndex === 0 ? activeHighlightColor : '#FFFFFF',
+                                textShadow:
+                                  '0 4px 0 #000, -3px -3px 0 #000, 3px -3px 0 #000, -3px 3px 0 #000, 3px 3px 0 #000',
+                              }}
+                            >
+                              {karaokeCue.lines[0]}
+                            </span>
+                          </span>
+                        ) : karaokeCue.mode === 'cinematic' ? (
+                          <span
+                            className="inline-block max-w-[240px] text-balance text-[13px] leading-snug text-white"
+                            style={{ fontFamily: "'Poppins SemiBold', sans-serif", textShadow: '0 2px 6px rgba(0,0,0,0.7)' }}
+                          >
+                            {karaokeCue.lines.map((w, i) => (
+                              <span key={`${w}_${i}`} style={i === karaokeCue.activeIndex ? { color: activeHighlightColor } : undefined}>
+                                {i > 0 ? ' ' : ''}
+                                {w}
+                              </span>
+                            ))}
+                          </span>
+                        ) : karaokeCue.mode === 'stack' ? (
                           <div className="flex flex-col items-center leading-[1.08]">
                             {karaokeCue.lines.map((ln, lIdx) => (
                               <span
@@ -3015,7 +3363,14 @@ export function StudioPage() {
                         onClick={() => applySmartPreset(pr)}
                         className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-left transition last:odd:col-span-2 hover:border-zinc-500 hover:bg-zinc-900"
                       >
-                        <div className="text-xs font-medium text-zinc-100">{pr.label}</div>
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+                          {pr.label}
+                          {pr.badge && (
+                            <span className="rounded bg-orange-600/25 px-1 py-px text-[9.5px] font-semibold uppercase tracking-wide text-orange-300">
+                              {pr.badge}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11.5px] text-zinc-500">{pr.sub}</div>
                       </button>
                     ))}
@@ -3363,30 +3718,52 @@ export function StudioPage() {
                   <div>
                     <label className="mb-2 block text-xs text-zinc-400">Gaya subtitle</label>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {[
-                        { id: 'podcast_clean', label: 'Podcast Clean' },
-                        { id: 'podcast', label: 'Podcast Kinetic' },
-                        { id: 'pov', label: 'Meme / POV' },
-                        { id: 'hormozi', label: 'Hormozi Bold' },
-                        { id: 'neon', label: 'CapCut Pop' },
-                        { id: 'minimal', label: 'Subtitle bersih' },
-                        { id: 'none', label: 'Tanpa teks' },
-                      ].map((st) => (
+                      {SUBTITLE_STYLE_OPTIONS.map((st) => (
                         <button
                           key={st.id}
                           type="button"
-                          onClick={() => updateDraft({ subtitle_style: st.id as Clip['subtitle_style'] })}
-                          className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition last:odd:col-span-2 ${
+                          onClick={() => updateDraft({ subtitle_style: st.id })}
+                          className={`flex items-center justify-between gap-1 rounded-lg border px-3 py-2 text-left text-xs font-medium transition last:odd:col-span-2 ${
                             draft.subtitle_style === st.id
                               ? 'border-white bg-zinc-900 text-white'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700'
                           }`}
                         >
                           {st.label}
+                          {st.isNew && <span className="text-[9.5px] font-semibold uppercase text-orange-300">Baru</span>}
                         </button>
                       ))}
                     </div>
+                    {(draft.subtitle_style === 'keyword' || draft.subtitle_style === 'bounce' || draft.subtitle_style === 'cinematic') && (
+                      <p className="mt-2 text-[11.5px] leading-snug text-zinc-500">
+                        Kata kunci dipilih otomatis. Mau pilih sendiri? Tulis <span className="font-mono text-zinc-300">*kata*</span> di
+                        teks subtitle, misalnya <span className="font-mono text-zinc-300">kalau mau *berubah*</span>.
+                      </p>
+                    )}
                   </div>
+
+                  {draft.subtitle_style !== 'none' && !['keyword', 'cinematic'].includes(draft.subtitle_style) && (
+                    <div>
+                      <span className="mb-1.5 block text-xs text-zinc-400">Font</span>
+                      <div className="grid grid-cols-5 gap-1">
+                        {FONT_OPTIONS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => updateEditConfig({ subFont: f.id })}
+                            className={`rounded-md border py-1.5 text-[12px] transition ${
+                              (editCfg.subFont || 'auto') === f.id
+                                ? 'border-white bg-zinc-900 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                            }`}
+                            style={{ fontFamily: f.id === 'auto' ? undefined : f.family }}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {draft.subtitle_style !== 'none' && (
                     <div className="space-y-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3">
@@ -3462,22 +3839,141 @@ export function StudioPage() {
                 </div>
                 </Group>
 
+                <Group
+                  title="Momen sorotan"
+                  hint="Efek otomatis di kata-kata penting: zoom cepat, kartu kata kunci, dan hitam-putih sesaat."
+                  defaultOpen={true}
+                >
+                  <div className="space-y-1.5">
+                    {[
+                      { key: 'emphasisZoom' as const, label: 'Zoom di kata kunci', sub: 'Punch-in singkat saat kata penting diucapkan' },
+                      {
+                        key: 'keywordCards' as const,
+                        label: 'Kartu kata kunci',
+                        sub: emphasisPreview.cardsAllowed
+                          ? 'Latar polos + wajah dalam lingkaran + kata besar'
+                          : 'Butuh bingkai tunggal & video tegak (bukan Split/Gaming)',
+                      },
+                      { key: 'bwMoments' as const, label: 'Hitam-putih sesaat', sub: 'Momen paling dramatis jadi B&W ±1,5 dtk' },
+                    ].map((opt) => (
+                      <label
+                        key={opt.key}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
+                      >
+                        <span>
+                          <span className="block text-zinc-200">{opt.label}</span>
+                          <span className="block text-[11.5px] text-zinc-500">{opt.sub}</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editCfg[opt.key])}
+                          onChange={(e) => updateEditConfig({ [opt.key]: e.target.checked } as Partial<EditConfig>)}
+                          className="h-4 w-4 shrink-0 accent-orange-500"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  {(editCfg.emphasisZoom || editCfg.keywordCards || editCfg.bwMoments) && (
+                    <div className="space-y-3 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-zinc-400">Seberapa sering</span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {[
+                            { id: 'low', label: 'Jarang' },
+                            { id: 'medium', label: 'Sedang' },
+                            { id: 'high', label: 'Sering' },
+                          ].map((lv) => (
+                            <button
+                              key={lv.id}
+                              type="button"
+                              onClick={() => updateEditConfig({ emphasisLevel: lv.id as EditConfig['emphasisLevel'] })}
+                              className={`rounded border px-2 py-1 text-[11.5px] transition ${
+                                (editCfg.emphasisLevel || 'medium') === lv.id
+                                  ? 'border-white bg-zinc-800 text-white'
+                                  : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-200'
+                              }`}
+                            >
+                              {lv.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {editCfg.keywordCards && emphasisPreview.cardsAllowed && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] text-zinc-400">Warna kartu</span>
+                          <div className="flex items-center gap-1">
+                            {[
+                              { id: 'light', label: 'Terang', cls: 'bg-[#F7F7F5] text-zinc-900' },
+                              { id: 'dark', label: 'Gelap', cls: 'bg-[#101012] text-white' },
+                            ].map((th) => (
+                              <button
+                                key={th.id}
+                                type="button"
+                                onClick={() => updateEditConfig({ cardTheme: th.id as EditConfig['cardTheme'] })}
+                                className={`rounded border px-2 py-1 text-[11.5px] font-medium ${th.cls} ${
+                                  (editCfg.cardTheme || 'light') === th.id ? 'border-orange-400 ring-1 ring-orange-400' : 'border-zinc-700'
+                                }`}
+                              >
+                                {th.label}
+                              </button>
+                            ))}
+                            <label className="ml-2 flex items-center gap-1 text-[11.5px] text-zinc-400">
+                              <input
+                                type="checkbox"
+                                checked={editCfg.flashTransition !== false}
+                                onChange={(e) => updateEditConfig({ flashTransition: e.target.checked })}
+                                className="h-3.5 w-3.5 accent-orange-500"
+                              />
+                              Kilat
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="mb-1.5 text-[12px] text-zinc-400">
+                          {emphasisPreview.moments.length > 0
+                            ? `${emphasisPreview.moments.length} momen terpilih. Klik untuk melihat.`
+                            : draft.subtitles.length === 0
+                              ? 'Butuh subtitle dulu: buat subtitle di tab Subtitle.'
+                              : 'Belum ada kata yang cukup kuat. Tandai sendiri dengan *kata* di subtitle.'}
+                        </div>
+                        {emphasisPreview.moments.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {emphasisPreview.moments.map((m) => (
+                              <button
+                                key={`${m.t}_${m.word}`}
+                                type="button"
+                                onClick={() => seekTo(draft.start_sec + Math.max(0, m.t - 0.4) + (Number(editCfg.subOffsetSec) || 0))}
+                                className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11.5px] text-zinc-200 transition hover:border-zinc-500"
+                                title={m.line}
+                              >
+                                <span className="font-mono text-[10.5px] text-zinc-500">{formatTimecode(m.t)}</span>
+                                {m.word}
+                                <span className="text-[10px] font-semibold text-orange-300">
+                                  {m.card ? 'KARTU' : m.bw ? 'B&W' : m.zoom ? 'ZOOM' : ''}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </Group>
+
                 <Group title="Warna, tempo & efek" hint="Filter warna, kecepatan, nama akun, dan efek tambahan." defaultOpen={false}>
                 {/* Color Grading Preset */}
                 <div>
                   <label className="mb-2 block text-xs text-zinc-400">Filter warna</label>
-                  <div className="grid grid-cols-5 gap-1">
-                    {[
-                      { id: 'natural', label: 'Natural' },
-                      { id: 'crisp', label: 'Crisp' },
-                      { id: 'vivid', label: 'Vivid' },
-                      { id: 'cinema', label: 'Cinema' },
-                      { id: 'bw', label: 'B&W' },
-                    ].map((cp) => (
+                  <div className="grid grid-cols-3 gap-1">
+                    {COLOR_OPTIONS.map((cp) => (
                       <button
                         key={cp.id}
                         type="button"
-                        onClick={() => updateEditConfig({ colorPreset: cp.id as EditConfig['colorPreset'] })}
+                        onClick={() => updateEditConfig({ colorPreset: cp.id })}
                         className={`rounded-md border py-1.5 text-[12px] font-medium transition ${
                           editCfg.colorPreset === cp.id
                             ? 'border-white bg-zinc-900 text-white'
@@ -3541,6 +4037,15 @@ export function StudioPage() {
                       type="checkbox"
                       checked={Boolean(editCfg.progressBar)}
                       onChange={(e) => updateEditConfig({ progressBar: e.target.checked })}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                    <span className="text-zinc-300">Butiran film (grain)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.grain)}
+                      onChange={(e) => updateEditConfig({ grain: e.target.checked })}
                       className="h-4 w-4 accent-white"
                     />
                   </label>

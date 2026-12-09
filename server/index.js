@@ -300,6 +300,12 @@ async function formatUserResponse(user) {
   };
 }
 
+const COLOR_PRESETS = ['natural', 'crisp', 'vivid', 'cinema', 'bw', 'teal', 'moody', 'warm', 'film'];
+const SUBTITLE_STYLES = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'keyword', 'bounce', 'cinematic', 'none'];
+// Pengaturan yang hanya berlaku untuk satu klip (waktu relatif klip itu) — tidak ikut disalin ke klip lain
+const PER_CLIP_EDIT_KEYS = ['cameraKeyframes', 'cutRanges', 'subsEdited', 'subsStale', 'subOffsetSec', 'focalX'];
+const MAX_EDIT_CONFIG_BYTES = 200 * 1024;
+
 function parseClipRow(row) {
   let subtitles = [];
   let editConfig = {};
@@ -323,7 +329,7 @@ function parseClipRow(row) {
     ...row,
     subtitles,
     edit_config: {
-      colorPreset: editConfig.colorPreset || 'crisp',
+      colorPreset: COLOR_PRESETS.includes(editConfig.colorPreset) ? editConfig.colorPreset : 'crisp',
       speed: Number(editConfig.speed) || 1,
       subScale: Number(editConfig.subScale) || 1,
       subPosition: editConfig.subPosition || 'bottom',
@@ -348,6 +354,14 @@ function parseClipRow(row) {
       mirror: Boolean(editConfig.mirror),
       fadeInOut: editConfig.fadeInOut !== false,
       voiceBoost: editConfig.voiceBoost !== false,
+      subFont: ['auto', 'poppins', 'anton', 'bebas', 'classic'].includes(editConfig.subFont) ? editConfig.subFont : 'auto',
+      emphasisZoom: Boolean(editConfig.emphasisZoom),
+      keywordCards: Boolean(editConfig.keywordCards),
+      bwMoments: Boolean(editConfig.bwMoments),
+      flashTransition: editConfig.flashTransition !== false,
+      emphasisLevel: ['low', 'medium', 'high'].includes(editConfig.emphasisLevel) ? editConfig.emphasisLevel : 'medium',
+      cardTheme: editConfig.cardTheme === 'dark' ? 'dark' : 'light',
+      grain: Boolean(editConfig.grain),
       subsEdited: editConfig.subsEdited === true,
       subsStale: editConfig.subsStale === true,
       cutRanges: Array.isArray(editConfig.cutRanges)
@@ -1754,9 +1768,12 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
   const socialCaption =
     req.body?.social_caption !== undefined ? String(req.body.social_caption) : clip.social_caption || '';
   const editConfigJson =
-    req.body?.edit_config && typeof req.body.edit_config === 'object'
+    req.body?.edit_config && typeof req.body.edit_config === 'object' && !Array.isArray(req.body.edit_config)
       ? JSON.stringify(req.body.edit_config)
       : clip.edit_config_json || '{}';
+  if (editConfigJson.length > MAX_EDIT_CONFIG_BYTES) {
+    return res.status(413).json({ error: 'Pengaturan edit terlalu besar.' });
+  }
   const startSec =
     req.body?.start_sec !== undefined
       ? Math.max(0, Math.min(maxDur - 1, num(req.body.start_sec, clip.start_sec)))
@@ -1771,7 +1788,7 @@ app.patch('/api/clips/:clipId', requireAuth, async (req, res) => {
   const cropMode = ['center', 'left', 'right', 'fit', 'split', 'gaming_split'].includes(req.body?.crop_mode)
     ? req.body.crop_mode
     : clip.crop_mode;
-  const subtitleStyle = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(
+  const subtitleStyle = SUBTITLE_STYLES.includes(
     req.body?.subtitle_style
   )
     ? req.body.subtitle_style
@@ -1902,18 +1919,50 @@ app.post('/api/projects/:id/apply-style', requireAuth, async (req, res) => {
   const cropMode = ['center', 'left', 'right', 'fit', 'split', 'gaming_split'].includes(req.body?.crop_mode)
     ? req.body.crop_mode
     : 'fit';
-  const subtitleStyle = ['podcast', 'podcast_clean', 'pov', 'hormozi', 'neon', 'minimal', 'none'].includes(
+  const subtitleStyle = SUBTITLE_STYLES.includes(
     req.body?.subtitle_style
   )
     ? req.body.subtitle_style
     : 'pov';
-  const editConfigJson =
-    req.body?.edit_config && typeof req.body.edit_config === 'object' ? JSON.stringify(req.body.edit_config) : '{}';
+  const styleCfg =
+    req.body?.edit_config && typeof req.body.edit_config === 'object' && !Array.isArray(req.body.edit_config)
+      ? { ...req.body.edit_config }
+      : {};
+  for (const k of PER_CLIP_EDIT_KEYS) delete styleCfg[k];
+  if (JSON.stringify(styleCfg).length > MAX_EDIT_CONFIG_BYTES) {
+    return res.status(413).json({ error: 'Pengaturan edit terlalu besar.' });
+  }
 
-  await dbRun(
-    `UPDATE clips SET aspect_ratio = ?, crop_mode = ?, subtitle_style = ?, edit_config_json = ? WHERE project_id = ? AND user_id = ?`,
-    [aspectRatio, cropMode, subtitleStyle, editConfigJson, project.id, req.user.id]
-  );
+  // Gaya disalin ke semua klip, tapi potongan transkrip, keyframe wajah, offset & subtitle hasil edit
+  // milik masing-masing klip tetap (dulu ikut tertimpa sehingga klip lain terpotong di tempat yang salah).
+  const targets = await dbAll('SELECT id, edit_config_json FROM clips WHERE project_id = ? AND user_id = ?', [
+    project.id,
+    req.user.id,
+  ]);
+  for (const t of targets) {
+    let own = {};
+    try {
+      own = JSON.parse(t.edit_config_json || '{}');
+    } catch {
+      own = {};
+    }
+    const merged = { ...styleCfg };
+    for (const k of PER_CLIP_EDIT_KEYS) {
+      if (own[k] !== undefined) merged[k] = own[k];
+    }
+    // Teaser: aktif/durasi ikut gaya, tapi detik cuplikan tetap milik klip itu sendiri
+    if (merged.hookTeaser && typeof merged.hookTeaser === 'object') {
+      merged.hookTeaser = { ...merged.hookTeaser, startSec: Number(own.hookTeaser?.startSec) || 0 };
+      if (!own.hookTeaser) delete merged.hookTeaser.startSec;
+    }
+    await dbRun('UPDATE clips SET aspect_ratio = ?, crop_mode = ?, subtitle_style = ?, edit_config_json = ? WHERE id = ?', [
+      aspectRatio,
+      cropMode,
+      subtitleStyle,
+      JSON.stringify(merged),
+      t.id,
+    ]);
+  }
 
   const rows = await dbAll('SELECT * FROM clips WHERE project_id = ? ORDER BY start_sec ASC, created_at ASC', [project.id]);
   res.json({ clips: rows.map(parseClipRow) });
