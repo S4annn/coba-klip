@@ -154,3 +154,17 @@
 .lift { transition: transform .2s ease, box-shadow .2s ease; }
 .lift:hover { transform: translateY(-4px) rotate(var(--rot, 0deg)); box-shadow: 0 1px 0 rgba(0,0,0,.06), 0 28px 44px -22px rgba(0,0,0,.6); }
 @media (max-width: 640px) { .rot-sm-0 { transform: none !important; } }
+
+/* Font subtitle (sama dengan yang dipakai FFmpeg saat render, dari public/fonts) */
+@font-face { font-family: 'Poppins ExtraBold'; src: url('/fonts/Poppins-ExtraBold.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Poppins SemiBold'; src: url('/fonts/Poppins-SemiBold.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Anton'; src: url('/fonts/Anton-Regular.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Bebas Neue'; src: url('/fonts/BebasNeue-Regular.ttf') format('truetype'); font-display: swap; }
+
+/* Kata kunci "meletup" seperti di hasil render */
+@keyframes kw-pop {
+  0% { transform: scale(0.65); opacity: 0.4; }
+  55% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); }
+}
+.kw-pop { animation: kw-pop 180ms cubic-bezier(.2,.9,.3,1.2) both; display: inline-block; }

@@ -135,7 +135,7 @@ export interface CameraKeyframe {
 }
 
 export interface EditConfig {
-  colorPreset: 'natural' | 'vivid' | 'cinema' | 'crisp' | 'bw';
+  colorPreset: 'natural' | 'vivid' | 'cinema' | 'crisp' | 'bw' | 'teal' | 'moody' | 'warm' | 'film';
   speed: number;
   subScale: number;
   subPosition: 'top' | 'middle' | 'bottom';
@@ -166,6 +166,20 @@ export interface EditConfig {
   mirror: boolean;
   fadeInOut: boolean;
   voiceBoost: boolean;
+  /** Font subtitle: auto = bawaan gaya */
+  subFont?: 'auto' | 'poppins' | 'anton' | 'bebas' | 'classic';
+  /** Momen Sorotan: zoom cepat saat kata kunci diucapkan */
+  emphasisZoom?: boolean;
+  /** Momen Sorotan: kartu kata kunci (latar polos + wajah dalam lingkaran + kata besar) */
+  keywordCards?: boolean;
+  /** Momen Sorotan: hitam-putih sesaat */
+  bwMoments?: boolean;
+  /** Kilat putih saat masuk/keluar kartu */
+  flashTransition?: boolean;
+  emphasisLevel?: 'low' | 'medium' | 'high';
+  cardTheme?: 'light' | 'dark';
+  /** Butiran film */
+  grain?: boolean;
 }
 
 export interface BrandKit {
@@ -195,7 +209,17 @@ export interface Clip {
   end_sec: number;
   aspect_ratio: '9:16' | '1:1' | '4:5' | '4:3' | '16:9';
   crop_mode: 'center' | 'left' | 'right' | 'fit' | 'split' | 'gaming_split';
-  subtitle_style: 'podcast' | 'podcast_clean' | 'pov' | 'hormozi' | 'neon' | 'minimal' | 'none';
+  subtitle_style:
+    | 'podcast'
+    | 'podcast_clean'
+    | 'pov'
+    | 'hormozi'
+    | 'neon'
+    | 'minimal'
+    | 'keyword'
+    | 'bounce'
+    | 'cinematic'
+    | 'none';
   subtitles: SubtitleLine[];
   edit_config?: EditConfig;
   score_breakdown?: ScoreBreakdown;

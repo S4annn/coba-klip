@@ -31,6 +31,14 @@ Platform web **AI Video Clipper** full-stack dengan database SQLite nyata, verif
   - **Color Grading Preset** (`Natural`, `Crisp`, `Vivid`, `Cinema`, `B&W`), **Kecepatan** (`0.9x`–`1.25x`), **Mirror/Flip**, **Fade In/Out**, **Voice Boost**, **Dynamic Zoom**, dan **@handle kreator**.
   - **Editor Subtitle** dengan kontrol ukuran, posisi, warna sorotan, **Rapikan AI**, serta **Unduh `.SRT`**.
   - **Tab Transkrip Penuh** (cari kata → potong jadi klip 1 klik) & **Tab Posting** (Caption + Hashtag AI).
+- **Momen Sorotan (otomatis, ala editan CapCut manual)**:
+  - **Zoom di kata kunci**: punch-in cepat tepat saat kata penting diucapkan.
+  - **Kartu kata kunci**: latar polos terang/gelap + wajah pembicara dalam lingkaran + kata besar, dengan kilat transisi.
+  - **Hitam-putih sesaat** di momen paling dramatis. Frekuensi bisa diatur (Jarang / Sedang / Sering).
+  - Kata kunci dipilih otomatis dari subtitle; tulis `*kata*` di subtitle untuk memilih sendiri.
+- **Gaya subtitle baru**: `Kata Kunci` (konteks kecil + kata besar), `Pop 1 Kata`, `Sinematik`, plus pilihan font (Poppins, Anton, Bebas Neue — OFL, ikut di `public/fonts`).
+- **Filter warna baru**: `Teal`, `Moody`, `Hangat`, `Film`, dan efek **butiran film**.
+- **Gaya cepat baru**: Sinematik kata kunci, Explainer edukasi, Pop 1 kata, Film / mood.
 
 ## Deploy Gratis Tanpa Kartu Kredit di Hugging Face Spaces (Docker)
 
